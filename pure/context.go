@@ -15,14 +15,14 @@ type CallInfo struct {
 	// nkw keyword pairs passed without a Hash (vmSendFrom kwUnpackTarget):
 	// kwbuf holds key, value, key, value ...; kwUsed marks the pairs
 	// OP_KARG took. kwbuf keeps its capacity from frame to frame.
-	nkw    uint8
-	kwUsed uint16
-	kwbuf  []Value
+	nkw        uint8
+	kwUsed     uint16
+	kwbuf      []Value
 	cci        uint8 // how the frame was entered (cinfo*)
 	vis        uint8
 	inlineIter bool // blockRunner frame standing in for vmInlineIntTimes/vmInlineAryEach
-	mid    MrbSym
-	proc   *RProc
+	mid        MrbSym
+	proc       *RProc
 	// cd: proc's decoded code in this state, filled by the interpreter
 	// loop the first time it switches to the frame (nil: not yet); every
 	// assignment to proc resets it
@@ -306,7 +306,7 @@ func (mrb *MrbState) ciArgc(ci *CallInfo) int {
 	if ci.n == callMaxArgs {
 		v := mrb.c.stack[ci.base+1]
 		if v.Type() == MrbTTArray {
-			return len(v.ary().a)
+			return len(v.ary().slice())
 		}
 		return 0
 	}
@@ -327,7 +327,7 @@ func (mrb *MrbState) frameArgs(ci *CallInfo) []Value {
 	regs := mrb.c.stack[ci.base:]
 	if ci.n == callMaxArgs {
 		if regs[1].Type() == MrbTTArray {
-			return regs[1].ary().a
+			return regs[1].ary().slice()
 		}
 		return nil
 	}

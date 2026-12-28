@@ -106,6 +106,7 @@ type MrbState struct {
 	intClassID       uint32
 	floatClassID     uint32
 	strClassID       uint32
+	aryClassID       uint32
 	numericClass     *RClass
 	rationalClass    *RClass
 	trueClass        *RClass
@@ -266,8 +267,6 @@ type MrbState struct {
 	dirtySiteExts       []*siteExt
 	dirtyAotEntries     []*aotEntry
 	dirtyAotSlots       []*aotSlot
-	freeArys            []*RArray // with a buffer to reuse
-	freeArysBare        []*RArray // without one
 	freeHashes          []*RHash
 	freeEnts            [4][][]hashEntry // dead Hashes' entries: room for 8, 16, 32, 64
 	freeProcs           []*RProc
@@ -291,6 +290,15 @@ type MrbState struct {
 	strBufs             [][]byte
 	strBufFree          []uint32
 	freeStrBufs         [][]byte
+	arySlabs            []*[arySlabSize]RArray
+	aryLen              uint32
+	aryFree             []uint32
+	aryGCMarks          []uint64
+	aryNurseryStart     uint32
+	aryNurseryFree      []uint32
+	aryBufs             [][]Value
+	aryBufFree          []uint32
+	freeAryBufs         [][]Value
 
 	erbFast          erbFastState
 	erbSpare         erbSpares
@@ -556,8 +564,8 @@ func (mrb *MrbState) ReportException(prog string, err error) (code int, done boo
 // prog when the error has no backtrace.
 func (mrb *MrbState) printError(prog string, err error) {
 	if re, ok := err.(*RubyError); ok {
-		if bt, e := mrb.Funcall(re.Exception(), "backtrace"); e == nil && bt.Type() == MrbTTArray && len(bt.ary().a) > 0 {
-			frames := bt.ary().a
+		if bt, e := mrb.Funcall(re.Exception(), "backtrace"); e == nil && bt.Type() == MrbTTArray && len(bt.ary().slice()) > 0 {
+			frames := bt.ary().slice()
 			fmt.Fprintf(mrb.Stderr, "%s: %v\n", frames[0].String(), err)
 			for _, f := range frames[1:] {
 				fmt.Fprintf(mrb.Stderr, "\tfrom %s\n", f.String())

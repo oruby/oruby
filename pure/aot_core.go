@@ -608,9 +608,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		if a.basic().frozen {
 			return nilValue, mrb.frozenErr(a)
 		}
-		ary := a.ary()
-		ary.a = aryCat(ary.a, splat.ary().a)
-		mrb.wbSlice(&ary.RBasic, splat.ary().a)
+		mrb.aryPushSlice(mrb.ary(a), mrb.arySlice(mrb.ary(splat)))
 		return a, nil
 	case AotOpAryPush:
 		if a.Type() != MrbTTArray {
@@ -619,9 +617,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		if a.basic().frozen {
 			return nilValue, mrb.frozenErr(a)
 		}
-		ary := a.ary()
-		ary.a = aryPush(ary.a, b)
-		mrb.wb(&ary.RBasic, b)
+		mrb.aryPushVal(mrb.ary(a), b)
 		return a, nil
 	case AotOpArySplat:
 		return mrb.splat(a)
@@ -635,9 +631,9 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		ary := a.ary()
 		i := int(c.Int())
 		if i < 0 {
-			i += len(ary.a)
+			i += len(ary.slice())
 			if i < 0 {
-				return nilValue, mrb.aryIndexTooSmall(c.Int(), len(ary.a))
+				return nilValue, mrb.aryIndexTooSmall(c.Int(), len(ary.slice()))
 			}
 		}
 		mrb.arySet(ary, i, b)
@@ -1292,7 +1288,7 @@ func (mrb *MrbState) AotAryLen(ary Value) int {
 	if ary.Type() != MrbTTArray {
 		return 0
 	}
-	return len(ary.ary().a)
+	return len(ary.ary().slice())
 }
 
 // AotAryRef is ary[i] (nil out of range).
@@ -1300,7 +1296,7 @@ func (mrb *MrbState) AotAryRef(ary Value, i int) Value {
 	if ary.Type() != MrbTTArray {
 		return nilValue
 	}
-	return aryEntry(ary.ary().a, i)
+	return aryEntry(ary.ary().slice(), i)
 }
 
 // AotAryRefRaw is ary[i] and whether i was in range.
@@ -1308,7 +1304,7 @@ func (mrb *MrbState) AotAryRefRaw(ary Value, i int) (Value, bool) {
 	if ary.Type() != MrbTTArray {
 		return nilValue, false
 	}
-	a := ary.ary().a
+	a := ary.ary().slice()
 	if i < 0 {
 		i += len(a)
 	}
@@ -1323,7 +1319,7 @@ func (mrb *MrbState) AotAryValues(ary Value) []Value {
 	if ary.Type() != MrbTTArray {
 		return []Value{ary}
 	}
-	return append([]Value(nil), ary.ary().a...)
+	return append([]Value(nil), ary.ary().slice()...)
 }
 
 // AotAryPushFast appends v (FrozenError pending for a frozen Array).
@@ -1336,16 +1332,14 @@ func (mrb *MrbState) AotAryPushFast(ary, v Value) {
 		mrb.exc = mrb.errExc(mrb.frozenErr(ary))
 		return
 	}
-	a := ary.ary()
-	a.a = aryPush(a.a, v)
-	mrb.wb(&a.RBasic, v)
+	mrb.aryPushVal(mrb.ary(ary), v)
 }
 
 func (mrb *MrbState) aotPlainAry(ary Value, mutable bool) *RArray {
 	if ary.Type() != MrbTTArray || ary.basic().classID != classIDOf(mrb.arrayClass) || mutable && ary.basic().frozen {
 		return nil
 	}
-	return ary.ary()
+	return mrb.ary(ary)
 }
 
 // AotAryCapaSlice returns the elements of a plain unfrozen Array over its
@@ -1355,7 +1349,11 @@ func (mrb *MrbState) AotAryCapaSlice(ary Value) ([]Value, bool) {
 	if a == nil {
 		return nil, false
 	}
-	return a.a[:cap(a.a)], true
+	if a.bufIdx == 0 {
+		return a.inline[:], true
+	}
+	buf := mrb.aryBufs[a.bufIdx]
+	return buf[:cap(buf)], true
 }
 
 // aotReserveMax bounds one reservation (elements): a loop that raises early
@@ -1370,14 +1368,21 @@ func (mrb *MrbState) AotAryReserve(ary Value, n int64) {
 	if a == nil || n <= 0 {
 		return
 	}
-	aryReserve(a, int(min(n, aotReserveMax)))
+	mrb.aryReserve(a, int(min(n, aotReserveMax)))
 }
 
 // AotArySetLen sets the length of an Array (n <= capacity).
 func (mrb *MrbState) AotArySetLen(ary Value, n int) {
-	a := ary.ary()
-	a.a = a.a[:n]
-	mrb.wbSlice(&a.RBasic, a.a)
+	a := mrb.ary(ary)
+	if a.bufIdx == 0 {
+		a.alen = uint32(n)
+		mrb.wbSlice(&a.RBasic, a.inline[:n])
+		return
+	}
+	buf := mrb.aryBufs[a.bufIdx][:n]
+	mrb.aryBufs[a.bufIdx] = buf
+	a.alen = uint32(n)
+	mrb.wbSlice(&a.RBasic, buf)
 }
 
 // AotArySlice returns the elements of a plain Array (read only).
@@ -1386,7 +1391,7 @@ func (mrb *MrbState) AotArySlice(ary Value) ([]Value, bool) {
 	if a == nil {
 		return nil, false
 	}
-	return a.a, true
+	return a.slice(), true
 }
 
 // AotArySliceMutable returns the elements of a plain unfrozen Array.
@@ -1395,7 +1400,7 @@ func (mrb *MrbState) AotArySliceMutable(ary Value) ([]Value, bool) {
 	if a == nil {
 		return nil, false
 	}
-	return a.a, true
+	return a.slice(), true
 }
 
 // AotIsPlainArray reports an instance of Array itself.

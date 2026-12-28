@@ -1116,10 +1116,10 @@ func (mrb *MrbState) numCoerce(x, y Value) (a, b Value, ok bool, err error) {
 	if err != nil || !ok {
 		return nilValue, nilValue, false, err
 	}
-	if r.Type() != MrbTTArray || len(r.ary().a) != 2 {
+	if r.Type() != MrbTTArray || len(r.ary().slice()) != 2 {
 		return nilValue, nilValue, false, nil
 	}
-	return r.ary().a[0], r.ary().a[1], true, nil
+	return r.ary().slice()[0], r.ary().slice()[1], true, nil
 }
 
 // cmpErrDesc is how rb_cmperr names the other operand: special constants

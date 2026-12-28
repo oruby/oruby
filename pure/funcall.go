@@ -271,12 +271,12 @@ func (mrb *MrbState) yield2(blk Value, a, b Value) (Value, error) {
 // frame across an iterator loop under one defer/recover, avoiding per-iteration
 // CallProcKw/vmExec/cipush overhead.
 type blockRunner struct {
-	mrb     *MrbState
-	p       *RProc
-	cd      *code
-	self    Value
-	tc      *RClass
-	mid     MrbSym
+	mrb        *MrbState
+	p          *RProc
+	cd         *code
+	self       Value
+	tc         *RClass
+	mid        MrbSym
 	m1         int
 	nregs      int
 	nlocals    int

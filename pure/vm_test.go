@@ -6402,7 +6402,7 @@ func TestUncaughtException(t *testing.T) {
 	}
 	re := err.(*RubyError)
 	bt := mrb.ExcBacktrace(re.Exception())
-	if bt.Type() != MrbTTArray || len(bt.ary().a) < 2 || !strings.Contains(bt.ary().a[0].String(), "t.rb:1") {
+	if bt.Type() != MrbTTArray || len(bt.ary().slice()) < 2 || !strings.Contains(bt.ary().slice()[0].String(), "t.rb:1") {
 		t.Errorf("backtrace = %v", bt.Array())
 	}
 }

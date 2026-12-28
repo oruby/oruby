@@ -54,7 +54,7 @@ func (mrb *MrbState) initProc() {
 		if p.symMid != 0 {
 			s += "(" + "&" + mrb.inspectString(SymbolValue(p.symMid)) + ")"
 		} else if loc := methodSourceLocation(mrb, Method{Proc: p}); loc.Type() == MrbTTArray {
-			s += " " + mrb.String(loc.ary().a[0]) + ":" + mrb.String(loc.ary().a[1])
+			s += " " + mrb.String(loc.ary().slice()[0]) + ":" + mrb.String(loc.ary().slice()[1])
 		}
 		if p.strict() || p.symMid != 0 {
 			s += " (lambda)"
@@ -180,8 +180,8 @@ func (mrb *MrbState) initProc() {
 					params = methodParameters(mrb, Method{Proc: p})
 				}
 				if params.Type() == MrbTTArray {
-					for _, pr := range params.ary().a {
-						if pa := pr.ary().a; len(pa) > 0 {
+					for _, pr := range params.ary().slice() {
+						if pa := pr.ary().slice(); len(pa) > 0 {
 							switch mrb.Name(pa[0].Sym()) {
 							case "rest", "keyrest":
 								hasRest = true
@@ -222,8 +222,8 @@ func (mrb *MrbState) initProc() {
 		if !p.strict() {
 			// a proc's required parameters are optional (MRI's rb_proc_parameters)
 			req, opt := SymbolValue(mrb.Intern("req")), SymbolValue(mrb.Intern("opt"))
-			for _, pair := range out.ary().a {
-				if pa := pair.ary().a; len(pa) > 0 && pa[0] == req {
+			for _, pair := range out.ary().slice() {
+				if pa := pair.ary().slice(); len(pa) > 0 && pa[0] == req {
 					pa[0] = opt
 				}
 			}
@@ -244,7 +244,7 @@ func procHasKeyreq(mrb *MrbState, p *RProc) bool {
 		return false
 	}
 	for _, kv := range irepKeywords(mrb, p.irep, 1<<30) {
-		if kv.ary().a[0] == SymbolValue(mrb.Intern("keyreq")) {
+		if kv.ary().slice()[0] == SymbolValue(mrb.Intern("keyreq")) {
 			return true
 		}
 	}

@@ -855,7 +855,7 @@ func (mrb *MrbState) callGoSpecial(site *callCache, regs []Value, ra int) (Value
 				}
 				if cur.Type() == MrbTTArray && mrb.ClassOf(cur) == mrb.arrayClass && key.IsInt() {
 					idx := key.Int()
-					el := cur.ary().a
+					el := cur.ary().slice()
 					if idx < 0 {
 						idx += int64(len(el))
 					}
@@ -875,7 +875,7 @@ func (mrb *MrbState) callGoSpecial(site *callCache, regs []Value, ra int) (Value
 		}
 	case methodAryMin, methodAryMax:
 		if site.argc == 0 && recv.Type() == MrbTTArray && mrb.ClassOf(recv) == mrb.arrayClass {
-			if v, ok := mrb.aryExtremeFast(recv.ary().a, site.m.special == methodAryMin); ok {
+			if v, ok := mrb.aryExtremeFast(recv.ary().slice(), site.m.special == methodAryMin); ok {
 				return v, true
 			}
 		}
@@ -935,11 +935,11 @@ func (mrb *MrbState) callGoSpecial(site *callCache, regs []Value, ra int) (Value
 		}
 	case methodAryEmptyP:
 		if recv.Type() == MrbTTArray {
-			return BoolValue(len(recv.ary().a) == 0), true
+			return BoolValue(len(recv.ary().slice()) == 0), true
 		}
 	case methodAryAref:
 		if recv.Type() == MrbTTArray && site.argc == 1 && regs[ra+1].IsInt() {
-			a := recv.ary().a
+			a := recv.ary().slice()
 			idx := int(regs[ra+1].Int())
 			if idx < 0 {
 				idx += len(a)
@@ -981,7 +981,7 @@ func (mrb *MrbState) callGoSpecial(site *callCache, regs []Value, ra int) (Value
 		return str, true
 	case methodArySize:
 		if recv.Type() == MrbTTArray {
-			return IntValue(int64(len(recv.ary().a))), true
+			return IntValue(int64(len(recv.ary().slice()))), true
 		}
 	case methodHashSize:
 		if recv.Type() == MrbTTHash {

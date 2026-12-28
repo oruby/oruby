@@ -130,15 +130,20 @@ func TestFullGCCompactsTrailingObjs(t *testing.T) {
 
 	ai := mrb.GCArenaSave()
 	for i := 0; i < 5000; i++ {
+		_ = mrb.HashNew()
 		_ = mrb.AryNew()
 		_ = mrb.StrNew("temp")
 	}
 	beforeLen := len(mrb.objs)
+	beforeAryLen := mrb.aryLen
 	beforeStrLen := mrb.strLen
 	mrb.GCArenaRestore(ai)
 	mrb.FullGC()
 	if len(mrb.objs) >= beforeLen {
 		t.Fatalf("expected mrb.objs to compact after FullGC: before=%d after=%d", beforeLen, len(mrb.objs))
+	}
+	if mrb.aryLen >= beforeAryLen {
+		t.Fatalf("expected mrb.aryLen to compact after FullGC: before=%d after=%d", beforeAryLen, mrb.aryLen)
 	}
 	if mrb.strLen >= beforeStrLen {
 		t.Fatalf("expected mrb.strLen to compact after FullGC: before=%d after=%d", beforeStrLen, mrb.strLen)
@@ -534,6 +539,82 @@ end
 	v, err := mrb.LoadIrepBytes(bin)
 	if err != nil {
 		t.Fatalf("TestFramelessGetArgsFirstZeroArgs failed: %v", err)
+	}
+	if v != SymbolValue(mrb.Intern("ok")) {
+		t.Fatalf("got %v, want :ok", v)
+	}
+}
+
+func TestRArraySlabNoScanAndLayout(t *testing.T) {
+	if sz := unsafe.Sizeof(RArray{}); sz != 64 {
+		t.Fatalf("sizeof(RArray) = %d, want 64", sz)
+	}
+	var checkNoPtr func(rt reflect.Type, path string)
+	checkNoPtr = func(rt reflect.Type, path string) {
+		switch rt.Kind() {
+		case reflect.Ptr, reflect.UnsafePointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Interface, reflect.Chan, reflect.String:
+			t.Fatalf("RArray contains Go pointer at %s (%v)", path, rt)
+		case reflect.Array:
+			checkNoPtr(rt.Elem(), path+"[]")
+		case reflect.Struct:
+			for i := 0; i < rt.NumField(); i++ {
+				f := rt.Field(i)
+				checkNoPtr(f.Type, path+"."+f.Name)
+			}
+		}
+	}
+	checkNoPtr(reflect.TypeOf(RArray{}), "RArray")
+
+	mrb := Open()
+	defer mrb.Close()
+
+	// Inline SBO (0..4), overflow (5+), shrink back to inline.
+	a := mrb.AryNew()
+	if a.ary().bufIdx != 0 || a.Len() != 0 {
+		t.Fatalf("empty array should be inline")
+	}
+	for i := 0; i < 4; i++ {
+		mrb.AryPush(a, IntValue(int64(i)))
+	}
+	if a.ary().bufIdx != 0 || a.Len() != 4 {
+		t.Fatalf("4-elem array should be inline, got bufIdx=%d len=%d", a.ary().bufIdx, a.Len())
+	}
+	mrb.AryPush(a, IntValue(4))
+	if a.ary().bufIdx == 0 || a.Len() != 5 {
+		t.Fatalf("5-elem array should overflow, got bufIdx=%d len=%d", a.ary().bufIdx, a.Len())
+	}
+	mrb.arySetCopy(mrb.ary(a), []Value{IntValue(10), IntValue(20)})
+	if a.ary().bufIdx != 0 || a.Len() != 2 || a.Array()[1].Int() != 20 {
+		t.Fatalf("shrunk array should return inline, got bufIdx=%d len=%d", a.ary().bufIdx, a.Len())
+	}
+
+	mrb.BeginNursery()
+	bin := compile(t, `
+class MyArr < Array; end
+a = []
+100.times { |i| a.unshift(i) }
+raise "unshift len" unless a.length == 100 && a.first == 99 && a.last == 0
+
+old_a = [1, 2]
+GC.start
+old_a << +"nursery-#{42}"
+GC.start
+raise "old_a lost nursery elem" unless old_a[2] == "nursery-42"
+
+wm = ObjectSpace::WeakMap.new
+wk = [1, 2, 3]
+wv = [4, 5, 6]
+wm[wk] = wv
+GC.start
+raise "weakmap lost live array" unless wm[wk] == [4, 5, 6]
+
+ma = MyArr.new([7, 8])
+raise "subclass broken" unless ma.is_a?(MyArr) && ma.sum == 15
+:ok
+`, false)
+	v, err := mrb.LoadIrepBytes(bin)
+	if err != nil {
+		t.Fatalf("RArray slab Ruby test failed: %v", err)
 	}
 	if v != SymbolValue(mrb.Intern("ok")) {
 		t.Fatalf("got %v, want :ok", v)

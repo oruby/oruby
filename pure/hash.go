@@ -250,7 +250,7 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 		for len(c.keyBufs) <= depth {
 			c.keyBufs = append(c.keyBufs, make([]byte, 0, 64))
 		}
-		sb, structural, at, atKey := mrb.aryKeyBytes(ary.a, seen, c.keyBufs[depth][:0])
+		sb, structural, at, atKey := mrb.aryKeyBytes(ary.slice(), seen, c.keyBufs[depth][:0])
 		c.keyBufs[depth] = sb[:0]
 		if mrb.exc != nil {
 			if outerKey {
@@ -276,7 +276,7 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 		// An element with its own #hash, or an object (identity): hashed
 		// from its elements and compared by eql?, as MRI. Rails' query
 		// cache keys on [sql, binds], and equal binds are different objects.
-		d := mrb.aryDigest(ary.a, seen, at, atKey)
+		d := mrb.aryDigest(ary.slice(), seen, at, atKey)
 		if mrb.exc != nil {
 			if outerKey {
 				c.hashCycle = false
@@ -374,7 +374,7 @@ func (mrb *MrbState) aryHashUint64(ary *RArray) (uint64, error) {
 		return 0, nil
 	}
 	defer mrb.c.hashLeave(outer)
-	return mrb.elemsHashUint64(ary.a)
+	return mrb.elemsHashUint64(ary.slice())
 }
 
 // elemsHash hashes elems as Array#hash hashes an Array of them (used by
@@ -738,13 +738,13 @@ func (mrb *MrbState) aryEql(a, b Value) (bool, error) {
 	if a.Type() != MrbTTArray || b.Type() != MrbTTArray {
 		return false, nil
 	}
-	if len(a.ary().a) != len(b.ary().a) {
+	if len(a.ary().slice()) != len(b.ary().slice()) {
 		return false, nil
 	}
 	// Arrays of plain values cannot contain themselves, and no Ruby code runs
 	// to compare them
 	i := 0
-	x, y := a.ary().a, b.ary().a
+	x, y := a.ary().slice(), b.ary().slice()
 	for ; i < len(x); i++ {
 		if x[i].Identical(y[i]) {
 			continue
@@ -768,8 +768,8 @@ func (mrb *MrbState) aryEql(a, b Value) (bool, error) {
 		return true, nil
 	}
 	defer mrb.pairLeave()
-	for ; i < len(a.ary().a); i++ {
-		x, y := a.ary().a, b.ary().a
+	for ; i < len(a.ary().slice()); i++ {
+		x, y := a.ary().slice(), b.ary().slice()
 		if len(x) != len(y) {
 			return false, nil
 		}

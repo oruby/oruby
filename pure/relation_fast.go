@@ -228,7 +228,7 @@ func (st *relState) predicates(mrb *MrbState, c Value) ([]Value, bool) {
 	if p.Type() != MrbTTArray {
 		return nil, false
 	}
-	return p.ary().a, true
+	return p.ary().slice(), true
 }
 
 func (mrb *MrbState) newWhereClause(preds []Value) Value {
@@ -257,7 +257,7 @@ func (mrb *MrbState) relMergeCall(m Value) (Value, bool) {
 	for _, e := range vals.hash().ents {
 		switch {
 		case e.k.IsUndef():
-		case e.k == st.extending && e.v.Type() == MrbTTArray && len(e.v.ary().a) == 0:
+		case e.k == st.extending && e.v.Type() == MrbTTArray && len(e.v.ary().slice()) == 0:
 		case e.k == st.where:
 			theirs = e.v
 		default:
@@ -357,7 +357,7 @@ func (mrb *MrbState) relWhereCall(rel, opts, rest Value) (Value, bool) {
 	st := &mrb.rel
 	st.refresh(mrb)
 	if !st.ok || opts.Type() != MrbTTHash || opts.basic().classID != classIDOf(mrb.hashClass) ||
-		!rest.IsNil() && (rest.Type() != MrbTTArray || len(rest.ary().a) != 0) || rel.Type() != MrbTTObject || !st.unpatched() {
+		!rest.IsNil() && (rest.Type() != MrbTTArray || len(rest.ary().slice()) != 0) || rel.Type() != MrbTTObject || !st.unpatched() {
 		return nilValue, false
 	}
 	n := 0
@@ -382,7 +382,7 @@ func (mrb *MrbState) relWhereCall(rel, opts, rest Value) (Value, bool) {
 	// PredicateBuilder's own five handlers: a scalar goes to
 	// BasicObjectHandler, which is what force_equality? does too
 	handlers, meta := objIV(builder, st.ivHandlers), objIV(builder, st.ivTable)
-	if handlers.Type() != MrbTTArray || len(handlers.ary().a) != 5 || meta.Type() != MrbTTObject || mrb.ClassOf(meta) != st.metadata ||
+	if handlers.Type() != MrbTTArray || len(handlers.ary().slice()) != 5 || meta.Type() != MrbTTObject || mrb.ClassOf(meta) != st.metadata ||
 		objIV(meta, st.ivKlass) != model {
 		return nilValue, false
 	}
@@ -519,7 +519,7 @@ func (mrb *MrbState) relLazyScope(a Value) bool {
 		return false
 	}
 	v, ok := mrb.urlCall(objIV(r, st.ivActiveRecord), st.defaultScopes)
-	return ok && v.Type() == MrbTTArray && len(v.ary().a) == 0
+	return ok && v.Type() == MrbTTArray && len(v.ary().slice()) == 0
 }
 
 // relFindTargetCall is a.find_target, or a.find_target(async: v) unless v is
@@ -600,7 +600,7 @@ func (mrb *MrbState) relBuildScopeCall(builder, a Value) (Value, bool) {
 	if !ok || !typeKey.IsNil() && typeKey.Type() != MrbTTString && !typeKey.IsSym() {
 		return give()
 	}
-	if v, ok := mrb.urlCall(r, st.extensions); !ok || v.Type() != MrbTTArray || len(v.ary().a) != 0 {
+	if v, ok := mrb.urlCall(r, st.extensions); !ok || v.Type() != MrbTTArray || len(v.ary().slice()) != 0 {
 		return give()
 	}
 	key, ok1 := mrb.urlCall(r, st.joinPK, klass)

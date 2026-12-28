@@ -35,12 +35,12 @@ func TestPureRactorBasicAndParallel(t *testing.T) {
 		end
 		ractors.map(&:value)
 	`)
-	ary := v.ary().a
+	ary := v.ary().slice()
 	if len(ary) != 4 {
 		t.Fatalf("len = %d, want 4", len(ary))
 	}
 	for i, item := range ary {
-		row := item.ary().a
+		row := item.ary().slice()
 		if mrb.String(row[0]) != "w" || row[1].Bool() || row[2].Int() != int64(i+1) || row[3].Int() != 12497500 {
 			t.Fatalf("row %d unexpected", i)
 		}
@@ -84,7 +84,7 @@ func TestPureRactorMessagingPortSelectAndIsolation(t *testing.T) {
 		end
 		[from_port, y1, y2, iso_err, moved_err, r2.value == "move_me"]
 	`)
-	a := v.ary().a
+	a := v.ary().slice()
 	if a[0].Int() != 40 || a[1].Int() != 21 || a[2].Int() != 30 || !a[3].Bool() || !a[4].Bool() || !a[5].Bool() {
 		t.Fatalf("unexpected results: %v", a)
 	}
@@ -102,7 +102,7 @@ func TestPureRactorReuseIsolation(t *testing.T) {
 		r4 = Ractor.new { $ractor_dirty_gv.nil? }.value
 		[r1 == :ok1, r2, r3 == :ok3, r4]
 	`)
-	a := v.ary().a
+	a := v.ary().slice()
 	for i := 0; i < 4; i++ {
 		if !a[i].Bool() {
 			t.Fatalf("reuse isolation check %d failed", i)
@@ -154,7 +154,7 @@ func BenchmarkPureRactorParallel(b *testing.B) {
 	}
 	for b.Loop() {
 		v, err := mrb.RunIrep(lb.Irep)
-		if err != nil || len(v.ary().a) != 4 {
+		if err != nil || len(v.ary().slice()) != 4 {
 			b.Fatalf("bench failed: %v", err)
 		}
 	}

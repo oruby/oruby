@@ -205,8 +205,8 @@ func (mrb *MrbState) initEnumeratorLazy(enumCls, yielderCls *RClass) {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if arr.Type() == MrbTTArray && len(arr.ary().a) > 0 {
-			return arr.ary().a[0]
+		if arr.Type() == MrbTTArray && len(arr.ary().slice()) > 0 {
+			return arr.ary().slice()[0]
 		}
 		return nilValue
 	}, ArgsOpt(1))
@@ -325,7 +325,7 @@ func (mrb *MrbState) initEnumeratorLazy(enumCls, yielderCls *RClass) {
 					return false, err
 				}
 				if v.Type() == MrbTTArray {
-					for _, el := range v.ary().a {
+					for _, el := range v.ary().slice() {
 						if err := yieldArgs(y, []Value{el}); err != nil {
 							return false, err
 						}
@@ -578,7 +578,7 @@ func (mrb *MrbState) initEnumeratorLazy(enumCls, yielderCls *RClass) {
 		d.start = func(mrb *MrbState, y Value) (lazyStep, error) {
 			state := mrb.AryNewFrom(others)
 			_ = mrb.SetIV(y, "@state", state)
-			srcs := state.ary().a
+			srcs := state.ary().slice()
 			for i, o := range others {
 				if o.Type() == MrbTTArray {
 					continue
@@ -599,7 +599,7 @@ func (mrb *MrbState) initEnumeratorLazy(enumCls, yielderCls *RClass) {
 					switch {
 					case o.IsNil(): // ended
 					case o.Type() == MrbTTArray:
-						v = aryEntry(o.ary().a, at)
+						v = aryEntry(o.ary().slice(), at)
 					default:
 						var err error
 						if v, err = mrb.Funcall(o, "next"); err != nil {

@@ -276,10 +276,10 @@ func (mrb *MrbState) initRational() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if pair.Type() != MrbTTArray || len(pair.ary().a) != 2 {
+		if pair.Type() != MrbTTArray || len(pair.ary().slice()) != 2 {
 			return mrb.Raise(mrb.typeError, "coerce must return [x, y]")
 		}
-		v, err := mrb.Funcall(pair.ary().a[0], op, pair.ary().a[1])
+		v, err := mrb.Funcall(pair.ary().slice()[0], op, pair.ary().slice()[1])
 		if err != nil {
 			return mrb.RaiseError(err)
 		}

@@ -68,7 +68,7 @@ func (mrb *MrbState) vmArgary(ci *CallInfo, regs []Value, a int, b uint16) error
 	var rest []Value
 	if r != 0 {
 		if v := get(m1); v.Type() == MrbTTArray {
-			rest = v.ary().a
+			rest = v.ary().slice()
 		}
 	}
 	out := make([]Value, 0, m1+len(rest)+m2)
@@ -203,9 +203,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 				argc = 15
 				ci.n = 15
 			default:
-				ary := regs[1].ary()
-				ary.a = append(ary.a, kdict)
-				mrb.wb(&ary.RBasic, kdict)
+				mrb.aryPushVal(mrb.ary(regs[1]), kdict)
 			}
 		}
 		kdict = nilValue
@@ -215,7 +213,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 	argv := regs[1:]
 	packed := false
 	if argc == 15 {
-		argv = regs[1].ary().a
+		argv = regs[1].ary().slice()
 		argc = len(argv)
 		packed = true
 	}
@@ -239,7 +237,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 			return mrb.argnumError(argc, m1+m2)
 		}
 	} else if ln > 1 && argc == 1 && argv[0].Type() == MrbTTArray && !(ci.kw && kd == 1) {
-		argv = argv[0].ary().a
+		argv = argv[0].ary().slice()
 		argc = len(argv)
 		packed = true
 	}
@@ -343,7 +341,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 func (mrb *MrbState) vmApost(v Value, regs []Value, pre, post int) Value {
 	var src []Value
 	if v.Type() == MrbTTArray {
-		src = append([]Value(nil), v.ary().a...)
+		src = append([]Value(nil), v.ary().slice()...)
 	} else {
 		src = []Value{v}
 	}

@@ -53,10 +53,10 @@ func (mrb *MrbState) initHash() {
 			return mrb.Raise(mrb.typeError, "expected Array")
 		}
 		h := self.hash()
-		out := make([]Value, 0, len(keys.ary().a))
+		out := make([]Value, 0, len(keys.ary().slice()))
 		// a key's #hash or #eql? can replace keys: read it afresh each time
-		for i := 0; i < len(keys.ary().a); i++ {
-			v, ok := h.get(mrb, keys.ary().a[i])
+		for i := 0; i < len(keys.ary().slice()); i++ {
+			v, ok := h.get(mrb, keys.ary().slice()[i])
 			if !ok {
 				return falseValue
 			}
@@ -79,8 +79,8 @@ func (mrb *MrbState) initHash() {
 		result := mrb.HashNew()
 		for _, e := range entries {
 			found := false
-			for i := 0; i < len(keys.ary().a); i++ {
-				eq, err := mrb.Funcall(e[0], "==", keys.ary().a[i])
+			for i := 0; i < len(keys.ary().slice()); i++ {
+				eq, err := mrb.Funcall(e[0], "==", keys.ary().slice()[i])
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
@@ -168,11 +168,11 @@ func (mrb *MrbState) initHash() {
 			}
 			if a.Type() == MrbTTArray {
 				h := mrb.HashNew()
-				for _, elem := range a.ary().a {
+				for _, elem := range a.ary().slice() {
 					if elem.Type() != MrbTTArray {
 						return mrb.Raise(mrb.argumentError, "wrong element type in Hash[]")
 					}
-					pair := elem.ary().a
+					pair := elem.ary().slice()
 					switch len(pair) {
 					case 1:
 						mrb.HashSet(h, pair[0], nilValue)
@@ -997,11 +997,11 @@ func hashToH(mrb *MrbState, self Value) Value {
 				return false
 			}
 		}
-		if pa := pv.ary().a; len(pa) != 2 {
+		if pa := pv.ary().slice(); len(pa) != 2 {
 			err = mrb.errorf(mrb.argumentError, "element has wrong array length (expected 2, was %d)", len(pa))
 			return false
 		}
-		h.hash().set(mrb, pv.ary().a[0], pv.ary().a[1])
+		h.hash().set(mrb, pv.ary().slice()[0], pv.ary().slice()[1])
 		return true
 	})
 	if err != nil {

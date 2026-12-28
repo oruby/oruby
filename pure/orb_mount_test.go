@@ -52,7 +52,7 @@ func TestMountOrbLoadPaths(t *testing.T) {
 	}, [][]byte{[]byte("1"), nil, []byte("2")})
 	mrb := Open()
 	defer mrb.Close()
-	before := mrb.GVGet(mrb.Intern("$LOAD_PATH")).ary().a
+	before := mrb.GVGet(mrb.Intern("$LOAD_PATH")).ary().slice()
 	if _, err := mrb.MountOrbBytes("one", img); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestMountOrbLoadPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []string
-	for _, v := range mrb.GVGet(mrb.Intern("$LOAD_PATH")).ary().a {
+	for _, v := range mrb.GVGet(mrb.Intern("$LOAD_PATH")).ary().slice() {
 		got = append(got, string(v.str().bytes()))
 	}
 	want := []string{"/@orb/1/lib", "/@orb/0/lib"}

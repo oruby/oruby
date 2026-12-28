@@ -418,19 +418,19 @@ func (w *arelWalk) list(v Value, pre, sep string) bool {
 	if v.Type() != MrbTTArray {
 		return false
 	}
-	if !w.mixIf(len(v.ary().a) != 0) {
+	if !w.mixIf(len(v.ary().slice()) != 0) {
 		return true
 	}
 	w.text(pre)
 	// a run of alike elements counts once: IN lists of any length and
 	// column lists have one shape
 	outer, last := w.shape, uint64(0)
-	for i := 0; i < len(v.ary().a); i++ {
+	for i := 0; i < len(v.ary().slice()); i++ {
 		if i > 0 {
 			w.text(sep)
 		}
 		w.shape = 14695981039346656037
-		if !w.visit(v.ary().a[i]) {
+		if !w.visit(v.ary().slice()[i]) {
 			return false
 		}
 		if w.shape != last {
@@ -583,7 +583,7 @@ func (w *arelWalk) visitKind(v Value, c *arelClass) bool {
 		right := w.iv(v, st.right)
 		if w.mixIf(right.Type() == MrbTTArray) {
 			w.literal = true
-			if len(right.ary().a) == 0 {
+			if len(right.ary().slice()) == 0 {
 				w.mix(11)
 				if c.kind == arelIn {
 					w.text("1=0")
@@ -592,8 +592,8 @@ func (w *arelWalk) visitKind(v Value, c *arelClass) bool {
 				}
 				return true
 			}
-			for i := 0; i < len(right.ary().a); i++ {
-				x := right.ary().a[i]
+			for i := 0; i < len(right.ary().slice()); i++ {
+				x := right.ary().slice()[i]
 				if inf, ok := w.unboundable(x, st.classOf(mrb, x)); !ok || inf {
 					return false // Ruby drops it from the list
 				}
@@ -681,8 +681,8 @@ func (w *arelWalk) selectStatement(v Value, c *arelClass) bool {
 	if w.iv(v, st.with).Truthy() || cores.Type() != MrbTTArray || c.needsLimit && offset.Truthy() && !limit.Truthy() {
 		return false
 	}
-	for i := 0; i < len(cores.ary().a); i++ {
-		if !w.selectCore(cores.ary().a[i]) {
+	for i := 0; i < len(cores.ary().slice()); i++ {
+		if !w.selectCore(cores.ary().slice()[i]) {
 			return false
 		}
 	}
@@ -694,7 +694,7 @@ func (w *arelWalk) selectCore(v Value) bool {
 	if v.Type() != MrbTTObject || w.iv(v, st.hints).Truthy() || w.iv(v, st.comment).Truthy() {
 		return false
 	}
-	if win := w.iv(v, st.windows); win.Type() != MrbTTArray || len(win.ary().a) != 0 {
+	if win := w.iv(v, st.windows); win.Type() != MrbTTArray || len(win.ary().slice()) != 0 {
 		return false
 	}
 	w.mix(uint64(st.classOf(w.mrb, v).id))
@@ -710,7 +710,7 @@ func (w *arelWalk) selectCore(v Value) bool {
 		if joins.Type() != MrbTTArray {
 			return false
 		}
-		if w.mixIf(w.iv(src, st.left).Truthy() || len(joins.ary().a) != 0) {
+		if w.mixIf(w.iv(src, st.left).Truthy() || len(joins.ary().slice()) != 0) {
 			w.text(" FROM ")
 			if !w.visit(src) {
 				return false
@@ -735,7 +735,7 @@ func (w *arelWalk) homogeneousIn(v Value) bool {
 		w.text(" NOT IN (")
 	}
 	vals, ok := w.call(v, st.casted)
-	if !ok || vals.Type() != MrbTTArray || len(vals.ary().a) == 0 {
+	if !ok || vals.Type() != MrbTTArray || len(vals.ary().slice()) == 0 {
 		return false
 	}
 	pr, ok := w.call(v, st.procForBinds)
@@ -743,8 +743,8 @@ func (w *arelWalk) homogeneousIn(v Value) bool {
 		return false
 	}
 	call := w.mrb.Intern("call")
-	for i := 0; i < len(vals.ary().a); i++ {
-		b, ok := w.call(pr, call, vals.ary().a[i])
+	for i := 0; i < len(vals.ary().slice()); i++ {
+		b, ok := w.call(pr, call, vals.ary().slice()[i])
 		if !ok {
 			return false
 		}
@@ -782,7 +782,7 @@ func (w *arelWalk) boundSQL(v Value) bool {
 			}
 			w.text(sql[:i])
 			sql = sql[i+1:]
-			if n >= len(pos.ary().a) || !w.boundValue(pos.ary().a[n]) {
+			if n >= len(pos.ary().slice()) || !w.boundValue(pos.ary().slice()[n]) {
 				return false
 			}
 		}
@@ -833,11 +833,11 @@ func (w *arelWalk) boundValue(v Value) bool {
 		}
 		return ok
 	}
-	if len(v.ary().a) == 0 {
+	if len(v.ary().slice()) == 0 {
 		return false
 	}
-	for i := 0; i < len(v.ary().a); i++ {
-		x := v.ary().a[i]
+	for i := 0; i < len(v.ary().slice()); i++ {
+		x := v.ary().slice()[i]
 		if st.classOf(w.mrb, x).node {
 			return false
 		}
@@ -883,7 +883,7 @@ func (mrb *MrbState) arelCompile(visitor, node, collector Value) (Value, bool) {
 		return nilValue, false
 	}
 	str, binds, index := ivs(left, st.str), ivs(right, st.bindsIV), ivs(left, st.bindIndex)
-	if str.Type() != MrbTTString || len(str.str().bytes()) != 0 || binds.Type() != MrbTTArray || len(binds.ary().a) != 0 ||
+	if str.Type() != MrbTTString || len(str.str().bytes()) != 0 || binds.Type() != MrbTTArray || len(binds.ary().slice()) != 0 ||
 		!index.IsInt() || index.Int() != 1 {
 		return nilValue, false // not a new collector
 	}
@@ -990,12 +990,12 @@ func (w *arelWalk) agrees(res, collector Value, sql []byte, binds []Value, prepa
 	mrb, st := w.mrb, w.st
 	pair := RArraySlice(res)
 	if len(pair) != 2 || pair[0].Type() != MrbTTString || !bytes.Equal(pair[0].str().bytes(), sql) || pair[0].str().flags&strEncodingMask != 0 ||
-		pair[1].Type() != MrbTTArray || len(pair[1].ary().a) != len(binds) {
+		pair[1].Type() != MrbTTArray || len(pair[1].ary().slice()) != len(binds) {
 		return false
 	}
 	eq := mrb.Intern("==")
 	for i, b := range binds {
-		r := pair[1].ary().a[i]
+		r := pair[1].ary().slice()[i]
 		if r.Identical(b) {
 			continue
 		}

@@ -459,6 +459,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 									cid = mrb.objAt(id).classID
 								} else if id&strSlabIDBit != 0 {
 									cid = mrb.strAt(id).classID
+								} else if id&arySlabIDBit != 0 {
+									cid = mrb.aryAt(id).classID
 								} else if b := mrb.objs[id]; b != nil {
 									cid = b.classID
 								}
@@ -537,6 +539,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 								cid = mrb.objAt(id).classID
 							} else if id&strSlabIDBit != 0 {
 								cid = mrb.strAt(id).classID
+							} else if id&arySlabIDBit != 0 {
+								cid = mrb.aryAt(id).classID
 							} else if b := mrb.objs[id]; b != nil {
 								cid = b.classID
 							}
@@ -687,6 +691,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 							cid = mrb.objAt(id).classID
 						} else if id&strSlabIDBit != 0 {
 							cid = mrb.strAt(id).classID
+						} else if id&arySlabIDBit != 0 {
+							cid = mrb.aryAt(id).classID
 						} else if b := mrb.objs[id]; b != nil {
 							cid = b.classID
 						}
@@ -744,6 +750,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 							cid = mrb.objAt(id).classID
 						} else if id&strSlabIDBit != 0 {
 							cid = mrb.strAt(id).classID
+						} else if id&arySlabIDBit != 0 {
+							cid = mrb.aryAt(id).classID
 						} else if b := mrb.objs[id]; b != nil {
 							cid = b.classID
 						}
@@ -1331,21 +1339,15 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					mrb.exc = mrb.newExc(mrb.typeError, "expected Array").basic()
 					goto raise
 				}
-				ary := fs.regs[ra].ary()
-				elems := src.ary().a
-				ary.a = aryCat(ary.a, elems)
-				mrb.wbSlice(&ary.RBasic, elems)
+				mrb.aryPushSlice(mrb.ary(fs.regs[ra]), mrb.arySlice(mrb.ary(src)))
 			case OpARYPUSH:
 				b, ra := in.b(), int(in.a())
-				ary := fs.regs[ra].ary()
-				pushVals := fs.regs[ra+1 : ra+1+int(b)]
-				ary.a = aryCat(ary.a, pushVals)
-				mrb.wbSlice(&ary.RBasic, pushVals)
+				mrb.aryPushSlice(mrb.ary(fs.regs[ra]), fs.regs[ra+1:ra+1+int(b)])
 			case OpAREF:
 				b, cc, ra := in.b(), in.c(), int(in.a())
 				v := fs.regs[b]
 				if v.Type() == MrbTTArray {
-					fs.regs[ra] = aryEntry(v.ary().a, int(cc))
+					fs.regs[ra] = aryEntry(v.ary().slice(), int(cc))
 				} else if cc == 0 {
 					fs.regs[ra] = v
 				} else {
@@ -1537,7 +1539,7 @@ func (mrb *MrbState) vmInlineIntTimes(n int64, bv Value) (bool, Value, error) {
 //
 //go:noinline
 func (mrb *MrbState) vmInlineAryEach(ary *RArray, bv Value) (bool, Value, error) {
-	if len(ary.a) == 0 {
+	if len(ary.slice()) == 0 {
 		return true, ary.Value(), nil
 	}
 	br, ok := mrb.newBlockRunner(bv)
@@ -1547,8 +1549,8 @@ func (mrb *MrbState) vmInlineAryEach(ary *RArray, bv Value) (bool, Value, error)
 	br.inlineIter = true
 	err := br.run(func() error {
 		arena := len(mrb.gcArena)
-		for i := 0; i < len(ary.a); i++ {
-			if _, e := br.call1(ary.a[i]); e != nil {
+		for i := 0; i < len(ary.slice()); i++ {
+			if _, e := br.call1(ary.slice()[i]); e != nil {
 				return e
 			}
 			if i&255 == 255 {
@@ -1688,7 +1690,7 @@ func (mrb *MrbState) vmExecCold(pc int, in dinsn) (int, int, Value) {
 		regs[ra] = mrb.AryNewFrom(regs[ra : ra+b])
 	case opFwdSend:
 		ra, cc := int(in.a()), in.c()
-		if v := regs[in.b()]; v.Type() == MrbTTArray && len(v.ary().a) < callMaxArgs && ra+len(v.ary().a) < int(irep.Nregs) && !endsInMarkedKw(v.ary().a) {
+		if v := regs[in.b()]; v.Type() == MrbTTArray && len(v.ary().slice()) < callMaxArgs && ra+len(v.ary().slice()) < int(irep.Nregs) && !endsInMarkedKw(v.ary().slice()) {
 			kwOK := true
 			j := pc + 3
 			if cc&1 != 0 {
@@ -1704,7 +1706,7 @@ func (mrb *MrbState) vmExecCold(pc int, in dinsn) (int, int, Value) {
 				}
 				snd := cd.insns[j]
 				sa := int(snd.a())
-				elems := v.ary().a
+				elems := v.ary().slice()
 				n := len(elems)
 				ci.pc = j + 1
 				copy(regs[sa+1:], elems)
@@ -1726,10 +1728,10 @@ func (mrb *MrbState) vmExecCold(pc int, in dinsn) (int, int, Value) {
 		regs[ra] = nilValue
 	case opSplatSend:
 		ra := int(in.a())
-		if v := regs[cd.insns[pc+1].b()]; v.Type() == MrbTTArray && len(v.ary().a) < callMaxArgs && ra+len(v.ary().a) < int(irep.Nregs) && !endsInMarkedKw(v.ary().a) {
+		if v := regs[cd.insns[pc+1].b()]; v.Type() == MrbTTArray && len(v.ary().slice()) < callMaxArgs && ra+len(v.ary().slice()) < int(irep.Nregs) && !endsInMarkedKw(v.ary().slice()) {
 			snd := cd.insns[pc+3]
 			sa := int(snd.a())
-			elems := v.ary().a
+			elems := v.ary().slice()
 			n := len(elems)
 			ci.pc = pc + 4
 			copy(regs[sa+1:], elems)

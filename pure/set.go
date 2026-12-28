@@ -517,7 +517,7 @@ func (mrb *MrbState) initSet() {
 			}
 			mrb.HashSet(getHash(mrb, g), ents[i][0], trueValue)
 		}
-		for _, g := range order.ary().a {
+		for _, g := range order.ary().slice() {
 			mrb.HashSet(out, g, trueValue)
 		}
 		return blank(mrb, self, out)

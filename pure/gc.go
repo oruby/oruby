@@ -21,6 +21,8 @@ var (
 	stateObjIVExt [maxStates][][]Value
 	stateStrSlabs [maxStates][]*[strSlabSize]RString
 	stateStrBufs  [maxStates][][]byte
+	stateArySlabs [maxStates][]*[arySlabSize]RArray
+	stateAryBufs  [maxStates][][]Value
 	stateMu       sync.Mutex
 	stateFree     []uint16
 	stateNext     uint16 = 1
@@ -135,6 +137,11 @@ func (mrb *MrbState) initHeap() {
 	stateStrSlabs[sid] = mrb.strSlabs
 	mrb.strBufs = [][]byte{nil} // slot 0 unused
 	stateStrBufs[sid] = mrb.strBufs
+	mrb.arySlabs = []*[arySlabSize]RArray{new([arySlabSize]RArray)}
+	mrb.aryLen = 1 // slot 0 unused
+	stateArySlabs[sid] = mrb.arySlabs
+	mrb.aryBufs = [][]Value{nil} // slot 0 unused
+	stateAryBufs[sid] = mrb.aryBufs
 	mrb.gcArena = make([]uint32, 0, 4096)
 	mrb.gcThreshold = 131072
 }
@@ -152,6 +159,8 @@ func (mrb *MrbState) closeHeap() {
 		stateObjIVExt[sid] = nil
 		stateStrSlabs[sid] = nil
 		stateStrBufs[sid] = nil
+		stateArySlabs[sid] = nil
+		stateAryBufs[sid] = nil
 		stateFree = append(stateFree, sid)
 		stateMu.Unlock()
 		mrb.objs = nil
@@ -163,6 +172,8 @@ func (mrb *MrbState) closeHeap() {
 			stateObjIVExt[id] = nil
 			stateStrSlabs[id] = nil
 			stateStrBufs[id] = nil
+			stateArySlabs[id] = nil
+			stateAryBufs[id] = nil
 			stateFree = append(stateFree, id)
 			stateMu.Unlock()
 		}, sid)
@@ -191,6 +202,15 @@ func (mrb *MrbState) closeHeap() {
 	mrb.strBufs = nil
 	mrb.strBufFree = nil
 	mrb.freeStrBufs = nil
+	mrb.arySlabs = nil
+	mrb.aryLen = 0
+	mrb.aryFree = nil
+	mrb.aryGCMarks = nil
+	mrb.aryNurseryStart = 0
+	mrb.aryNurseryFree = nil
+	mrb.aryBufs = nil
+	mrb.aryBufFree = nil
+	mrb.freeAryBufs = nil
 	mrb.nurseryBase = 0
 	mrb.nurseryStart = 0
 	mrb.nurseryFree = nil
@@ -210,8 +230,6 @@ func (mrb *MrbState) closeHeap() {
 	mrb.dirtySiteExts = nil
 	mrb.dirtyAotEntries = nil
 	mrb.dirtyAotSlots = nil
-	mrb.freeArys = nil
-	mrb.freeArysBare = nil
 	mrb.freeHashes = nil
 	mrb.freeEnts = [4][][]hashEntry{}
 	mrb.freeProcs = nil
@@ -279,6 +297,10 @@ func (mrb *MrbState) objOwnsSlot(b *RBasic) bool {
 	if id&strSlabIDBit != 0 {
 		slot := id &^ strSlabIDBit
 		return slot < mrb.strLen && &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask].RBasic == b
+	}
+	if id&arySlabIDBit != 0 {
+		slot := id &^ arySlabIDBit
+		return slot < mrb.aryLen && &mrb.arySlabs[slot>>arySlabShift][slot&arySlabMask].RBasic == b
 	}
 	return int(id) < len(mrb.objs) && mrb.objs[id] == b
 }
@@ -373,6 +395,9 @@ type fullGCMarker struct {
 	strLen     uint32
 	strMarks   []uint64
 	strClassID uint32
+	arySlabs   []*[arySlabSize]RArray
+	aryLen     uint32
+	aryMarks   []uint64
 	gray       []uint32
 	sid        uint16
 }
@@ -411,6 +436,22 @@ func (g *fullGCMarker) markID(id uint32) {
 		if !s.hasGenericIV && s.classID == g.strClassID && g.marks[g.strClassID>>6]&(uint64(1)<<(g.strClassID&63)) != 0 {
 			return
 		}
+		g.gray = append(g.gray, id)
+		return
+	}
+	if id&arySlabIDBit != 0 {
+		slot := id &^ arySlabIDBit
+		if slot == 0 || slot >= g.aryLen {
+			return
+		}
+		w, bit := slot>>6, uint64(1)<<(slot&63)
+		if g.aryMarks[w]&bit != 0 {
+			return
+		}
+		if g.arySlabs[slot>>arySlabShift][slot&arySlabMask].val == 0 {
+			return
+		}
+		g.aryMarks[w] |= bit
 		g.gray = append(g.gray, id)
 		return
 	}
@@ -490,7 +531,8 @@ func (mrb *MrbState) FullGC() {
 	n := len(mrb.objs)
 	objN := mrb.objLen
 	strN := mrb.strLen
-	if n <= 1 && objN <= 1 && strN <= 1 {
+	aryN := mrb.aryLen
+	if n <= 1 && objN <= 1 && strN <= 1 && aryN <= 1 {
 		return
 	}
 	mrb.gcMajor++
@@ -517,6 +559,13 @@ func (mrb *MrbState) FullGC() {
 		mrb.strGCMarks = mrb.strGCMarks[:strWords]
 		clear(mrb.strGCMarks)
 	}
+	aryWords := (int(aryN) + 63) / 64
+	if cap(mrb.aryGCMarks) < aryWords {
+		mrb.aryGCMarks = make([]uint64, aryWords)
+	} else {
+		mrb.aryGCMarks = mrb.aryGCMarks[:aryWords]
+		clear(mrb.aryGCMarks)
+	}
 	gm := fullGCMarker{
 		objs:       mrb.objs,
 		marks:      mrb.gcMarks,
@@ -527,6 +576,9 @@ func (mrb *MrbState) FullGC() {
 		strLen:     strN,
 		strMarks:   mrb.strGCMarks,
 		strClassID: mrb.strClassID,
+		arySlabs:   mrb.arySlabs,
+		aryLen:     aryN,
+		aryMarks:   mrb.aryGCMarks,
 		gray:       mrb.gcGray[:0],
 		sid:        mrb.stateID,
 	}
@@ -833,6 +885,18 @@ func (mrb *MrbState) FullGC() {
 			}
 			continue
 		}
+		if id&arySlabIDBit != 0 {
+			a := mrb.aryAt(id)
+			if a.val == 0 {
+				continue
+			}
+			gm.markID(a.classID)
+			if a.hasGenericIV {
+				gm.markIV(mrb.basicIV(&a.RBasic))
+			}
+			gm.markVals(mrb.arySlice(a))
+			continue
+		}
 		b := gm.objs[id]
 		if b == nil {
 			continue
@@ -842,7 +906,7 @@ func (mrb *MrbState) FullGC() {
 		switch b.tt {
 		case MrbTTArray:
 			a := (*RArray)(unsafe.Pointer(b))
-			gm.markVals(a.a)
+			gm.markVals(a.slice())
 		case MrbTTHash:
 			h := (*RHash)(unsafe.Pointer(b))
 			for i := range h.ents {
@@ -1006,6 +1070,10 @@ func (mrb *MrbState) FullGC() {
 				slot := id &^ strSlabIDBit
 				return slot >= strN || mrb.strGCMarks[slot>>6]&(uint64(1)<<(slot&63)) == 0
 			}
+			if id&arySlabIDBit != 0 {
+				slot := id &^ arySlabIDBit
+				return slot >= aryN || mrb.aryGCMarks[slot>>6]&(uint64(1)<<(slot&63)) == 0
+			}
 			return int(id) >= n || mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0
 		}, false)
 	}
@@ -1032,16 +1100,6 @@ func (mrb *MrbState) FullGC() {
 			mrb.gcLive--
 		} else {
 			lastLive = id
-			if b.tt == MrbTTArray {
-				a := (*RArray)(unsafe.Pointer(b))
-				if len(a.a) == 0 && cap(a.a) > 0 {
-					a.a = nil
-				} else if cap(a.a) >= 16 && cap(a.a) > 2*len(a.a) {
-					nb := make([]Value, len(a.a))
-					copy(nb, a.a)
-					a.a = nb
-				}
-			}
 		}
 	}
 	if len(mrb.pendingFreePE) > 0 {
@@ -1147,6 +1205,70 @@ func (mrb *MrbState) FullGC() {
 		}
 	}
 
+	// Sweep unmarked RArray slab slots, shrink over-allocated live arrays, and compact trailing empty slabs.
+	lastLiveAry := uint32(0)
+	aryMarks := mrb.aryGCMarks
+	for slot := uint32(1); slot < aryN; slot++ {
+		a := &mrb.arySlabs[slot>>arySlabShift][slot&arySlabMask]
+		if a.val == 0 {
+			continue
+		}
+		if aryMarks[slot>>6]&(uint64(1)<<(slot&63)) == 0 {
+			if a.hasID {
+				mrb.forgetObjectID(&a.RBasic)
+			}
+			if a.hasGenericIV {
+				delete(mrb.genericIVs, slot|arySlabIDBit)
+			}
+			if a.bufIdx != 0 {
+				mrb.freeAryBuf(a.bufIdx)
+			}
+			*a = RArray{}
+			mrb.gcLive--
+		} else {
+			lastLiveAry = slot
+			if a.bufIdx != 0 {
+				buf := mrb.aryBufs[a.bufIdx]
+				if len(buf) == 0 {
+					mrb.freeAryBuf(a.bufIdx)
+					a.bufIdx = 0
+				} else if cap(buf) >= 16 && cap(buf) > 2*len(buf) {
+					nb := make([]Value, len(buf))
+					copy(nb, buf)
+					mrb.aryBufs[a.bufIdx] = nb
+				}
+			}
+		}
+	}
+	newAryLen := lastLiveAry + 1
+	newArySlabs := (int(newAryLen) + arySlabMask) >> arySlabShift
+	if newArySlabs < 1 {
+		newArySlabs = 1
+	}
+	if newArySlabs < len(mrb.arySlabs) {
+		clear(mrb.arySlabs[newArySlabs:])
+		mrb.arySlabs = mrb.arySlabs[:newArySlabs]
+	}
+	mrb.aryLen = newAryLen
+	stateArySlabs[mrb.stateID] = mrb.arySlabs
+
+	if len(mrb.aryBufs) > 4096 {
+		lastBuf := len(mrb.aryBufs) - 1
+		for lastBuf > 0 && mrb.aryBufs[lastBuf] == nil {
+			lastBuf--
+		}
+		if lastBuf+1 < len(mrb.aryBufs) {
+			mrb.aryBufs = mrb.aryBufs[:lastBuf+1]
+			stateAryBufs[mrb.stateID] = mrb.aryBufs
+			mrb.aryBufFree = mrb.aryBufFree[:0]
+			for i := 1; i <= lastBuf; i++ {
+				if mrb.aryBufs[i] == nil {
+					mrb.aryBufFree = append(mrb.aryBufFree, uint32(i))
+				}
+			}
+		}
+	}
+
 	if mrb.nurseryStart != 0 {
 		// Nursery allocations use nurseryFree. Reset the watermark after compaction.
 		mrb.resetNurseryState()
@@ -1184,6 +1306,17 @@ func (mrb *MrbState) FullGC() {
 			copy(nf, mrb.strFree)
 			mrb.strFree = nf
 		}
+		mrb.aryFree = mrb.aryFree[:0]
+		for slot := uint32(1); slot <= lastLiveAry; slot++ {
+			if mrb.arySlabs[slot>>arySlabShift][slot&arySlabMask].val == 0 {
+				mrb.aryFree = append(mrb.aryFree, slot)
+			}
+		}
+		if cap(mrb.aryFree) > 65536 && len(mrb.aryFree) < cap(mrb.aryFree)/2 {
+			nf := make([]uint32, len(mrb.aryFree))
+			copy(nf, mrb.aryFree)
+			mrb.aryFree = nf
+		}
 	}
 	mrb.gcAllocSinceGC = 0
 	mrb.intr.And(^uint32(intrGC))
@@ -1199,13 +1332,9 @@ func (mrb *MrbState) dropFreePools() {
 		clear(mrb.freeStrBufs)
 		mrb.freeStrBufs = mrb.freeStrBufs[:0]
 	}
-	if len(mrb.freeArys) > 0 {
-		clear(mrb.freeArys)
-		mrb.freeArys = mrb.freeArys[:0]
-	}
-	if len(mrb.freeArysBare) > 0 {
-		clear(mrb.freeArysBare)
-		mrb.freeArysBare = mrb.freeArysBare[:0]
+	if len(mrb.freeAryBufs) > 0 {
+		clear(mrb.freeAryBufs)
+		mrb.freeAryBufs = mrb.freeAryBufs[:0]
 	}
 	if len(mrb.freeHashes) > 0 {
 		clear(mrb.freeHashes)

@@ -187,15 +187,15 @@ func (mrb *MrbState) initWeakMap(osMod *RClass) {
 				return mrb.Raise(mrb.localJumpError, "no block given")
 			}
 			ks, vs := keysOf(mrb, self).ary(), valuesOf(mrb, self).ary()
-			for i := range ks.a {
+			for i := range ks.slice() {
 				var err error
 				switch {
 				case key && val:
-					_, err = mrb.Yield(blk, ks.a[i], vs.a[i])
+					_, err = mrb.Yield(blk, ks.slice()[i], vs.slice()[i])
 				case key:
-					_, err = mrb.Yield(blk, ks.a[i])
+					_, err = mrb.Yield(blk, ks.slice()[i])
 				default:
-					_, err = mrb.Yield(blk, vs.a[i])
+					_, err = mrb.Yield(blk, vs.slice()[i])
 				}
 				if err != nil {
 					return mrb.RaiseError(err)

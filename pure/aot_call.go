@@ -487,7 +487,7 @@ func (mrb *MrbState) AotCallSplat(self, recv Value, mid MrbSym, ary, kw, blk Val
 	st := mrb.aot
 	mark := len(st.argBuf)
 	if ary.Type() == MrbTTArray {
-		st.argBuf = append(st.argBuf, ary.ary().a...)
+		st.argBuf = append(st.argBuf, ary.ary().slice()...)
 		if kw.Type() != MrbTTHash {
 			if rest, h, ok := mrb.splatKeywords(st.argBuf[mark:]); ok {
 				st.argBuf = st.argBuf[:mark+len(rest)]
@@ -860,11 +860,11 @@ func (mrb *MrbState) aotBuiltin0(special uint8, recv Value) (Value, bool) {
 		}
 	case methodAryEmptyP:
 		if recv.Type() == MrbTTArray {
-			return BoolValue(len(recv.ary().a) == 0), true
+			return BoolValue(len(recv.ary().slice()) == 0), true
 		}
 	case methodAryMin, methodAryMax:
 		if recv.Type() == MrbTTArray && mrb.ClassOf(recv) == mrb.arrayClass {
-			return mrb.aryExtremeFast(recv.ary().a, special == methodAryMin)
+			return mrb.aryExtremeFast(recv.ary().slice(), special == methodAryMin)
 		}
 	}
 	return nilValue, false
@@ -1010,9 +1010,7 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 		}
 		if e.m.special == methodAryPush && recv.Type() == MrbTTArray && !recv.basic().frozen {
 			// Array#<<, the builtin: append here (no frame, no Go-method call)
-			ra := recv.ary()
-			ra.a = aryPush(ra.a, a)
-			mrb.wb(&ra.RBasic, a)
+			mrb.aryPushVal(mrb.ary(recv), a)
 			return recv, nil
 		}
 		if e.goArgc&2 != 0 {
@@ -1941,7 +1939,7 @@ func (mrb *MrbState) AotArgs() ([]Value, Value) {
 // any Ruby code runs, so nothing can change the Array in between.
 func (mrb *MrbState) AotBlockArgs(args []Value) []Value {
 	if len(args) == 1 && args[0].Type() == MrbTTArray {
-		return args[0].ary().a
+		return args[0].ary().slice()
 	}
 	return args
 }
@@ -2021,7 +2019,7 @@ func (mrb *MrbState) aotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 			return 0, mrb.AotArgnumError(argc, m1+m2, hi)
 		}
 	} else if length > 1 && argc == 1 && kdict.IsNil() && args[0].Type() == MrbTTArray {
-		args = append([]Value(nil), args[0].ary().a...)
+		args = append([]Value(nil), args[0].ary().slice()...)
 		argc = len(args)
 	}
 	skip := 0
@@ -2196,7 +2194,7 @@ func aotForwardedArgs(stack []Value, b uint32, forCall bool) (args []Value, keyw
 	st := stack[1:]
 	var restv []Value
 	if rest == 1 && st[m1].Type() == MrbTTArray {
-		restv = st[m1].ary().a
+		restv = st[m1].ary().slice()
 	}
 	keyword = nilValue
 	size := m1 + len(restv) + m2

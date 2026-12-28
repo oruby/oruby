@@ -599,8 +599,8 @@ func (mrb *MrbState) initMethodObject() {
 		if arity < 0 {
 			lo = -arity - 1
 			n, hi = lo, 0
-			for _, p := range methodParameters(mrb, m).ary().a {
-				switch mrb.Name(p.ary().a[0].Sym()) {
+			for _, p := range methodParameters(mrb, m).ary().slice() {
+				switch mrb.Name(p.ary().slice()[0].Sym()) {
 				case "rest":
 					hi = -1
 				case "req", "opt":

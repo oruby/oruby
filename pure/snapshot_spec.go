@@ -37,7 +37,7 @@ func SpecAryGet(mrb *MrbState, recv, idx Value) (Value, bool) {
 	if recv.Type() != MrbTTArray || recv.basic().classID != classIDOf(mrb.arrayClass) || idx.Type() != MrbTTInteger || idx&1 == 0 {
 		return 0, false
 	}
-	a := recv.ary().a
+	a := recv.ary().slice()
 	i := int(idx.Int())
 	if i < 0 {
 		i += len(a)
@@ -273,7 +273,7 @@ func SpecAryLen(mrb *MrbState, recv Value) (Value, bool) {
 	if recv.Type() != MrbTTArray || recv.basic().classID != classIDOf(mrb.arrayClass) {
 		return 0, false
 	}
-	return IntValue(int64(len(recv.ary().a))), true
+	return IntValue(int64(len(recv.ary().slice()))), true
 }
 
 // SpecStrDowncase returns an ASCII-lowercased String when recv is a plain ASCII String.
@@ -508,14 +508,14 @@ func SpecSendSplat(mrb *MrbState, recv Value, mid MrbSym, splatAry, kw, blkVal V
 	if splatAry.Type() != MrbTTArray {
 		return 0, false
 	}
-	return SpecSendKw(mrb, recv, mid, splatAry.ary().a, kw, blkVal, allowPrivate, cc)
+	return SpecSendKw(mrb, recv, mid, splatAry.ary().slice(), kw, blkVal, allowPrivate, cc)
 }
 
 // SpecAryCat appends src to dst (or creates a new Array if dst is nil) for OpARYCAT.
 func SpecAryCat(mrb *MrbState, dst, src Value) Value {
 	if dst.IsNil() {
 		if src.Type() == MrbTTArray {
-			return mrb.AryNewFromValues(src.ary().a...)
+			return mrb.AryNewFromValues(src.ary().slice()...)
 		}
 		v, err := mrb.splat(src)
 		if err != nil {
@@ -526,7 +526,7 @@ func SpecAryCat(mrb *MrbState, dst, src Value) Value {
 	}
 	if dst.Type() == MrbTTArray {
 		if src.Type() == MrbTTArray {
-			dst.ary().a = append(dst.ary().a, src.ary().a...)
+			mrb.aryPushSlice(mrb.ary(dst), mrb.arySlice(mrb.ary(src)))
 			return dst
 		}
 		v, err := mrb.splat(src)
@@ -535,7 +535,7 @@ func SpecAryCat(mrb *MrbState, dst, src Value) Value {
 			return dst
 		}
 		if v.Type() == MrbTTArray {
-			dst.ary().a = append(dst.ary().a, v.ary().a...)
+			mrb.aryPushSlice(mrb.ary(dst), mrb.arySlice(mrb.ary(v)))
 		}
 		return dst
 	}
@@ -547,7 +547,7 @@ func SpecSuperSplat(mrb *MrbState, self Value, owner, methodName string, isSingl
 	if splatAry.Type() != MrbTTArray {
 		return 0, false
 	}
-	return SpecSuper(mrb, self, owner, methodName, isSingleton, splatAry.ary().a, kw, blkVal, cc)
+	return SpecSuper(mrb, self, owner, methodName, isSingleton, splatAry.ary().slice(), kw, blkVal, cc)
 }
 
 // SpecStrCat appends src to dst for string interpolation (OpSTRCAT).

@@ -264,7 +264,7 @@ func (mrb *MrbState) IbisInstallFastI18n(ttl time.Duration) error {
 		case MrbTTArray:
 			var sb strings.Builder
 			sb.WriteByte('[')
-			for i, el := range v.ary().a {
+			for i, el := range v.ary().slice() {
 				if i > 0 {
 					sb.WriteByte(',')
 				}

@@ -20,6 +20,9 @@ type verifyMarker struct {
 	strSlabs  []*[strSlabSize]RString
 	strLen    uint32
 	strMarks  []uint64
+	arySlabs  []*[arySlabSize]RArray
+	aryLen    uint32
+	aryMarks  []uint64
 	gray      []uint32
 	sid       uint16
 	parent    []uint32
@@ -28,6 +31,8 @@ type verifyMarker struct {
 	objLabel  []string
 	strParent []uint32
 	strLabel  []string
+	aryParent []uint32
+	aryLabel  []string
 }
 
 func (vm *verifyMarker) markID(id, from uint32, edge string) {
@@ -55,6 +60,20 @@ func (vm *verifyMarker) markID(id, from uint32, edge string) {
 			vm.strMarks[w] |= bit
 			vm.strParent[slot] = from
 			vm.strLabel[slot] = edge
+			vm.gray = append(vm.gray, id)
+		}
+		return
+	}
+	if id&arySlabIDBit != 0 {
+		slot := id &^ arySlabIDBit
+		if slot == 0 || slot >= vm.aryLen || vm.arySlabs[slot>>arySlabShift][slot&arySlabMask].val == 0 {
+			return
+		}
+		w, bit := slot>>6, uint64(1)<<(slot&63)
+		if vm.aryMarks[w]&bit == 0 {
+			vm.aryMarks[w] |= bit
+			vm.aryParent[slot] = from
+			vm.aryLabel[slot] = edge
 			vm.gray = append(vm.gray, id)
 		}
 		return
@@ -115,7 +134,8 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 	total := len(mrb.objs)
 	objTotal := mrb.objLen
 	strTotal := mrb.strLen
-	if total <= 1 && objTotal <= 1 && strTotal <= 1 {
+	aryTotal := mrb.aryLen
+	if total <= 1 && objTotal <= 1 && strTotal <= 1 && aryTotal <= 1 {
 		return
 	}
 	vm := verifyMarker{
@@ -127,6 +147,9 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 		strSlabs:  mrb.strSlabs,
 		strLen:    strTotal,
 		strMarks:  make([]uint64, (int(strTotal)+63)/64),
+		arySlabs:  mrb.arySlabs,
+		aryLen:    aryTotal,
+		aryMarks:  make([]uint64, (int(aryTotal)+63)/64),
 		sid:       mrb.stateID,
 		parent:    make([]uint32, total),
 		label:     make([]string, total),
@@ -134,6 +157,8 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 		objLabel:  make([]string, objTotal),
 		strParent: make([]uint32, strTotal),
 		strLabel:  make([]string, strTotal),
+		aryParent: make([]uint32, aryTotal),
+		aryLabel:  make([]string, aryTotal),
 	}
 
 	markContext := func(c *Context, tag string) {
@@ -423,6 +448,18 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 			}
 			continue
 		}
+		if id&arySlabIDBit != 0 {
+			a := mrb.aryAt(id)
+			if a.val == 0 {
+				continue
+			}
+			vm.markID(a.classID, id, "ary.c")
+			if a.hasGenericIV {
+				vm.markIV(mrb.basicIV(&a.RBasic), id, "ary.iv")
+			}
+			vm.markVals(mrb.arySlice(a), id, "ary.a")
+			continue
+		}
 		b := vm.objs[id]
 		if b == nil {
 			continue
@@ -430,9 +467,6 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 		vm.markID(b.classID, id, "obj.c")
 		vm.markIV(mrb.basicIV(b), id, "obj.iv")
 		switch b.tt {
-		case MrbTTArray:
-			a := (*RArray)(unsafe.Pointer(b))
-			vm.markVals(a.a, id, "ary.a")
 		case MrbTTHash:
 			h := (*RHash)(unsafe.Pointer(b))
 			for i := range h.ents {
@@ -630,6 +664,18 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 					}
 				}
 				panic(fmt.Sprintf("MinorGC missed live nursery RString slot=%d path=%s", slot, strings.Join(hops, " ")))
+			}
+		}
+	}
+	aryStart := mrb.aryNurseryStart
+	for slot := aryStart; slot < aryTotal; slot++ {
+		if mrb.arySlabs[slot>>arySlabShift][slot&arySlabMask].val == 0 {
+			continue
+		}
+		if vm.aryMarks[slot>>6]&(uint64(1)<<(slot&63)) != 0 {
+			rel := slot - aryStart
+			if mrb.aryGCMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+				panic(fmt.Sprintf("MinorGC missed live nursery RArray slot=%d label=%s", slot, vm.aryLabel[slot]))
 			}
 		}
 	}

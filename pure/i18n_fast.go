@@ -319,7 +319,7 @@ func (st *trState) trLocales(mrb *MrbState, locale Value, one *[1]Value) []Value
 	if list.Type() != MrbTTArray {
 		return nil // Fallbacks#[] computes it
 	}
-	return list.ary().a
+	return list.ary().slice()
 }
 
 // entryOf is what is known of key, or nil for a key left to Ruby.

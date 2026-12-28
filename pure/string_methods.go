@@ -572,7 +572,7 @@ func (mrb *MrbState) initString() {
 		var fargs []Value
 		var one [1]Value
 		if arg.Type() == MrbTTArray {
-			fargs = arg.ary().a
+			fargs = arg.ary().slice()
 		} else {
 			one[0] = arg
 			fargs = one[:]

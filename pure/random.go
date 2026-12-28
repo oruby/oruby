@@ -800,7 +800,7 @@ func (mrb *MrbState) aryShuffle(randgen Value, s []Value, checkLen func() bool) 
 // arySample is ary_sample (sample(n)): MRI's draws, so a seeded sample is
 // MRI's
 func (mrb *MrbState) arySample(randgen Value, ary *RArray, n int) (Value, error) {
-	length := len(ary.a)
+	length := len(ary.slice())
 	if n > length {
 		n = length
 	}
@@ -817,7 +817,7 @@ func (mrb *MrbState) arySample(randgen Value, ary *RArray, n int) (Value, error)
 			rnds[i] = r
 		}
 		k := length
-		length = len(ary.a)
+		length = len(ary.slice())
 		if length < k {
 			for i := 0; i < n; i++ {
 				if rnds[i] >= length-i {
@@ -828,7 +828,7 @@ func (mrb *MrbState) arySample(randgen Value, ary *RArray, n int) (Value, error)
 		if n > length {
 			n = length
 		}
-		a := ary.a
+		a := ary.slice()
 		switch n {
 		case 0:
 			return mrb.AryNew(), nil
@@ -887,7 +887,7 @@ func (mrb *MrbState) arySample(randgen Value, ary *RArray, n int) (Value, error)
 		rnd[i] = r + i
 		maxIdx = max(maxIdx, rnd[i])
 	}
-	if len(ary.a) <= maxIdx {
+	if len(ary.slice()) <= maxIdx {
 		return mrb.AryNew(), nil
 	}
 	memo := make(map[int]int, n)
@@ -902,7 +902,7 @@ func (mrb *MrbState) arySample(randgen Value, ary *RArray, n int) (Value, error)
 		j := rnd[i]
 		i2, j2 := at(i), at(j)
 		memo[j] = i2
-		out[i] = ary.a[j2]
+		out[i] = ary.slice()[j2]
 	}
 	return mrb.aryValue(out), nil
 }

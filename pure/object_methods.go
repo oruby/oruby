@@ -590,7 +590,7 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 			dup = mrb.StrNewBytes(rb)
 		}
 	case MrbTTArray:
-		dup = mrb.AryNewFrom(self.ary().a)
+		dup = mrb.AryNewFrom(self.ary().slice())
 	case MrbTTHash:
 		dup = mrb.hashDup(self)
 	case MrbTTClass, MrbTTModule:

@@ -141,7 +141,7 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineMethodRaw(k, arraySym, Method{Func: kernelArrayFn, Aspec: ArgsReq(1), Vis: VisPrivate, special: methodKernelArray})
 	kernelHashFn := func(mrb *MrbState, _ Value) Value {
 		v := mrb.GetArgsFirst()
-		if v.IsNil() || (v.Type() == MrbTTArray && len(v.ary().a) == 0) {
+		if v.IsNil() || (v.Type() == MrbTTArray && len(v.ary().slice()) == 0) {
 			return mrb.HashNew()
 		}
 		if v.Type() == MrbTTHash {
@@ -579,7 +579,7 @@ func (mrb *MrbState) initKernel() {
 					}
 				}
 			} else if lp := mrb.GetGV("$LOAD_PATH"); lp.Type() == MrbTTArray {
-				for _, entry := range lp.ary().a {
+				for _, entry := range lp.ary().slice() {
 					if entry.Type() != MrbTTString {
 						continue
 					}
@@ -967,7 +967,7 @@ func (mrb *MrbState) initKernel() {
 		return SymbolValue(mrb.InternBytes(mrb.GetArgsFirst().Bytes()))
 	}, ArgsReq(1))
 	mrb.DefineClassMethodV(k, "__oruby_dsyms", func(mrb *MrbState, _ Value) Value {
-		a := mrb.GetArgsFirst().ary().a
+		a := mrb.GetArgsFirst().ary().slice()
 		out := make([]Value, len(a))
 		for i, v := range a {
 			out[i] = SymbolValue(mrb.InternBytes(v.Bytes()))
@@ -1254,7 +1254,7 @@ func (mrb *MrbState) initKernel() {
 			return mrb.RaiseError(err)
 		}
 		if h.Type() == MrbTTHash && keys.Type() == MrbTTArray {
-			for _, key := range keys.ary().a {
+			for _, key := range keys.ary().slice() {
 				if _, ok := h.hash().get(mrb, key); ok {
 					continue
 				}
@@ -1275,11 +1275,11 @@ func (mrb *MrbState) initKernel() {
 		fileVal, warns := mrb.GetArgs2()
 		file := fileVal.String()
 		if warns.Type() == MrbTTArray {
-			for _, item := range warns.ary().a {
-				if item.Type() != MrbTTArray || len(item.ary().a) < 3 {
+			for _, item := range warns.ary().slice() {
+				if item.Type() != MrbTTArray || len(item.ary().slice()) < 3 {
 					continue
 				}
-				row := item.ary().a
+				row := item.ary().slice()
 				if row[1].Truthy() && !verb.Truthy() {
 					continue
 				}
@@ -1434,10 +1434,10 @@ func kernelDefinedConst(mrb *MrbState, self Value) Value {
 // pending. A missing name or a non-module outer value answers nil.
 func kernelDefinedConstPath(mrb *MrbState, self Value) Value {
 	start, path := mrb.GetArgs2()
-	if path.Type() != MrbTTArray || len(path.ary().a) == 0 {
+	if path.Type() != MrbTTArray || len(path.ary().slice()) == 0 {
 		return nilValue
 	}
-	names := append([]Value(nil), path.ary().a...)
+	names := append([]Value(nil), path.ary().slice()...)
 	for _, n := range names {
 		if !n.IsSym() {
 			return nilValue
@@ -1618,7 +1618,7 @@ func kernelOrubyRescueSplat(mrb *MrbState, self Value) Value {
 	var cands []Value
 	switch {
 	case self.Type() == MrbTTArray:
-		cands = self.ary().a
+		cands = self.ary().slice()
 	case self.IsNil():
 	case mrb.RespondTo(self, mrb.Intern("to_a")):
 		a, err := mrb.Funcall(self, "to_a")
@@ -1626,7 +1626,7 @@ func kernelOrubyRescueSplat(mrb *MrbState, self Value) Value {
 			return mrb.RaiseError(err)
 		}
 		if a.Type() == MrbTTArray {
-			cands = a.ary().a
+			cands = a.ary().slice()
 		} else {
 			cands = []Value{self}
 		}
@@ -1705,10 +1705,10 @@ func kernelPuts(mrb *MrbState, self Value) Value {
 	var put func(v Value) error
 	put = func(v Value) error {
 		if v.Type() == MrbTTArray {
-			if len(v.ary().a) == 0 {
+			if len(v.ary().slice()) == 0 {
 				buf.WriteByte('\n')
 			}
-			for _, e := range v.ary().a {
+			for _, e := range v.ary().slice() {
 				if err := put(e); err != nil {
 					return err
 				}
@@ -2024,7 +2024,7 @@ func kernelLoad(mrb *MrbState, self Value) Value {
 	if !filepath.IsAbs(req) && !IsOrbVirtualPath(req) && !strings.HasPrefix(req, "./") && !strings.HasPrefix(req, "../") {
 		candidates = candidates[:0]
 		if lp := mrb.GetGV("$LOAD_PATH"); lp.Type() == MrbTTArray {
-			for _, p := range lp.ary().a {
+			for _, p := range lp.ary().slice() {
 				if p.Type() == MrbTTString {
 					candidates = append(candidates, path.Join(p.String(), req))
 				}

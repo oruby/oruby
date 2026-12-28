@@ -392,7 +392,7 @@ func (mrb *MrbState) initRationalMore() {
 			if err != nil {
 				return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.typeNameForError(y))
 			}
-			v, err := mrb.Funcall(pair.ary().a[0], "**", pair.ary().a[1])
+			v, err := mrb.Funcall(pair.ary().slice()[0], "**", pair.ary().slice()[1])
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -485,7 +485,7 @@ func (mrb *MrbState) initCoreMoreFast() {
 					}
 					idx = iv.Int()
 				}
-				elems := cur.ary().a
+				elems := cur.ary().slice()
 				if idx < 0 {
 					idx += int64(len(elems))
 				}
@@ -517,7 +517,7 @@ func (mrb *MrbState) initCoreMoreFast() {
 	mrb.DefineMethodRaw(mrb.arrayClass, symDig, Method{Func: digFn, Aspec: ArgsAny(), special: methodHashDig})
 
 	mrb.DefineMethodV(mrb.arrayClass, "transpose", func(mrb *MrbState, self Value) Value {
-		rows := self.ary().a
+		rows := self.ary().slice()
 		if len(rows) == 0 {
 			return mrb.AryNew()
 		}
@@ -531,7 +531,7 @@ func (mrb *MrbState) initCoreMoreFast() {
 					return mrb.RaiseError(err)
 				}
 			}
-			el := r.ary().a
+			el := r.ary().slice()
 			if cols < 0 {
 				cols = len(el)
 			} else if len(el) != cols {
@@ -955,7 +955,7 @@ func aryBsearch(mrb *MrbState, self Value, returnIndex bool) Value {
 		return v
 	}
 	ary := self.ary()
-	low, high := 0, len(ary.a)
+	low, high := 0, len(ary.slice())
 	satisfied := false
 	foundIdx := -1
 	classify := func(v Value) (done, smaller bool, err error) {
@@ -1009,11 +1009,11 @@ func aryBsearch(mrb *MrbState, self Value, returnIndex bool) Value {
 	step := func(yieldFn func(Value) (Value, error)) error {
 		for low < high {
 			mid := low + (high-low)/2
-			if mid >= len(ary.a) {
-				high = len(ary.a)
+			if mid >= len(ary.slice()) {
+				high = len(ary.slice())
 				continue
 			}
-			v, err := yieldFn(ary.a[mid])
+			v, err := yieldFn(ary.slice()[mid])
 			if err != nil {
 				return err
 			}
@@ -1030,8 +1030,8 @@ func aryBsearch(mrb *MrbState, self Value, returnIndex bool) Value {
 			} else {
 				low = mid + 1
 			}
-			if high > len(ary.a) {
-				high = len(ary.a)
+			if high > len(ary.slice()) {
+				high = len(ary.slice())
 			}
 		}
 		return nil
@@ -1049,16 +1049,16 @@ func aryBsearch(mrb *MrbState, self Value, returnIndex bool) Value {
 		if returnIndex {
 			return IntValue(int64(foundIdx))
 		}
-		if foundIdx < len(ary.a) {
-			return ary.a[foundIdx]
+		if foundIdx < len(ary.slice()) {
+			return ary.slice()[foundIdx]
 		}
 		return nilValue
 	}
-	if !satisfied || low >= len(ary.a) {
+	if !satisfied || low >= len(ary.slice()) {
 		return nilValue
 	}
 	if returnIndex {
 		return IntValue(int64(low))
 	}
-	return ary.a[low]
+	return ary.slice()[low]
 }

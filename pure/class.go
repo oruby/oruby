@@ -572,6 +572,10 @@ func (mrb *MrbState) classIDInline(v Value) uint32 {
 			slot := id &^ strSlabIDBit
 			return mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask].classID
 		}
+		if id&arySlabIDBit != 0 {
+			slot := id &^ arySlabIDBit
+			return mrb.arySlabs[slot>>arySlabShift][slot&arySlabMask].classID
+		}
 		if b := mrb.objs[id]; b != nil {
 			return b.classID
 		}
@@ -598,6 +602,9 @@ func (mrb *MrbState) classOfInline(v Value) *RClass {
 		} else if id&strSlabIDBit != 0 {
 			slot := id &^ strSlabIDBit
 			b = &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask].RBasic
+		} else if id&arySlabIDBit != 0 {
+			slot := id &^ arySlabIDBit
+			b = &mrb.arySlabs[slot>>arySlabShift][slot&arySlabMask].RBasic
 		} else {
 			b = objs[id]
 		}
@@ -665,6 +672,9 @@ func icHeapClass(mrb *MrbState, v Value) *RClass {
 	} else if id&strSlabIDBit != 0 {
 		slot := id &^ strSlabIDBit
 		b = &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask].RBasic
+	} else if id&arySlabIDBit != 0 {
+		slot := id &^ arySlabIDBit
+		b = &mrb.arySlabs[slot>>arySlabShift][slot&arySlabMask].RBasic
 	} else {
 		b = objs[id]
 	}

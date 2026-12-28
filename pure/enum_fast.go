@@ -226,8 +226,8 @@ func (mrb *MrbState) enumEachFastSpread(self, blk Value, spread bool, fn func(ea
 		a := self.ary()
 		// a.a is read again each step: the block may change the Array, as
 		// Array#each lets it
-		for i := 0; i < len(a.a); i++ {
-			one[0] = a.a[i]
+		for i := 0; i < len(a.slice()); i++ {
+			one[0] = a.slice()[i]
 			if more, err := fn(one[:]); err != nil || !more {
 				return err
 			}
@@ -505,10 +505,10 @@ func (mrb *MrbState) initEnumFast() {
 		k := mrb.enumKeeper()
 		if self.Type() == MrbTTArray && mrb.builtinEach(self, mrb.arrayClass) {
 			a := self.ary()
-			out := mrb.aryBuf(len(a.a))
+			out := mrb.aryBuf(len(a.slice()))
 			var one [1]Value
-			for i := 0; i < len(a.a); i++ {
-				one[0] = a.a[i]
+			for i := 0; i < len(a.slice()); i++ {
+				one[0] = a.slice()[i]
 				v, err := mrb.YieldArgv(blk, one[:])
 				if err != nil {
 					return mrb.raised(err)
@@ -573,8 +573,8 @@ func (mrb *MrbState) initEnumFast() {
 				a := self.ary()
 				out := []Value{}
 				var one [1]Value
-				for i := 0; i < len(a.a); i++ {
-					el := a.a[i]
+				for i := 0; i < len(a.slice()); i++ {
+					el := a.slice()[i]
 					one[0] = el
 					v, err := mrb.YieldArgv(blk, one[:])
 					if err != nil {
@@ -686,8 +686,8 @@ func (mrb *MrbState) initEnumFast() {
 		if self.Type() == MrbTTArray && mrb.builtinEach(self, mrb.arrayClass) {
 			a := self.ary()
 			var one [1]Value
-			for i := 0; i < len(a.a); i++ {
-				el := a.a[i]
+			for i := 0; i < len(a.slice()); i++ {
+				el := a.slice()[i]
 				one[0] = el
 				v, err := mrb.YieldArgv(blk, one[:])
 				if err != nil {
@@ -726,8 +726,8 @@ func (mrb *MrbState) initEnumFast() {
 					if br, ok := mrb.newBlockRunner(blk); ok {
 						res := !onStop
 						if err := br.run(func() error {
-							for i := 0; i < len(a.a); i++ {
-								v, err := br.call1(a.a[i])
+							for i := 0; i < len(a.slice()); i++ {
+								v, err := br.call1(a.slice()[i])
 								if err != nil {
 									return err
 								}
@@ -743,8 +743,8 @@ func (mrb *MrbState) initEnumFast() {
 						return BoolValue(res), true
 					}
 					var one [1]Value
-					for i := 0; i < len(a.a); i++ {
-						one[0] = a.a[i]
+					for i := 0; i < len(a.slice()); i++ {
+						one[0] = a.slice()[i]
 						v, err := mrb.YieldArgv(blk, one[:])
 						if err != nil {
 							return mrb.raised(err)
@@ -754,8 +754,8 @@ func (mrb *MrbState) initEnumFast() {
 						}
 					}
 				} else {
-					for i := 0; i < len(a.a); i++ {
-						if a.a[i].Truthy() == stopOn {
+					for i := 0; i < len(a.slice()); i++ {
+						if a.slice()[i].Truthy() == stopOn {
 							return BoolValue(onStop), true
 						}
 					}
@@ -900,7 +900,7 @@ func (mrb *MrbState) initEnumFast() {
 				return nilValue, false
 			}
 			if self.Type() == MrbTTArray && mrb.ClassOf(self) == mrb.arrayClass {
-				a := self.ary().a
+				a := self.ary().slice()
 				if v, ok := mrb.aryExtremeFast(a, op == OpLT); ok {
 					return v, true
 				}
@@ -1208,14 +1208,14 @@ func (mrb *MrbState) initEnumFast() {
 			return nilValue, false
 		}
 		a := self.ary()
-		n := len(a.a)
+		n := len(a.slice())
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			res := nilValue
 			if err := br.run(func() error {
 				for i := 0; i < n; i++ {
 					e := nilValue
-					if i < len(a.a) {
-						e = a.a[i]
+					if i < len(a.slice()) {
+						e = a.slice()[i]
 					}
 					v, err := br.call1(e)
 					if err != nil {
@@ -1234,8 +1234,8 @@ func (mrb *MrbState) initEnumFast() {
 		}
 		for i := 0; i < n; i++ {
 			e := nilValue
-			if i < len(a.a) {
-				e = a.a[i]
+			if i < len(a.slice()) {
+				e = a.slice()[i]
 			}
 			v, err := mrb.Yield(blk, e)
 			if err != nil {
@@ -1382,8 +1382,8 @@ func (mrb *MrbState) initEnumFast() {
 			a := snap.ary()
 			if br, ok := mrb.newBlockRunner(blk); ok {
 				if err := br.run(func() error {
-					for i := 0; i < len(a.a); i++ {
-						if _, err := br.call1(a.a[i]); err != nil {
+					for i := 0; i < len(a.slice()); i++ {
+						if _, err := br.call1(a.slice()[i]); err != nil {
 							return err
 						}
 					}
@@ -1394,8 +1394,8 @@ func (mrb *MrbState) initEnumFast() {
 				return self, true
 			}
 			var one [1]Value
-			for i := 0; i < len(a.a); i++ {
-				one[0] = a.a[i]
+			for i := 0; i < len(a.slice()); i++ {
+				one[0] = a.slice()[i]
 				if _, err := mrb.YieldArgv(blk, one[:]); err != nil {
 					return mrb.raised(err)
 				}
@@ -1416,8 +1416,8 @@ func (mrb *MrbState) initEnumFast() {
 		// block that shrinks it ends the walk)
 		a := self.ary()
 		var one [1]Value
-		for i := 0; i < len(a.a); i++ {
-			one[0] = a.a[i]
+		for i := 0; i < len(a.slice()); i++ {
+			one[0] = a.slice()[i]
 			v, err := mrb.YieldArgv(blk, one[:])
 			if err != nil {
 				return mrb.raised(err)

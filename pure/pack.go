@@ -256,7 +256,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 		}
 	}
 
-	elems := self.ary().a
+	elems := self.ary().slice()
 	idx := 0
 	nextElem := func() (Value, bool) {
 		if idx >= len(elems) {
@@ -941,7 +941,7 @@ func strUnpack(mrb *MrbState, self Value) Value {
 	if mrb.exc != nil || blk.IsNil() {
 		return v
 	}
-	for _, x := range v.ary().a {
+	for _, x := range v.ary().slice() {
 		if _, ok := mrb.yieldOrRaise(blk, x); !ok {
 			return nilValue
 		}

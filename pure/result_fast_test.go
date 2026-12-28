@@ -204,8 +204,8 @@ func defineFakeResult(mrb *MrbState) {
 	c.DefineClassMethodV("make", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
 		r := &fakeResult{rows: a[1], affected: a[2]}
-		for _, col := range a[0].ary().a {
-			f := col.ary().a
+		for _, col := range a[0].ary().slice() {
+			f := col.ary().slice()
 			r.names = append(r.names, f[0].String())
 			r.oids = append(r.oids, uint32(f[1].Int()))
 			r.mods = append(r.mods, int32(f[2].Int()))

@@ -32,14 +32,12 @@ func (mrb *MrbState) initArray() {
 			cls = mrb.arrayClass
 		}
 		args := mrb.GetArgs()
-		a := &RArray{
-			RBasic: RBasic{tt: MrbTTArray, classID: classIDOf(cls)},
-			a:      append([]Value(nil), args...),
-		}
-		return mrb.registerObj(&a.RBasic)
+		a := mrb.allocAryWithClass(classIDOf(cls))
+		mrb.arySetCopy(a, args)
+		return a.val
 	}, ArgsAny())
 	mrb.DefineMethodV(ac, "compact", func(mrb *MrbState, self Value) Value {
-		a := self.ary().a
+		a := self.ary().slice()
 		n := 0
 		for _, v := range a {
 			if !v.IsNil() {
@@ -67,18 +65,19 @@ func (mrb *MrbState) initArray() {
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		a := self.ary()
+		a := mrb.ary(self)
+		s := mrb.arySlice(a)
 		n := 0
-		for _, v := range a.a {
+		for _, v := range s {
 			if !v.IsNil() {
-				a.a[n] = v
+				s[n] = v
 				n++
 			}
 		}
-		if n == len(a.a) {
+		if n == len(s) {
 			return nilValue
 		}
-		a.a = a.a[:n]
+		mrb.aryTruncate(a, n)
 		return self
 	}, ArgsNone())
 	flattenDepth := func(mrb *MrbState) (int, error) {
@@ -97,7 +96,7 @@ func (mrb *MrbState) initArray() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		out, _, err := aryFlatten(mrb, self.ary().a, depth, map[*RArray]bool{self.ary(): true})
+		out, _, err := aryFlatten(mrb, self.ary().slice(), depth, map[*RArray]bool{self.ary(): true})
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -111,15 +110,14 @@ func (mrb *MrbState) initArray() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		out, changed, err := aryFlatten(mrb, self.ary().a, depth, map[*RArray]bool{self.ary(): true})
+		out, changed, err := aryFlatten(mrb, self.ary().slice(), depth, map[*RArray]bool{self.ary(): true})
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		if !changed {
 			return nilValue
 		}
-		self.ary().a = out
-		mrb.wbSlice(&self.ary().RBasic, out)
+		mrb.arySetOwned(mrb.ary(self), out)
 		return self
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "initialize", func(mrb *MrbState, self Value) Value {
@@ -129,7 +127,7 @@ func (mrb *MrbState) initArray() {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		if len(a) == 0 {
-			self.ary().a = nil
+			mrb.aryClear(mrb.ary(self))
 			return self
 		}
 		if len(a) == 1 && !a[0].IsInt() {
@@ -144,8 +142,7 @@ func (mrb *MrbState) initArray() {
 				}
 			}
 			if src.Type() == MrbTTArray {
-				self.ary().a = append([]Value(nil), src.ary().a...)
-				mrb.wbSlice(&self.ary().RBasic, self.ary().a)
+				mrb.arySetCopy(mrb.ary(self), mrb.arySlice(mrb.ary(src)))
 				return self
 			}
 		}
@@ -186,35 +183,30 @@ func (mrb *MrbState) initArray() {
 				out[i] = fill
 			}
 		}
-		self.ary().a = out
-		mrb.wbSlice(&self.ary().RBasic, out)
+		mrb.arySetOwned(mrb.ary(self), out)
 		return self
 	}, ArgsOpt(2))
 	push := func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
-		a := self.ary()
-		args := mrb.GetArgs()
-		a.a = aryCat(a.a, args)
-		mrb.wbSlice(&a.RBasic, args)
+		mrb.aryPushSlice(mrb.ary(self), mrb.GetArgs())
 		return self
 	}
 	mrb.DefineMethodRaw(ac, mrb.Intern("<<"), Method{Func: push, Aspec: ArgsReq(1), special: methodAryPush})
 	mrb.DefineMethodV(ac, "push", push, ArgsAny())
 	mrb.DefineMethodV(ac, "append", push, ArgsAny())
 	mrb.DefineMethodV(ac, "pop", func(mrb *MrbState, self Value) Value {
-		a := self.ary()
+		a := mrb.ary(self)
 		if a.frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		args := mrb.GetArgs()
 		if len(args) == 0 {
-			if len(a.a) == 0 {
+			v, ok := mrb.aryPopVal(a)
+			if !ok {
 				return nilValue
 			}
-			v := a.a[len(a.a)-1]
-			a.a = a.a[:len(a.a)-1]
 			return mrb.takenOut(v)
 		}
 		n, err := mrb.implicitInt(args[0])
@@ -224,26 +216,34 @@ func (mrb *MrbState) initArray() {
 		if n < 0 {
 			return mrb.Raise(mrb.argumentError, "negative array size")
 		}
-		if int(n) > len(a.a) {
-			n = int64(len(a.a))
+		if int(n) > int(a.alen) {
+			n = int64(a.alen)
 		}
-		split := len(a.a) - int(n)
-		out := append([]Value(nil), a.a[split:]...)
-		a.a = a.a[:split]
+		split := int(a.alen) - int(n)
+		out := append([]Value(nil), mrb.arySlice(a)[split:]...)
+		mrb.aryTruncate(a, split)
 		return mrb.AryNewFromValues(out...)
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "shift", func(mrb *MrbState, self Value) Value {
-		a := self.ary()
+		a := mrb.ary(self)
 		if a.frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		args := mrb.GetArgs()
 		if len(args) == 0 {
-			if len(a.a) == 0 {
+			if a.alen == 0 {
 				return nilValue
 			}
-			v := a.a[0]
-			a.a = a.a[1:] // the next append that needs room copies only what is left
+			s := mrb.arySlice(a)
+			v := s[0]
+			if a.bufIdx == 0 {
+				copy(a.inline[:], a.inline[1:a.alen])
+				a.alen--
+				a.inline[a.alen] = nilValue
+			} else {
+				mrb.aryBufs[a.bufIdx] = s[1:]
+				a.alen--
+			}
 			return mrb.takenOut(v)
 		}
 		n, err := mrb.implicitInt(args[0])
@@ -253,11 +253,20 @@ func (mrb *MrbState) initArray() {
 		if n < 0 {
 			return mrb.Raise(mrb.argumentError, "negative array size")
 		}
-		if int(n) > len(a.a) {
-			n = int64(len(a.a))
+		if int(n) > int(a.alen) {
+			n = int64(a.alen)
 		}
-		out := append([]Value(nil), a.a[:int(n)]...)
-		a.a = a.a[int(n):]
+		s := mrb.arySlice(a)
+		out := append([]Value(nil), s[:int(n)]...)
+		if a.bufIdx == 0 {
+			copy(a.inline[:], a.inline[int(n):a.alen])
+			rem := int(a.alen) - int(n)
+			clear(a.inline[rem:a.alen])
+			a.alen = uint32(rem)
+		} else {
+			mrb.aryBufs[a.bufIdx] = s[int(n):]
+			a.alen -= uint32(n)
+		}
 		return mrb.AryNewFromValues(out...)
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "unshift", func(mrb *MrbState, self Value) Value {
@@ -272,10 +281,10 @@ func (mrb *MrbState) initArray() {
 	}, ArgsAny())
 	mrb.AliasMethod(ac, mrb.Intern("prepend"), mrb.Intern("unshift"))
 	mrb.AliasMethod(ac, mrb.Intern("append"), mrb.Intern("push"))
-	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.ary().a))) }
+	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.ary().slice()))) }
 	mrb.DefineMethodRaw(ac, mrb.Intern("size"), Method{Func: size, Aspec: ArgsNone(), special: methodArySize})
 	mrb.DefineMethodRaw(ac, mrb.Intern("length"), Method{Func: size, Aspec: ArgsNone(), special: methodArySize})
-	mrb.DefineMethodRaw(ac, mrb.Intern("empty?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(len(self.ary().a) == 0) }, Aspec: ArgsNone(), special: methodAryEmptyP})
+	mrb.DefineMethodRaw(ac, mrb.Intern("empty?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(len(self.ary().slice()) == 0) }, Aspec: ArgsNone(), special: methodAryEmptyP})
 	mrb.DefineMethodRaw(ac, mrb.sym.aref, Method{Func: aryAref, Aspec: ArgsArg(1, 1), special: methodAryAref})
 	mrb.DefineMethodV(ac, "[]=", aryAset, ArgsArg(2, 1))
 	mrb.DefineMethodV(ac, "first", func(mrb *MrbState, self Value) Value { return aryFirstLast(mrb, self, false) }, ArgsOpt(1))
@@ -290,14 +299,14 @@ func (mrb *MrbState) initArray() {
 			return v
 		}
 		ary := self.ary()
-		if len(ary.a) == 0 {
+		if len(ary.slice()) == 0 {
 			return self
 		}
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			if err := br.run(func() error {
 				arena := len(mrb.gcArena)
-				for i := 0; i < len(ary.a); i++ {
-					if _, err := br.call1(ary.a[i]); err != nil {
+				for i := 0; i < len(ary.slice()); i++ {
+					if _, err := br.call1(ary.slice()[i]); err != nil {
 						return err
 					}
 					if i&255 == 255 {
@@ -319,8 +328,8 @@ func (mrb *MrbState) initArray() {
 			return self
 		}
 		arena := len(mrb.gcArena)
-		for i := 0; i < len(ary.a); i++ {
-			if _, ok := mrb.yield1OrRaise(blk, ary.a[i]); !ok {
+		for i := 0; i < len(ary.slice()); i++ {
+			if _, ok := mrb.yield1OrRaise(blk, ary.slice()[i]); !ok {
 				return nilValue
 			}
 			if i&255 == 255 {
@@ -347,14 +356,14 @@ func (mrb *MrbState) initArray() {
 			return v
 		}
 		ary := self.ary()
-		if len(ary.a) == 0 {
+		if len(ary.slice()) == 0 {
 			return self
 		}
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			if err := br.run(func() error {
 				arena := len(mrb.gcArena)
-				for i := len(ary.a) - 1; i >= 0; i-- {
-					if _, err := br.call1(ary.a[i]); err != nil {
+				for i := len(ary.slice()) - 1; i >= 0; i-- {
+					if _, err := br.call1(ary.slice()[i]); err != nil {
 						return err
 					}
 					if i&255 == 255 {
@@ -376,8 +385,8 @@ func (mrb *MrbState) initArray() {
 			return self
 		}
 		arena := len(mrb.gcArena)
-		for i := len(self.ary().a) - 1; i >= 0; i-- {
-			if _, ok := mrb.yieldOrRaise(blk, self.ary().a[i]); !ok {
+		for i := len(self.ary().slice()) - 1; i >= 0; i-- {
+			if _, ok := mrb.yieldOrRaise(blk, self.ary().slice()[i]); !ok {
 				return nilValue
 			}
 			if i&255 == 255 {
@@ -396,7 +405,7 @@ func (mrb *MrbState) initArray() {
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "__case_eqq", func(mrb *MrbState, self Value) Value {
 		target := mrb.GetArgsFirst()
-		for _, elem := range self.ary().a {
+		for _, elem := range self.ary().slice() {
 			res, err := mrb.Funcall(elem, "===", target)
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -413,17 +422,17 @@ func (mrb *MrbState) initArray() {
 		others := make([][]Value, len(args))
 		for i, a := range args {
 			if a.Type() == MrbTTArray {
-				others[i] = a.ary().a
+				others[i] = a.ary().slice()
 				continue
 			}
-			conv, err := mrb.zipArg(a, len(self.ary().a))
+			conv, err := mrb.zipArg(a, len(self.ary().slice()))
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
 			mrb.GCProtect(conv)
-			others[i] = conv.ary().a
+			others[i] = conv.ary().slice()
 		}
-		src := self.ary().a
+		src := self.ary().slice()
 		if blk.Type() == MrbTTProc {
 			for i, v := range src {
 				row := make([]Value, 1+len(others))
@@ -461,8 +470,8 @@ func (mrb *MrbState) initArray() {
 		ary := self.ary()
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			if err := br.run(func() error {
-				for i := 0; i < len(ary.a); i++ {
-					if _, err := br.call2(ary.a[i], IntValue(int64(i))); err != nil {
+				for i := 0; i < len(ary.slice()); i++ {
+					if _, err := br.call2(ary.slice()[i], IntValue(int64(i))); err != nil {
 						return err
 					}
 				}
@@ -472,8 +481,8 @@ func (mrb *MrbState) initArray() {
 			}
 			return self
 		}
-		for i := 0; i < len(self.ary().a); i++ {
-			if _, ok := mrb.yieldOrRaise(blk, self.ary().a[i], IntValue(int64(i))); !ok {
+		for i := 0; i < len(self.ary().slice()); i++ {
+			if _, ok := mrb.yieldOrRaise(blk, self.ary().slice()[i], IntValue(int64(i))); !ok {
 				return nilValue
 			}
 		}
@@ -483,10 +492,10 @@ func (mrb *MrbState) initArray() {
 		blk := mrb.iterBlock()
 		ary := self.ary()
 		if br, ok := mrb.newBlockRunner(blk); ok {
-			out := make([]Value, 0, len(ary.a))
+			out := make([]Value, 0, len(ary.slice()))
 			if err := br.run(func() error {
-				for i := 0; i < len(ary.a); i++ {
-					v, err := br.call1(ary.a[i])
+				for i := 0; i < len(ary.slice()); i++ {
+					v, err := br.call1(ary.slice()[i])
 					if err != nil {
 						return err
 					}
@@ -499,8 +508,8 @@ func (mrb *MrbState) initArray() {
 			return mrb.aryValue(out)
 		}
 		var out []Value
-		for i := 0; i < len(self.ary().a); i++ {
-			v, ok := mrb.yieldOrRaise(blk, self.ary().a[i])
+		for i := 0; i < len(self.ary().slice()); i++ {
+			v, ok := mrb.yieldOrRaise(blk, self.ary().slice()[i])
 			if !ok {
 				return nilValue
 			}
@@ -520,8 +529,8 @@ func (mrb *MrbState) initArray() {
 			if br, ok := mrb.newBlockRunner(blk); ok {
 				var out []Value
 				if err := br.run(func() error {
-					for i := 0; i < len(ary.a); i++ {
-						e := ary.a[i]
+					for i := 0; i < len(ary.slice()); i++ {
+						e := ary.slice()[i]
 						v, err := br.call1(e)
 						if err != nil {
 							return err
@@ -537,8 +546,8 @@ func (mrb *MrbState) initArray() {
 				return mrb.aryValue(out)
 			}
 			var out []Value
-			for i := 0; i < len(self.ary().a); i++ {
-				e := self.ary().a[i]
+			for i := 0; i < len(self.ary().slice()); i++ {
+				e := self.ary().slice()[i]
 				v, ok := mrb.yieldOrRaise(blk, e)
 				if !ok {
 					return nilValue
@@ -556,7 +565,7 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "sum", arySum, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "inject", func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
-		a := self.ary().a
+		a := self.ary().slice()
 		args := mrb.GetArgs()
 		args = mrb.injectOp(args, blk)
 		var acc Value
@@ -571,8 +580,8 @@ func (mrb *MrbState) initArray() {
 		if len(args) > 0 && args[len(args)-1].IsSym() && (len(args) == 2 || blk.IsNil()) {
 			op = args[len(args)-1].Sym()
 		}
-		for ; i < len(self.ary().a); i++ {
-			e := self.ary().a[i]
+		for ; i < len(self.ary().slice()); i++ {
+			e := self.ary().slice()[i]
 			var v Value
 			var err error
 			if op != 0 {
@@ -600,7 +609,7 @@ func (mrb *MrbState) initArray() {
 			sepStr = mrb.str(v)
 			sepb = mrb.strBytes(sepStr)
 		}
-		if v, ok := mrb.joinStrings(self.ary().a, sepb, sepStr); ok {
+		if v, ok := mrb.joinStrings(self.ary().slice(), sepb, sepStr); ok {
 			return v
 		}
 		var encFlags uint32 // the joined String's encoding, as far as known
@@ -619,7 +628,7 @@ func (mrb *MrbState) initArray() {
 			}
 			seen = append(seen, ary)
 			defer func() { seen = seen[:len(seen)-1] }()
-			for _, e := range ary.a {
+			for _, e := range ary.slice() {
 				if e.Type() >= MrbTTObject && e.Type() != MrbTTString && e.Type() != MrbTTArray {
 					// to_str, to_ary, and only then to_s (MRI's ary_join_1)
 					v := mrb.tryConvert(e, MrbTTString, "String", "to_str")
@@ -676,7 +685,7 @@ func (mrb *MrbState) initArray() {
 		defer mrb.inspectPop()
 		var sb strings.Builder
 		sb.WriteByte('[')
-		for i, e := range self.ary().a {
+		for i, e := range self.ary().slice() {
 			if i > 0 {
 				sb.WriteString(", ")
 			}
@@ -693,14 +702,14 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "to_s", inspect, ArgsNone())
 	mrb.DefineMethodV(ac, "to_a", func(mrb *MrbState, self Value) Value {
 		if mrb.ObjClass(self) != mrb.arrayClass {
-			return mrb.AryNewFrom(self.ary().a) // a subclass's: a plain Array
+			return mrb.AryNewFrom(self.ary().slice()) // a subclass's: a plain Array
 		}
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "to_h", func(mrb *MrbState, self Value) Value {
 		h := mrb.HashNew()
 		blk := mrb.iterBlock()
-		for i, elem := range self.ary().a {
+		for i, elem := range self.ary().slice() {
 			pair := elem
 			if !blk.IsNil() {
 				var err error
@@ -716,7 +725,7 @@ func (mrb *MrbState) initArray() {
 			if pv.IsNil() {
 				return mrb.Raisef(mrb.typeError, "wrong element type %s at %d (expected array)", mrb.ClassName(mrb.ObjClass(pair)), i)
 			}
-			pa := pv.ary().a
+			pa := pv.ary().slice()
 			if len(pa) != 2 {
 				return mrb.Raisef(mrb.argumentError, "wrong array length at %d (expected 2, was %d)", i, len(pa))
 			}
@@ -757,8 +766,8 @@ func (mrb *MrbState) initArray() {
 			a := self.ary()
 			if br, ok := mrb.newBlockRunner(blk); ok {
 				if err := br.run(func() error {
-					for i := 0; i < len(a.a); i++ {
-						item := a.a[i]
+					for i := 0; i < len(a.slice()); i++ {
+						item := a.slice()[i]
 						key, err := br.call1(item)
 						if err != nil {
 							return err
@@ -822,8 +831,8 @@ func (mrb *MrbState) initArray() {
 			a := self.ary()
 			var pair [2]Value
 			pair[1] = memo
-			for i := 0; i < len(a.a); i++ {
-				pair[0] = a.a[i]
+			for i := 0; i < len(a.slice()); i++ {
+				pair[0] = a.slice()[i]
 				if _, err := mrb.YieldArgv(blk, pair[:]); err != nil {
 					return mrb.RaiseError(err)
 				}
@@ -872,8 +881,8 @@ func (mrb *MrbState) initArray() {
 				ary := self.ary()
 				found := false
 				if err := br.run(func() error {
-					for i := 0; i < len(ary.a); i++ {
-						r, err := br.call1(ary.a[i])
+					for i := 0; i < len(ary.slice()); i++ {
+						r, err := br.call1(ary.slice()[i])
 						if err != nil {
 							return err
 						}
@@ -889,7 +898,7 @@ func (mrb *MrbState) initArray() {
 				return BoolValue(!found)
 			}
 		}
-		for _, v := range self.ary().a {
+		for _, v := range self.ary().slice() {
 			var match bool
 			if len(args) > 0 {
 				r, err := mrb.Funcall(args[0], "===", v)
@@ -920,8 +929,8 @@ func (mrb *MrbState) initArray() {
 				ary := self.ary()
 				all := true
 				if err := br.run(func() error {
-					for i := 0; i < len(ary.a); i++ {
-						r, err := br.call1(ary.a[i])
+					for i := 0; i < len(ary.slice()); i++ {
+						r, err := br.call1(ary.slice()[i])
 						if err != nil {
 							return err
 						}
@@ -937,7 +946,7 @@ func (mrb *MrbState) initArray() {
 				return BoolValue(all)
 			}
 		}
-		for _, v := range self.ary().a {
+		for _, v := range self.ary().slice() {
 			var match bool
 			if len(args) > 0 {
 				r, err := mrb.Funcall(args[0], "===", v)
@@ -968,8 +977,8 @@ func (mrb *MrbState) initArray() {
 				ary := self.ary()
 				found := false
 				if err := br.run(func() error {
-					for i := 0; i < len(ary.a); i++ {
-						r, err := br.call1(ary.a[i])
+					for i := 0; i < len(ary.slice()); i++ {
+						r, err := br.call1(ary.slice()[i])
 						if err != nil {
 							return err
 						}
@@ -985,7 +994,7 @@ func (mrb *MrbState) initArray() {
 				return BoolValue(found)
 			}
 		}
-		for _, v := range self.ary().a {
+		for _, v := range self.ary().slice() {
 			var match bool
 			if len(args) > 0 {
 				r, err := mrb.Funcall(args[0], "===", v)
@@ -1011,13 +1020,13 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "product", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		lists := make([][]Value, 1+len(args))
-		lists[0] = self.ary().a
+		lists[0] = self.ary().slice()
 		for i, a := range args {
 			av, err := mrb.convertType(a, MrbTTArray, "Array", "to_ary")
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			lists[i+1] = av.ary().a
+			lists[i+1] = av.ary().slice()
 		}
 		total := 1
 		for _, l := range lists {
@@ -1068,7 +1077,7 @@ func (mrb *MrbState) initArray() {
 		if self.Identical(o) {
 			return trueValue
 		}
-		if len(self.ary().a) != len(o.ary().a) {
+		if len(self.ary().slice()) != len(o.ary().slice()) {
 			return falseValue
 		}
 		if mrb.eqEnter(self, o) {
@@ -1076,8 +1085,8 @@ func (mrb *MrbState) initArray() {
 		}
 		defer mrb.eqLeave()
 		// both are read again each step: == may be Ruby code that changes them
-		for i := 0; i < len(self.ary().a); i++ {
-			x, y := self.ary().a, o.ary().a
+		for i := 0; i < len(self.ary().slice()); i++ {
+			x, y := self.ary().slice(), o.ary().slice()
 			if len(x) != len(y) {
 				return falseValue
 			}
@@ -1106,11 +1115,11 @@ func (mrb *MrbState) initArray() {
 		}
 		if mrb.pairEnter('c', self, o) {
 			// under way already: by the lengths (recursive_cmp)
-			return IntValue(int64(cmp.Compare(len(self.ary().a), len(o.ary().a))))
+			return IntValue(int64(cmp.Compare(len(self.ary().slice()), len(o.ary().slice()))))
 		}
 		defer mrb.pairLeave()
 		for i := 0; ; i++ {
-			x, y := self.ary().a, o.ary().a
+			x, y := self.ary().slice(), o.ary().slice()
 			if i >= len(x) || i >= len(y) {
 				if len(x) < len(y) {
 					return IntValue(-1)
@@ -1144,8 +1153,8 @@ func (mrb *MrbState) initArray() {
 		o := mrb.GetArgsFirst()
 		if !mrb.bopRedefined {
 			if o.IsInt() || o.IsSym() || o.IsNil() || o.IsTrue() || o.IsFalse() {
-				for i := 0; i < len(self.ary().a); i++ {
-					e := self.ary().a[i]
+				for i := 0; i < len(self.ary().slice()); i++ {
+					e := self.ary().slice()[i]
 					if e == o {
 						return trueValue
 					}
@@ -1165,8 +1174,8 @@ func (mrb *MrbState) initArray() {
 			strClsID := classIDOf(mrb.stringClass)
 			if o.Type() == MrbTTString && o.str().classID == strClsID {
 				os := o.str()
-				for i := 0; i < len(self.ary().a); i++ {
-					e := self.ary().a[i]
+				for i := 0; i < len(self.ary().slice()); i++ {
+					e := self.ary().slice()[i]
 					if e == o {
 						return trueValue
 					}
@@ -1197,8 +1206,8 @@ func (mrb *MrbState) initArray() {
 		var lastCls *RClass
 		var lastSerial uint32
 		identOnly := false
-		for i := 0; i < len(self.ary().a); i++ {
-			e := self.ary().a[i]
+		for i := 0; i < len(self.ary().slice()); i++ {
+			e := self.ary().slice()[i]
 			// Floats are immediates here: two NaNs, distinct objects in MRI,
 			// would be identical, so they go through Float#==
 			if e.Identical(o) && e.Type() != MrbTTFloat {
@@ -1235,8 +1244,8 @@ func (mrb *MrbState) initArray() {
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			var out []Value
 			if err := br.run(func() error {
-				for i := 0; i < len(ary.a); i++ {
-					r, err := br.call1(ary.a[i])
+				for i := 0; i < len(ary.slice()); i++ {
+					r, err := br.call1(ary.slice()[i])
 					if err != nil {
 						return err
 					}
@@ -1251,7 +1260,7 @@ func (mrb *MrbState) initArray() {
 			return mrb.aryValue(out)
 		}
 		var out []Value
-		for _, v := range self.ary().a {
+		for _, v := range self.ary().slice() {
 			r, err := mrb.Yield(blk, v)
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -1287,7 +1296,7 @@ func (mrb *MrbState) initArray() {
 	}, ArgsNone())
 	flatAppend := func(mrb *MrbState, out *[]Value, r Value) error {
 		if r.Type() == MrbTTArray {
-			*out = append(*out, r.ary().a...)
+			*out = append(*out, r.ary().slice()...)
 			return nil
 		}
 		if av, ok, err := mrb.CheckFuncall(r, mrb.Intern("to_ary")); ok || err != nil {
@@ -1295,7 +1304,7 @@ func (mrb *MrbState) initArray() {
 				return err
 			}
 			if !av.IsNil() && av.Type() == MrbTTArray {
-				*out = append(*out, av.ary().a...)
+				*out = append(*out, av.ary().slice()...)
 				return nil
 			}
 		}
@@ -1308,7 +1317,7 @@ func (mrb *MrbState) initArray() {
 			return mrb.enumFor(self, "flat_map")
 		}
 		var out []Value
-		for _, v := range self.ary().a {
+		for _, v := range self.ary().slice() {
 			r, err := mrb.Yield(blk, v)
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -1368,7 +1377,7 @@ func (mrb *MrbState) initArray() {
 			if err != nil {
 				return mrb.Raisef(mrb.typeError, "wrong element type %s (expected array)", mrb.ClassName(mrb.ObjClass(pair)))
 			}
-			pa := pv.ary().a
+			pa := pv.ary().slice()
 			if len(pa) != 2 {
 				return mrb.Raisef(mrb.argumentError, "element has wrong array length (expected 2, was %d)", len(pa))
 			}
@@ -1475,7 +1484,7 @@ func (mrb *MrbState) initArray() {
 		args := mrb.GetArgs()
 		blk := mrb.iterBlock()
 		if len(args) == 0 && blk.Type() != MrbTTProc && self.Type() == MrbTTArray {
-			return IntValue(int64(len(self.ary().a)))
+			return IntValue(int64(len(self.ary().slice())))
 		}
 		if len(args) == 0 && blk.Type() != MrbTTProc && self.Type() == MrbTTRange {
 			// Port of: range.c (range_count)
@@ -1491,8 +1500,8 @@ func (mrb *MrbState) initArray() {
 			if br, ok := mrb.newBlockRunner(blk); ok {
 				var n int64
 				if err := br.run(func() error {
-					for i := 0; i < len(ary.a); i++ {
-						r, err := br.call1(ary.a[i])
+					for i := 0; i < len(ary.slice()); i++ {
+						r, err := br.call1(ary.slice()[i])
 						if err != nil {
 							return err
 						}
@@ -1605,13 +1614,13 @@ func (mrb *MrbState) initArray() {
 			return m.Func(mrb, self)
 		}
 		a := self.ary()
-		keys := make([]Value, 0, len(a.a))
-		items := make([]Value, 0, len(a.a))
+		keys := make([]Value, 0, len(a.slice()))
+		items := make([]Value, 0, len(a.slice()))
 		// a.a is read again each time: the block may change the array
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			if err := br.run(func() error {
-				for i := 0; i < len(a.a); i++ {
-					e := a.a[i]
+				for i := 0; i < len(a.slice()); i++ {
+					e := a.slice()[i]
 					k, err := br.call1(e)
 					if err != nil {
 						return err
@@ -1624,8 +1633,8 @@ func (mrb *MrbState) initArray() {
 				return mrb.RaiseError(err)
 			}
 		} else {
-			for i := 0; i < len(a.a); i++ {
-				e := a.a[i]
+			for i := 0; i < len(a.slice()); i++ {
+				e := a.slice()[i]
 				k, err := mrb.Yield(blk, e)
 				if err != nil {
 					return mrb.RaiseError(err)
@@ -1657,8 +1666,7 @@ func (mrb *MrbState) initArray() {
 			return mrb.RaiseError(err)
 		}
 		// copied: res's buffer is reused once res is garbage
-		self.ary().a = append(self.ary().a[:0], res.ary().a...)
-		mrb.wbSlice(&self.ary().RBasic, self.ary().a)
+		mrb.arySetCopy(mrb.ary(self), mrb.arySlice(mrb.ary(res)))
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "replace", func(mrb *MrbState, self Value) Value {
@@ -1669,8 +1677,7 @@ func (mrb *MrbState) initArray() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		self.ary().a = append([]Value(nil), o.ary().a...)
-		mrb.wbSlice(&self.ary().RBasic, self.ary().a)
+		mrb.arySetCopy(mrb.ary(self), mrb.arySlice(mrb.ary(o)))
 		return self
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "+", func(mrb *MrbState, self Value) Value {
@@ -1683,10 +1690,11 @@ func (mrb *MrbState) initArray() {
 			}
 			o = v
 		}
-		x, y := self.ary().a, o.ary().a
+		x, y := self.ary().slice(), o.ary().slice()
 		v := mrb.AryNewCapa(len(x) + len(y))
-		r := v.ary()
-		r.a = append(append(r.a, x...), y...)
+		r := mrb.ary(v)
+		mrb.aryPushSlice(r, x)
+		mrb.aryPushSlice(r, y)
 		return v
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "|", func(mrb *MrbState, self Value) Value {
@@ -1694,7 +1702,7 @@ func (mrb *MrbState) initArray() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if x, y := self.ary().a, ov.ary().a; mrb.arySmallPlain(x, y) {
+		if x, y := self.ary().slice(), ov.ary().slice(); mrb.arySmallPlain(x, y) {
 			return mrb.arySmallUnion(x, y)
 		} else if len(x)+len(y) <= arySmallLen {
 			return mrb.arySetOpEql(x, y, '|')
@@ -1717,7 +1725,7 @@ func (mrb *MrbState) initArray() {
 		}
 		seen := mrb.HashNew().hash()
 		var out []Value
-		for _, slice := range [][]Value{self.ary().a, ov.ary().a} {
+		for _, slice := range [][]Value{self.ary().slice(), ov.ary().slice()} {
 			for _, v := range slice {
 				if seen.add(mrb, v) {
 					out = append(out, v)
@@ -1733,7 +1741,7 @@ func (mrb *MrbState) initArray() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if x, y := self.ary().a, ov.ary().a; mrb.arySmallPlain(x, y) {
+		if x, y := self.ary().slice(), ov.ary().slice(); mrb.arySmallPlain(x, y) {
 			return mrb.arySmallAnd(x, y)
 		} else if len(x) <= arySmallLen && len(y) <= arySmallLen {
 			return mrb.arySetOpEql(x, y, '&')
@@ -1755,7 +1763,7 @@ func (mrb *MrbState) initArray() {
 			return mrb.aryValue(out)
 		}
 		other := mrb.HashNew().hash()
-		for _, v := range ov.ary().a {
+		for _, v := range ov.ary().slice() {
 			other.set(mrb, v, TrueValue())
 			if mrb.exc != nil {
 				return nilValue
@@ -1763,7 +1771,7 @@ func (mrb *MrbState) initArray() {
 		}
 		seen := mrb.HashNew().hash()
 		var out []Value
-		for _, v := range self.ary().a {
+		for _, v := range self.ary().slice() {
 			_, ok := other.get(mrb, v)
 			if mrb.exc != nil {
 				return nilValue
@@ -1783,20 +1791,20 @@ func (mrb *MrbState) initArray() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if x, y := self.ary().a, ov.ary().a; mrb.arySmallPlain(x, y) {
+		if x, y := self.ary().slice(), ov.ary().slice(); mrb.arySmallPlain(x, y) {
 			return mrb.arySmallDiff(x, y)
 		} else if len(x) <= arySmallLen || len(y) <= arySmallLen {
 			return mrb.arySetOpEql(x, y, '-')
 		}
 		excl := mrb.HashNew().hash()
-		for _, v := range ov.ary().a {
+		for _, v := range ov.ary().slice() {
 			excl.set(mrb, v, TrueValue())
 			if mrb.exc != nil {
 				return nilValue
 			}
 		}
 		var out []Value
-		for _, v := range self.ary().a {
+		for _, v := range self.ary().slice() {
 			_, ok := excl.get(mrb, v)
 			if mrb.exc != nil {
 				return nilValue
@@ -1812,7 +1820,7 @@ func (mrb *MrbState) initArray() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if x, y := self.ary().a, ov.ary().a; len(x) <= arySmallLen && len(y) <= arySmallLen {
+		if x, y := self.ary().slice(), ov.ary().slice(); len(x) <= arySmallLen && len(y) <= arySmallLen {
 			for _, v := range x {
 				if ok, err := mrb.aryHasEql(y, v); err != nil {
 					return mrb.RaiseError(err)
@@ -1823,13 +1831,13 @@ func (mrb *MrbState) initArray() {
 			return falseValue
 		}
 		other := mrb.HashNew().hash()
-		for _, v := range ov.ary().a {
+		for _, v := range ov.ary().slice() {
 			other.set(mrb, v, TrueValue())
 			if mrb.exc != nil {
 				return nilValue
 			}
 		}
-		for _, v := range self.ary().a {
+		for _, v := range self.ary().slice() {
 			if _, ok := other.get(mrb, v); ok {
 				return trueValue
 			} else if mrb.exc != nil {
@@ -1839,7 +1847,7 @@ func (mrb *MrbState) initArray() {
 		return falseValue
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "reverse", func(mrb *MrbState, self Value) Value {
-		a := self.ary().a
+		a := self.ary().slice()
 		out := make([]Value, len(a))
 		for i, e := range a {
 			out[len(a)-1-i] = e
@@ -1850,14 +1858,14 @@ func (mrb *MrbState) initArray() {
 		if self.basic().frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
-		a := self.ary().a
+		a := self.ary().slice()
 		for i, j := 0, len(a)-1; i < j; i, j = i+1, j-1 {
 			a[i], a[j] = a[j], a[i]
 		}
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "sort", func(mrb *MrbState, self Value) Value {
-		out := append([]Value(nil), self.ary().a...)
+		out := append([]Value(nil), self.ary().slice()...)
 		if err := mrb.arySortSlice(out, mrb.iterBlock()); err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -1867,7 +1875,7 @@ func (mrb *MrbState) initArray() {
 		if self.basic().frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
-		if err := mrb.arySortSlice(self.ary().a, mrb.iterBlock()); err != nil {
+		if err := mrb.arySortSlice(self.ary().slice(), mrb.iterBlock()); err != nil {
 			return mrb.RaiseError(err)
 		}
 		return self
@@ -1876,7 +1884,7 @@ func (mrb *MrbState) initArray() {
 		if b := self.basic(); b.classID != classIDOf(mrb.arrayClass) || b.hasGenericIV {
 			return objDup(mrb, self) // a subclass's or one with ivars: Kernel#dup
 		}
-		return mrb.AryNewFrom(self.ary().a)
+		return mrb.AryNewFrom(self.ary().slice())
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "concat", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
@@ -1892,11 +1900,9 @@ func (mrb *MrbState) initArray() {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			add = append(add, v.ary().a...)
+			add = append(add, v.ary().slice()...)
 		}
-		ary := self.ary()
-		ary.a = aryCat(ary.a, add)
-		mrb.wbSlice(&ary.RBasic, add)
+		mrb.aryPushSlice(mrb.ary(self), add)
 		return self
 	}, ArgsAny())
 	mrb.DefineMethodV(ac, "index", func(mrb *MrbState, self Value) Value {
@@ -1921,7 +1927,7 @@ func (mrb *MrbState) initArray() {
 		if n < 0 {
 			return mrb.Raise(mrb.argumentError, "negative argument")
 		}
-		a := self.ary().a
+		a := self.ary().slice()
 		if len(a) > 0 && n > (1<<60)/int64(len(a)) {
 			return mrb.Raise(mrb.argumentError, "argument too big")
 		}
@@ -1938,7 +1944,7 @@ func (mrb *MrbState) initArray() {
 		if self.basic().frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
-		self.ary().a = self.ary().a[:0]
+		mrb.aryClear(mrb.ary(self))
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "delete_at", func(mrb *MrbState, self Value) Value {
@@ -1949,16 +1955,18 @@ func (mrb *MrbState) initArray() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		ary := self.ary()
+		ary := mrb.ary(self)
 		i := int(iv.Int())
 		if i < 0 {
-			i += len(ary.a)
+			i += int(ary.alen)
 		}
-		if i < 0 || i >= len(ary.a) {
+		if i < 0 || i >= int(ary.alen) {
 			return nilValue
 		}
-		v := ary.a[i]
-		ary.a = append(ary.a[:i], ary.a[i+1:]...)
+		s := mrb.arySlice(ary)
+		v := s[i]
+		copy(s[i:], s[i+1:])
+		mrb.aryTruncate(ary, len(s)-1)
 		return mrb.takenOut(v)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "delete", func(mrb *MrbState, self Value) Value {
@@ -1966,11 +1974,12 @@ func (mrb *MrbState) initArray() {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		target := mrb.GetArgsFirst()
-		ary := self.ary()
+		ary := mrb.ary(self)
 		deleted := nilValue
 		found := false
-		out := ary.a[:0]
-		for _, v := range ary.a {
+		s := mrb.arySlice(ary)
+		n := 0
+		for _, v := range s {
 			eq := v.Identical(target)
 			if !eq {
 				res, err := mrb.eqValue(v, target)
@@ -1988,9 +1997,10 @@ func (mrb *MrbState) initArray() {
 				found = true
 				continue
 			}
-			out = append(out, v)
+			s[n] = v
+			n++
 		}
-		ary.a = out
+		mrb.aryTruncate(ary, n)
 		if found {
 			return deleted
 		}
@@ -2013,23 +2023,28 @@ func (mrb *MrbState) initArray() {
 				return mrb.enumFor(self, map[[2]bool]string{{true, true}: "select!", {true, false}: "keep_if",
 					{false, true}: "reject!", {false, false}: "delete_if"}[[2]bool{keep, returnNilIfUnchanged}])
 			}
-			ary := self.ary()
-			out := ary.a[:0]
+			ary := mrb.ary(self)
+			s := mrb.arySlice(ary)
+			n := 0
 			changed := false
-			for i, v := range ary.a {
+			for i, v := range s {
 				r, err := mrb.Yield(blk, v)
 				if err != nil {
 					// what was not looked at stays
-					ary.a = append(out, ary.a[i:]...)
+					if n != i {
+						copy(s[n:], s[i:])
+						mrb.aryTruncate(ary, n+len(s)-i)
+					}
 					return mrb.RaiseError(err)
 				}
 				if r.Truthy() == keep {
-					out = append(out, v)
+					s[n] = v
+					n++
 				} else {
 					changed = true
 				}
 			}
-			ary.a = out
+			mrb.aryTruncate(ary, n)
 			if returnNilIfUnchanged && !changed {
 				return nilValue
 			}
@@ -2081,7 +2096,7 @@ func (mrb *MrbState) initArray() {
 		return out, changed, nil
 	}
 	mrb.DefineMethodV(ac, "uniq", func(mrb *MrbState, self Value) Value {
-		out, _, err := aryUniq(mrb, self.ary().a, mrb.iterBlock())
+		out, _, err := aryUniq(mrb, self.ary().slice(), mrb.iterBlock())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -2091,15 +2106,14 @@ func (mrb *MrbState) initArray() {
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		out, changed, err := aryUniq(mrb, self.ary().a, mrb.iterBlock())
+		out, changed, err := aryUniq(mrb, self.ary().slice(), mrb.iterBlock())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		if !changed {
 			return nilValue
 		}
-		self.ary().a = out
-		mrb.wbSlice(&self.ary().RBasic, out)
+		mrb.arySetOwned(mrb.ary(self), out)
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "__svalue", func(mrb *MrbState, self Value) Value {
@@ -2238,7 +2252,7 @@ func (mrb *MrbState) arySortSlice(out []Value, blk Value) error {
 func (mrb *MrbState) aryIndex(self Value, rev bool) Value {
 	args := mrb.GetArgs()
 	blk := mrb.iterBlock()
-	a := self.ary().a
+	a := self.ary().slice()
 	if len(args) > 0 {
 		target := args[0]
 		if !mrb.bopRedefined {
@@ -2366,7 +2380,7 @@ func (mrb *MrbState) aryIndex(self Value, rev bool) Value {
 }
 
 func arySvalue(self Value) Value {
-	a := self.ary().a
+	a := self.ary().slice()
 	switch len(a) {
 	case 0:
 		return nilValue
@@ -2391,7 +2405,7 @@ func arySum(mrb *MrbState, self Value) Value {
 	var pending Value // an element read but not yet added
 	have := false
 	if blk.IsNil() && v.IsInt() && !mrb.bopRedefined {
-		els := self.ary().a
+		els := self.ary().slice()
 		sum := v.Int()
 		for ; i < len(els); i++ {
 			e := els[i]
@@ -2416,7 +2430,7 @@ func arySum(mrb *MrbState, self Value) Value {
 			have = false
 			return pending, true
 		}
-		a := self.ary().a // the block may change the Array
+		a := self.ary().slice() // the block may change the Array
 		if i >= len(a) {
 			return nilValue, false
 		}
@@ -2519,7 +2533,7 @@ func arySum(mrb *MrbState, self Value) Value {
 // aryFirstLast is Array#first / #last: the element, or with a count n a new
 // Array of the first (last) n elements.
 func aryFirstLast(mrb *MrbState, self Value, last bool) Value {
-	a := self.ary().a
+	a := self.ary().slice()
 	args := mrb.GetArgs()
 	if len(args) == 0 {
 		if last {
@@ -2531,7 +2545,7 @@ func aryFirstLast(mrb *MrbState, self Value, last bool) Value {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	a = self.ary().a // #to_int may have changed it
+	a = self.ary().slice() // #to_int may have changed it
 	if n < 0 {
 		return mrb.Raise(mrb.argumentError, "negative array size")
 	}
@@ -2546,7 +2560,7 @@ func aryFirstLast(mrb *MrbState, self Value, last bool) Value {
 
 func aryAref(mrb *MrbState, self Value) Value {
 	a := mrb.GetArgs()
-	ary := self.ary().a
+	ary := self.ary().slice()
 	switch {
 	case len(a) == 1 && a[0].IsInt():
 		return aryEntry(ary, int(a[0].Int()))
@@ -2595,7 +2609,7 @@ func aryAref(mrb *MrbState, self Value) Value {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	ary = self.ary().a
+	ary = self.ary().slice()
 	if len(a) == 1 {
 		return aryEntry(ary, int(i))
 	}
@@ -2672,7 +2686,7 @@ func aryAset(mrb *MrbState, self Value) Value {
 	}
 	if a[0].Type() == MrbTTRange {
 		r := a[0].rng()
-		olen := len(ary.a)
+		olen := len(ary.slice())
 		beg, end := 0, olen
 		var err error
 		if !r.beg.IsNil() {
@@ -2710,8 +2724,8 @@ func aryAset(mrb *MrbState, self Value) Value {
 		return mrb.RaiseError(err)
 	}
 	if i < 0 {
-		if i += len(ary.a); i < 0 {
-			return mrb.RaiseError(mrb.aryIndexTooSmall(int64(i-len(ary.a)), len(ary.a)))
+		if i += int(ary.alen); i < 0 {
+			return mrb.RaiseError(mrb.aryIndexTooSmall(int64(i-int(ary.alen)), int(ary.alen)))
 		}
 	}
 	mrb.arySet(ary, i, val)
@@ -2724,7 +2738,7 @@ func (mrb *MrbState) arySplice(a *RArray, beg, n int, val Value) error {
 	if n < 0 {
 		return mrb.errorf(mrb.indexError, "negative length (%d)", n)
 	}
-	olen := len(a.a)
+	olen := int(a.alen)
 	if beg < 0 {
 		if beg += olen; beg < 0 {
 			return mrb.aryIndexTooSmall(int64(beg-olen), olen)
@@ -2736,7 +2750,7 @@ func (mrb *MrbState) arySplice(a *RArray, beg, n int, val Value) error {
 	var rpl []Value
 	switch {
 	case val.Type() == MrbTTArray:
-		rpl = append([]Value(nil), val.ary().a...)
+		rpl = append([]Value(nil), val.ary().slice()...)
 	default:
 		rpl = []Value{val}
 		r := mrb.tryConvert(val, MrbTTArray, "Array", "to_ary")
@@ -2744,20 +2758,20 @@ func (mrb *MrbState) arySplice(a *RArray, beg, n int, val Value) error {
 			return mrb.takeError()
 		}
 		if !r.IsNil() {
-			rpl = append([]Value(nil), r.ary().a...)
+			rpl = append([]Value(nil), r.ary().slice()...)
 		}
 	}
+	cur := mrb.arySlice(a)
 	if beg >= olen {
 		out := make([]Value, beg, beg+len(rpl))
-		copy(out, a.a)
-		a.a = append(out, rpl...)
+		copy(out, cur)
+		mrb.arySetOwned(a, append(out, rpl...))
 	} else {
 		out := make([]Value, 0, olen-n+len(rpl))
-		out = append(out, a.a[:beg]...)
+		out = append(out, cur[:beg]...)
 		out = append(out, rpl...)
-		a.a = append(out, a.a[beg+n:]...)
+		mrb.arySetOwned(a, append(out, cur[beg+n:]...))
 	}
-	mrb.wbSlice(&a.RBasic, rpl)
 	return nil
 }
 
@@ -2797,7 +2811,7 @@ func aryFlatten(mrb *MrbState, items []Value, depth int, seen map[*RArray]bool) 
 		if nextDepth > 0 {
 			nextDepth--
 		}
-		flat, _, err := aryFlatten(mrb, sub.a, nextDepth, seen)
+		flat, _, err := aryFlatten(mrb, sub.slice(), nextDepth, seen)
 		delete(seen, sub)
 		if err != nil {
 			return nil, false, err
@@ -2921,11 +2935,11 @@ func (mrb *MrbState) aryHasEql(vs []Value, v Value) (bool, error) {
 // arySetOpEql is x op y (one of | & -) by eql?, for small Arrays.
 func (mrb *MrbState) arySetOpEql(x, y []Value, op byte) Value {
 	out := mrb.AryNewCapa(min(len(x), 16))
-	r := out.ary()
+	r := mrb.ary(out)
 	add := func(v Value, unless []Value) error {
 		has, err := mrb.aryHasEql(unless, v)
 		if err == nil && !has {
-			r.a = append(r.a, v)
+			mrb.aryPushVal(r, v)
 		}
 		return err
 	}
@@ -2945,20 +2959,20 @@ func (mrb *MrbState) arySetOpEql(x, y []Value, op byte) Value {
 	for _, v := range x {
 		if excl != nil && mrb.plainEql(v) {
 			if excl.find(mrb, v) < 0 {
-				r.a = append(r.a, v)
+				mrb.aryPushVal(r, v)
 			}
 			continue
 		}
 		var err error
 		switch op {
 		case '|':
-			err = add(v, r.a)
+			err = add(v, mrb.arySlice(r))
 		case '-':
 			err = add(v, y)
 		default:
 			var has bool
 			if has, err = mrb.aryHasEql(y, v); has {
-				err = add(v, r.a)
+				err = add(v, mrb.arySlice(r))
 			}
 		}
 		if err != nil {
@@ -2967,7 +2981,7 @@ func (mrb *MrbState) arySetOpEql(x, y []Value, op byte) Value {
 	}
 	if op == '|' {
 		for _, v := range y {
-			if err := add(v, r.a); err != nil {
+			if err := add(v, mrb.arySlice(r)); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
@@ -2989,11 +3003,11 @@ func arySmallHas(vs []Value, v Value) bool {
 // arrays that arySmallPlain accepts.
 func (mrb *MrbState) arySmallUnion(x, y []Value) Value {
 	out := mrb.AryNewCapa(len(x) + len(y))
-	r := out.ary()
+	r := mrb.ary(out)
 	for _, vs := range [2][]Value{x, y} {
 		for _, v := range vs {
-			if !arySmallHas(r.a, v) {
-				r.a = append(r.a, v)
+			if !arySmallHas(mrb.arySlice(r), v) {
+				mrb.aryPushVal(r, v)
 			}
 		}
 	}
@@ -3002,10 +3016,10 @@ func (mrb *MrbState) arySmallUnion(x, y []Value) Value {
 
 func (mrb *MrbState) arySmallAnd(x, y []Value) Value {
 	out := mrb.AryNewCapa(min(len(x), len(y)))
-	r := out.ary()
+	r := mrb.ary(out)
 	for _, v := range x {
-		if arySmallHas(y, v) && !arySmallHas(r.a, v) {
-			r.a = append(r.a, v)
+		if arySmallHas(y, v) && !arySmallHas(mrb.arySlice(r), v) {
+			mrb.aryPushVal(r, v)
 		}
 	}
 	return out
@@ -3013,10 +3027,10 @@ func (mrb *MrbState) arySmallAnd(x, y []Value) Value {
 
 func (mrb *MrbState) arySmallDiff(x, y []Value) Value {
 	out := mrb.AryNewCapa(len(x))
-	r := out.ary()
+	r := mrb.ary(out)
 	for _, v := range x {
 		if !arySmallHas(y, v) {
-			r.a = append(r.a, v)
+			mrb.aryPushVal(r, v)
 		}
 	}
 	return out

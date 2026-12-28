@@ -106,7 +106,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		nk = int(cc>>4) & 0xf
 		if n == callMaxArgs && nk == 0 {
 			// f(*args): a ruby2_keywords Hash at the end is the keywords
-			if rest, kw, ok := mrb.splatKeywords(regs[a+1].ary().a); ok {
+			if rest, kw, ok := mrb.splatKeywords(regs[a+1].ary().slice()); ok {
 				c.stackExtend(ci.base, a+5)
 				regs = c.stack[ci.base:]
 				regs[a+3] = regs[a+2]

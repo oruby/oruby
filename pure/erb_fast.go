@@ -1512,7 +1512,7 @@ func erbAppendNormalizedKey(mrb *MrbState, dst []Value, key Value, sep string) (
 		return dst, true
 	}
 	if key.Type() == MrbTTArray && key.basic().classID == classIDOf(mrb.arrayClass) {
-		for _, elem := range key.ary().a {
+		for _, elem := range key.ary().slice() {
 			var ok bool
 			dst, ok = erbAppendNormalizedKey(mrb, dst, elem, sep)
 			if !ok {

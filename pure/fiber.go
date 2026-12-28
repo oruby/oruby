@@ -226,7 +226,7 @@ func (mrb *MrbState) checkFiberStorage(h Value) error {
 	if err := mrb.CheckFrozen(h); err != nil {
 		return err
 	}
-	for _, key := range mrb.HashKeys(h).ary().a {
+	for _, key := range mrb.HashKeys(h).ary().slice() {
 		if !key.IsSym() {
 			return mrb.errorf(mrb.typeError, "fiber storage key must be a Symbol")
 		}
@@ -248,7 +248,7 @@ func fiberInitialize(mrb *MrbState, self Value) Value {
 	}
 	storage := TrueValue()
 	if kw := mrb.KeywordArgsValue(); kw.IsHash() {
-		for _, k := range mrb.HashKeys(kw).ary().a {
+		for _, k := range mrb.HashKeys(kw).ary().slice() {
 			switch mrb.Name(k.Sym()) {
 			case "storage":
 				storage = mrb.HashGet(kw, k)

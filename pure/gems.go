@@ -258,7 +258,7 @@ func (mrb *MrbState) requireFromOrbs(name string) (bool, error, bool) {
 	// ($LOAD_PATH order: the bundle's lib first, then the gems' lib dirs)
 	if !strings.HasPrefix(name, "/") && !strings.HasPrefix(name, "./") && !strings.HasPrefix(name, "../") {
 		if lp := mrb.GetGV("$LOAD_PATH"); lp.Type() == MrbTTArray {
-			for _, entry := range lp.ary().a {
+			for _, entry := range lp.ary().slice() {
 				if entry.Type() != MrbTTString {
 					continue
 				}
@@ -425,7 +425,7 @@ func (mrb *MrbState) MountOrbBytes(name string, data []byte) (*OrbFile, error) {
 		return orb, nil
 	}
 	existing := map[string]bool{}
-	for _, v := range lp.ary().a {
+	for _, v := range lp.ary().slice() {
 		if v.Type() == MrbTTString {
 			existing[string(v.str().bytes())] = true
 		}

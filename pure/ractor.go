@@ -1048,7 +1048,7 @@ func pureSnapshot(mrb *MrbState, root Value) (*pureWireGraph, error) {
 			if idx, ok := seen[ptr]; ok {
 				return idx, nil
 			}
-			elems := v.ary().a
+			elems := v.ary().slice()
 			idx := add(pureWireNode{kind: pwArray, frozen: v.objBasic().frozen, elems: make([]int, len(elems))})
 			seen[ptr] = idx
 			for i, el := range elems {
@@ -1271,7 +1271,7 @@ func pureIsShareable(mrb *MrbState, v Value, seen map[*RBasic]bool) bool {
 			return true
 		}
 		seen[ptr] = true
-		for _, el := range v.ary().a {
+		for _, el := range v.ary().slice() {
 			if !pureIsShareable(mrb, el, seen) {
 				return false
 			}
@@ -1389,7 +1389,7 @@ func pureFreezeForShare(mrb *MrbState, v Value, seen map[*RBasic]bool) error {
 		if err := pureSendFreeze(mrb, v); err != nil {
 			return err
 		}
-		for _, el := range v.ary().a {
+		for _, el := range v.ary().slice() {
 			if err := pureFreezeForShare(mrb, el, seen); err != nil {
 				return err
 			}
@@ -1451,7 +1451,7 @@ func pureMarkMoved(mrb *MrbState, v Value) {
 		mrb.IVSet(v, sym, trueValue)
 		v.Freeze()
 	case MrbTTArray:
-		v.ary().a = nil
+		mrb.aryClear(mrb.ary(v))
 		mrb.IVSet(v, sym, trueValue)
 		v.Freeze()
 	case MrbTTHash:

@@ -173,7 +173,7 @@ func (mrb *MrbState) fastAref(recv, idx Value) (Value, bool) {
 		if recv.ary().classID != classIDOf(mrb.arrayClass) || !idx.IsInt() {
 			return nilValue, false
 		}
-		return aryEntry(recv.ary().a, int(idx.Int())), true
+		return aryEntry(recv.ary().slice(), int(idx.Int())), true
 	case MrbTTHash:
 		if recv.hash().classID != classIDOf(mrb.hashClass) {
 			return nilValue, false
@@ -202,7 +202,7 @@ func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 		}
 		i := int(idx.Int())
 		if i < 0 {
-			i += len(recv.ary().a)
+			i += len(recv.ary().slice())
 			if i < 0 {
 				return false
 			}

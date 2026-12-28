@@ -270,6 +270,10 @@ func (v Value) objBasic() *RBasic {
 			slot := id &^ strSlabIDBit
 			return &stateStrSlabs[v>>52][slot>>strSlabShift][slot&strSlabMask].RBasic
 		}
+		if id&arySlabIDBit != 0 {
+			slot := id &^ arySlabIDBit
+			return &stateArySlabs[v>>52][slot>>arySlabShift][slot&arySlabMask].RBasic
+		}
 		return stateObjs[v>>52][id]
 	}
 	return globalObj(v)
@@ -290,6 +294,10 @@ func (mrb *MrbState) objBasic(v Value) *RBasic {
 		if id&strSlabIDBit != 0 {
 			slot := id &^ strSlabIDBit
 			return &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask].RBasic
+		}
+		if id&arySlabIDBit != 0 {
+			slot := id &^ arySlabIDBit
+			return &mrb.arySlabs[slot>>arySlabShift][slot&arySlabMask].RBasic
 		}
 		return mrb.objs[id]
 	}
@@ -316,6 +324,17 @@ func (mrb *MrbState) str(v Value) *RString {
 		}
 	}
 	return (*RString)(unsafe.Pointer(objBasicSlow(v)))
+}
+
+func (mrb *MrbState) ary(v Value) *RArray {
+	if uint16(v>>52) == mrb.stateID {
+		id := uint32(v >> 8)
+		if id&arySlabIDBit != 0 {
+			slot := id &^ arySlabIDBit
+			return &mrb.arySlabs[slot>>arySlabShift][slot&arySlabMask]
+		}
+	}
+	return (*RArray)(unsafe.Pointer(objBasicSlow(v)))
 }
 
 // Ptr is the heap object, nil for immediates.
@@ -416,7 +435,16 @@ func (v Value) str() *RString {
 	return (*RString)(unsafe.Pointer(v.objBasic()))
 }
 
-func (v Value) ary() *RArray { return (*RArray)(unsafe.Pointer(v.objBasic())) }
+func (v Value) ary() *RArray {
+	if v >= 1<<52 {
+		id := uint32(v >> 8)
+		if id&arySlabIDBit != 0 {
+			slot := id &^ arySlabIDBit
+			return &stateArySlabs[v>>52][slot>>arySlabShift][slot&arySlabMask]
+		}
+	}
+	return (*RArray)(unsafe.Pointer(v.objBasic()))
+}
 
 func (v Value) hash() *RHash { return (*RHash)(unsafe.Pointer(v.objBasic())) }
 
@@ -468,7 +496,7 @@ func (v Value) Bytes() []byte {
 // Array returns the elements of an Array value, aliasing its buffer.
 func (v Value) Array() []Value {
 	if v.Type() == MrbTTArray {
-		return v.ary().a
+		return v.ary().slice()
 	}
 	return nil
 }
@@ -477,7 +505,7 @@ func (v Value) Array() []Value {
 func (v Value) Len() int {
 	switch v.Type() {
 	case MrbTTArray:
-		return len(v.ary().a)
+		return int(v.ary().alen)
 	case MrbTTString:
 		return int(v.str().slen)
 	case MrbTTHash:

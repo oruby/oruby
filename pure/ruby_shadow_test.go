@@ -62,7 +62,7 @@ func TestNoRubyMethodHidesGo(t *testing.T) {
 		})
 	}
 	seen := map[*RClass]bool{}
-	for _, v := range mods.ary().a {
+	for _, v := range mods.ary().slice() {
 		c := v.class()
 		if seen[c] {
 			continue

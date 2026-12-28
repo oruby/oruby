@@ -545,7 +545,7 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 					}
 					idx = iv.Int()
 				}
-				el := cur.ary().a
+				el := cur.ary().slice()
 				if idx < 0 {
 					idx += int64(len(el))
 				}

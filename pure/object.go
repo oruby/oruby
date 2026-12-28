@@ -107,10 +107,7 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 	case MrbTTString:
 		return mrb.allocStrWithClass(classIDOf(c)).Value()
 	case MrbTTArray:
-		a := &RArray{}
-		a.tt = MrbTTArray
-		a.setClass(c)
-		return mrb.registerObj(&a.RBasic)
+		return mrb.allocAryWithClass(classIDOf(c)).Value()
 	case MrbTTHash:
 		h := newHash(mrb)
 		h.setClass(c)

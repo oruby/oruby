@@ -555,7 +555,7 @@ func TestNurserySurvivorsPromoted(t *testing.T) {
 		mrb.GCArenaRestore(ai)
 	}
 	collections := func(limit int) int {
-		start := mrb.nurseryStart
+		major := mrb.gcMajor
 		for i := 1; i <= limit; i++ {
 			ai := mrb.GCArenaSave()
 			for range 100 {
@@ -563,7 +563,7 @@ func TestNurserySurvivorsPromoted(t *testing.T) {
 			}
 			mrb.GCArenaRestore(ai)
 			mrb.MinorGC()
-			if mrb.nurseryStart != start {
+			if mrb.gcMajor != major {
 				return i
 			}
 		}
@@ -577,7 +577,7 @@ func TestNurserySurvivorsPromoted(t *testing.T) {
 	if n := collections(100); n != nurseryPromoteAfter {
 		t.Fatalf("promoted after %d collections, want %d", n, nurseryPromoteAfter)
 	}
-	if v := mrb.GVGet(mrb.Intern("$many")); mrb.isNurseryVal(v) || mrb.isNurseryVal(v.ary().a[0]) {
+	if v := mrb.GVGet(mrb.Intern("$many")); mrb.isNurseryVal(v) || mrb.isNurseryVal(v.ary().slice()[0]) {
 		t.Fatal("a survivor is still in the nursery")
 	}
 	// an old object keeps a new one alive
@@ -588,7 +588,7 @@ func TestNurserySurvivorsPromoted(t *testing.T) {
 		t.Fatalf("promoted again after %d collections, want %d", n, 2*nurseryPromoteAfter)
 	}
 	for name, n := range map[string]int{"$few": nurseryPromoteLive / 2, "$many": nurseryPromoteLive + 1, "$more": nurseryPromoteLive} {
-		a := mrb.GVGet(mrb.Intern(name)).ary().a
+		a := mrb.GVGet(mrb.Intern(name)).ary().slice()
 		if len(a) != n {
 			t.Fatalf("%s has %d elements, want %d", name, len(a), n)
 		}

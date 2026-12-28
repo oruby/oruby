@@ -311,20 +311,20 @@ func (u *urlHelper) read(mrb *MrbState, st *urlState, h Value) bool {
 	defaults, ok3 := get(u.route, "defaults", MrbTTHash)
 	scope, ok4 := get(u.route, "scope_options", MrbTTHash)
 	pattern, ok5 := get(u.route, "path", MrbTTObject)
-	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || defaults != u.options || len(parts.ary().a) > urlMaxParts {
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || defaults != u.options || len(parts.ary().slice()) > urlMaxParts {
 		return false
 	}
 	tests, ok := get(pattern, "requirements_for_missing_keys_check", MrbTTHash)
 	keys := objIV(h, st.ivSegmentKeys)
-	if !ok || keys.Type() != MrbTTArray || !slices.Equal(keys.ary().a, parts.ary().a) {
+	if !ok || keys.Type() != MrbTTArray || !slices.Equal(keys.ary().slice(), parts.ary().slice()) {
 		return false
 	}
 	nreq := 0
-	for _, k := range parts.ary().a {
+	for _, k := range parts.ary().slice() {
 		if !k.IsSym() || k == st.controller || k == st.action || u.partIndex(k) >= 0 {
 			return false
 		}
-		p := urlPart{key: k, required: slices.Contains(required.ary().a, k), test: nilValue, defNil: true}
+		p := urlPart{key: k, required: slices.Contains(required.ary().slice(), k), test: nilValue, defNil: true}
 		_, p.scoped = scope.hash().get(mrb, k)
 		if d, _ := defaults.hash().get(mrb, k); !d.IsNil() {
 			if d.IsSym() {
@@ -344,7 +344,7 @@ func (u *urlHelper) read(mrb *MrbState, st *urlState, h Value) bool {
 		u.hasFormat = u.hasFormat || k == st.formatKey
 		u.parts = append(u.parts, p)
 	}
-	if nreq != len(required.ary().a) {
+	if nreq != len(required.ary().slice()) {
 		return false
 	}
 	u.segs, ok = u.readFormat(mrb, st, objIV(u.route, mrb.Intern("@path_formatter")), 0)
@@ -370,7 +370,7 @@ func (u *urlHelper) readFormat(mrb *MrbState, st *urlState, f Value, depth int) 
 		return nil, false
 	}
 	var segs []urlSeg
-	for _, p := range slices.Clone(list.ary().a) {
+	for _, p := range slices.Clone(list.ary().slice()) {
 		if b, ok := plainStr(p); ok {
 			segs = append(segs, urlSeg{text: string(b), part: -1})
 			continue
@@ -584,7 +584,7 @@ func (mrb *MrbState) urlPath(h Value, args []Value, dst []byte) (path []byte, sh
 	if !u.usable || list.Type() != MrbTTArray || !inner.IsNil() && inner.Type() != MrbTTHash {
 		return nil, 0, nil
 	}
-	nargs := len(list.ary().a)
+	nargs := len(list.ary().slice())
 	if u.optimized && nargs == u.argSize && inner.IsNil() {
 		// OptimizedUrlHelper's own way, when nothing adds options
 		if v, ok := mrb.urlCall(t, st.optimize); !ok || v.Truthy() {
@@ -628,7 +628,7 @@ func (mrb *MrbState) urlPath(h Value, args []Value, dst []byte) (path []byte, sh
 			names[n] = k
 			n++
 		}
-		for i, a := range list.ary().a {
+		for i, a := range list.ary().slice() {
 			if i < n && !o.set(names[i], a) {
 				return nil, 0, nil
 			}

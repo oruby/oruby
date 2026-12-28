@@ -325,7 +325,7 @@ func requiredKeywords(mrb *MrbState, ir *Irep) []Value {
 	var out []Value
 	keyreq := SymbolValue(mrb.Intern("keyreq"))
 	for _, kv := range irepKeywords(mrb, ir, 1<<30) {
-		if a := kv.ary().a; a[0] == keyreq {
+		if a := kv.ary().slice(); a[0] == keyreq {
 			out = append(out, a[1])
 		}
 	}

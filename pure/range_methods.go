@@ -149,7 +149,7 @@ func (mrb *MrbState) initRange() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		a := all.ary().a
+		a := all.ary().slice()
 		return mrb.aryValue(append([]Value(nil), a[int64(len(a))-min(int64(len(a)), n):]...))
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(rc, "end", func(mrb *MrbState, self Value) Value { return self.rng().end }, ArgsNone())
@@ -399,7 +399,7 @@ func rangeReverseEach(mrb *MrbState, self Value) Value {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	a := all.ary().a
+	a := all.ary().slice()
 	for i := len(a) - 1; i >= 0; i-- {
 		if _, ok := mrb.yieldOrRaise(blk, a[i]); !ok {
 			return nilValue

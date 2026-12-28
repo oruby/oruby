@@ -235,7 +235,7 @@ func (mrb *MrbState) initEnumerator() {
 			}
 			return mrb.IntValueBig(n)
 		case combinations[d.mid] != 0 && d.obj.Type() == MrbTTArray && len(d.args) > 0 && d.args[0].IsInt():
-			return mrb.IntValueBig(combinationCount(combinations[d.mid], int64(len(d.obj.ary().a)), d.args[0].Int()))
+			return mrb.IntValueBig(combinationCount(combinations[d.mid], int64(len(d.obj.ary().slice())), d.args[0].Int()))
 		case d.mid == mrb.Intern("each_char") && d.obj.IsString():
 			cs := mrb.strCharSpan(d.obj)
 			return IntValue(int64(cs.n()))

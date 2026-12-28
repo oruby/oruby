@@ -122,8 +122,8 @@ func (mrb *MrbState) numArith(op Opcode, x, y Value) Value {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			if pair.Type() == MrbTTArray && len(pair.ary().a) == 2 {
-				r, err := mrb.FuncallArgv(pair.ary().a[0], arithSym(mrb, op), []Value{pair.ary().a[1]}, nil)
+			if pair.Type() == MrbTTArray && len(pair.ary().slice()) == 2 {
+				r, err := mrb.FuncallArgv(pair.ary().slice()[0], arithSym(mrb, op), []Value{pair.ary().slice()[1]}, nil)
 				if err != nil {
 					return mrb.RaiseError(err)
 				}

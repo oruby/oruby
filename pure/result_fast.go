@@ -282,7 +282,7 @@ func (st *resState) makeShape(mrb *MrbState, adapter, tm Value, key string) (*re
 // otherwise makes when first asked for them.
 func (st *resState) makeHashes(mrb *MrbState, sh *resShape) {
 	sh.hashes = true
-	cols, types := sh.columns.ary().a, sh.types.ary().a
+	cols, types := sh.columns.ary().slice(), sh.types.ary().slice()
 	for _, t := range types {
 		if !t.Truthy() {
 			return // Type.default_value stands in: left to Ruby
