@@ -2348,7 +2348,7 @@ func parseCallerArgs(mrb *MrbState, defaultStart int) (start, length int, hasLen
 }
 
 func collectCallerFramesBounded(mrb *MrbState, start, length int, hasLen bool) []rubySourceFrame {
-	if mrb.aot == nil || mrb.aot.depth == 0 {
+	if mrb.noCompiledFrames() {
 		c := mrb.c
 		limit := -1
 		if hasLen {

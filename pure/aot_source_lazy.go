@@ -103,6 +103,16 @@ func (mrb *MrbState) sourceItems() []srcItem {
 	return mrb.eagerSourceItems()
 }
 
+// noCompiledFrames reports that sourceItems would give VM frames alone. (Not
+// aot.depth: it counts calls between compiled methods, so a compiled body
+// that the VM called, or the program's own, runs at depth 0.)
+func (mrb *MrbState) noCompiledFrames() bool {
+	if aotLazyFrames() {
+		return aotSourceMetas.list.Load() == nil
+	}
+	return len(mrb.c.aotFrames) == 0
+}
+
 // eagerSourceItems merges the compiled frames AotSourcePushMeta recorded
 // with the VM frames.
 func (mrb *MrbState) eagerSourceItems() []srcItem {
