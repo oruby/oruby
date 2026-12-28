@@ -548,8 +548,12 @@ func (mrb *MrbState) StrNew(str string) Value {
 // StrNewFrozen makes a frozen String.
 func (mrb *MrbState) StrNewFrozen(s string) Value { return mrb.StrNew(s).Freeze() }
 
-// StrNewUSASCII makes a String (mrb_str_new_cstr).
-func (mrb *MrbState) StrNewUSASCII(s string) Value { return mrb.StrNew(s) }
+// StrNewUSASCII makes a US-ASCII String.
+func (mrb *MrbState) StrNewUSASCII(s string) Value {
+	v := mrb.StrNew(s)
+	v.str().flags |= strFlagUSASCII
+	return v
+}
 
 func cloneBytes(src []byte) []byte {
 	if len(src) == 0 {

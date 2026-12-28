@@ -227,11 +227,7 @@ func (r *Regexp) EncodingOf(mrb *rt.MrbState, self rt.Value) (string, bool) {
 // sourceValue is the source String, in the regexp's encoding
 func sourceValue(mrb *rt.MrbState, src, enc string) rt.Value {
 	if enc == "US-ASCII" && isASCII(src) {
-		v := mrb.StrNewUSASCII(src)
-		if rt.Pure {
-			forceEncoding(mrb, v, "US-ASCII")
-		}
-		return v
+		return mrb.StrNewUSASCII(src)
 	}
 	v := mrb.StrNew(src).Value()
 	if enc != "UTF-8" {
@@ -310,7 +306,7 @@ func quoteRegexp(s, japaneseEncoding string) string {
 // ASCII-only, otherwise the argument's encoding
 func regexQuote(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	arg := mrb.GetArgsFirst()
-	if arg.Type() == rt.MrbTTString && !rt.StrBinary(arg) {
+	if arg.Type() == rt.MrbTTString && !rt.StrEncoded(arg) {
 		s := rstrRO(arg)
 		if isASCII(s) {
 			return mrb.StrNewUSASCII(QuoteMeta(s))
