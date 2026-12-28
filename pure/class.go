@@ -146,6 +146,7 @@ const (
 	methodKernelHash                // Kernel#Hash (fast when arg is already Hash)
 	methodFloatPow                  // Float#**
 	methodFloatDivmod               // Float#divmod
+	methodIntToS                    // Integer#to_s (fast Fixnum interpolation in strCatValue)
 )
 
 // frameless reports whether m is a Go method a call site may run without a
@@ -160,7 +161,7 @@ func (m Method) frameless() bool {
 		methodHashAref, methodHashKeyP, methodHashEmptyP, methodHashDig, methodAryMin, methodAryMax, methodIntAnd, methodIntOr, methodIntXor, methodRangeMin, methodIntTimes, methodAryEach, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
 		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName,
 		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze, methodDefinedIvar, methodAryHash, methodObjCaseEq, methodObjNotEqual,
-		methodArySize, methodHashSize, methodObjInstanceOf, methodKernelArray, methodKernelHash, methodFloatPow, methodFloatDivmod:
+		methodArySize, methodHashSize, methodObjInstanceOf, methodKernelArray, methodKernelHash, methodFloatPow, methodFloatDivmod, methodIntToS:
 		return true
 	}
 	return false
@@ -552,6 +553,28 @@ func (mrb *MrbState) SingletonClass(v Value) (*RClass, error) {
 }
 
 // ClassOf returns the class used for method lookup on v (mrb_class).
+// classIDInline returns v's classID for Fixnums, Flonums, and heap objects
+// of this state, or 0 for other immediates / foreign handles.
+func (mrb *MrbState) classIDInline(v Value) uint32 {
+	if v&1 != 0 {
+		return mrb.intClassID
+	}
+	if v&3 == 2 {
+		return mrb.floatClassID
+	}
+	if v&7 == 0 && v != 0 && uint16(v>>52) == mrb.stateID {
+		id := uint32(v >> 8)
+		if id&objSlabIDBit != 0 {
+			slot := id &^ objSlabIDBit
+			return mrb.objSlabs[slot>>objSlabShift][slot&objSlabMask].classID
+		}
+		if b := mrb.objs[id]; b != nil {
+			return b.classID
+		}
+	}
+	return 0
+}
+
 // classOfInline returns v's class for Fixnums and heap objects of this state,
 // or nil for other immediates / foreign handles (caller falls back to ClassOf).
 func (mrb *MrbState) classOfInline(v Value) *RClass {
@@ -563,7 +586,15 @@ func (mrb *MrbState) classOfInline(v Value) *RClass {
 	}
 	if v&7 == 0 && v != 0 && uint16(v>>52) == mrb.stateID {
 		objs := mrb.objs
-		if b := objs[uint32(v>>8)]; b != nil && b.classID != 0 {
+		id := uint32(v >> 8)
+		var b *RBasic
+		if id&objSlabIDBit != 0 {
+			slot := id &^ objSlabIDBit
+			b = &mrb.objSlabs[slot>>objSlabShift][slot&objSlabMask].RBasic
+		} else {
+			b = objs[id]
+		}
+		if b != nil && b.classID != 0 {
 			return (*RClass)(unsafe.Pointer(objs[b.classID]))
 		}
 	}
@@ -619,7 +650,14 @@ func icHeapClass(mrb *MrbState, v Value) *RClass {
 		return nil
 	}
 	objs := mrb.objs
-	b := objs[uint32(v>>8)]
+	id := uint32(v >> 8)
+	var b *RBasic
+	if id&objSlabIDBit != 0 {
+		slot := id &^ objSlabIDBit
+		b = &mrb.objSlabs[slot>>objSlabShift][slot&objSlabMask].RBasic
+	} else {
+		b = objs[id]
+	}
 	if b == nil || b.classID == 0 || int(b.classID) >= len(objs) {
 		return nil
 	}

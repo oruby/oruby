@@ -757,11 +757,11 @@ func (mrb *MrbState) callGoPlain(site *callCache, regs []Value, ra int) (Value, 
 		rbProfPoll(mrb)
 	}
 	recv := regs[ra]
-	cls := mrb.classOfInline(recv)
-	if cls == nil {
-		cls = mrb.ClassOf(recv)
+	cid := mrb.classIDInline(recv)
+	if cid == 0 {
+		cid = classIDOf(mrb.ClassOf(recv))
 	}
-	if site.cls != cls || site.serial != cls.serial {
+	if site.classID != cid || cid == 0 || site.serial != site.cls.serial {
 		return nilValue, false
 	}
 	c := mrb.c
@@ -779,13 +779,14 @@ func (mrb *MrbState) callGoSpecial(site *callCache, regs []Value, ra int) (Value
 		rbProfPoll(mrb)
 	}
 	recv := regs[ra]
-	cls := mrb.classOfInline(recv)
-	if cls == nil {
-		cls = mrb.ClassOf(recv)
+	cid := mrb.classIDInline(recv)
+	if cid == 0 {
+		cid = classIDOf(mrb.ClassOf(recv))
 	}
-	if site.cls != cls || site.serial != cls.serial {
+	if site.classID != cid || cid == 0 || site.serial != site.cls.serial {
 		return nilValue, false
 	}
+	cls := site.cls
 	switch site.m.special {
 	case methodObjNot:
 		return BoolValue(!recv.Truthy()), true

@@ -295,10 +295,22 @@ func (mrb *MrbState) initArray() {
 		}
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			if err := br.run(func() error {
+				arena := len(mrb.gcArena)
 				for i := 0; i < len(ary.a); i++ {
 					if _, err := br.call1(ary.a[i]); err != nil {
 						return err
 					}
+					if i&255 == 255 {
+						if len(mrb.gcArena) != arena {
+							mrb.gcArena = mrb.gcArena[:arena]
+						}
+						if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+							mrb.maybeGC()
+						}
+					}
+				}
+				if len(mrb.gcArena) != arena {
+					mrb.gcArena = mrb.gcArena[:arena]
 				}
 				return nil
 			}); err != nil {
@@ -306,10 +318,22 @@ func (mrb *MrbState) initArray() {
 			}
 			return self
 		}
+		arena := len(mrb.gcArena)
 		for i := 0; i < len(ary.a); i++ {
 			if _, ok := mrb.yield1OrRaise(blk, ary.a[i]); !ok {
 				return nilValue
 			}
+			if i&255 == 255 {
+				if len(mrb.gcArena) != arena {
+					mrb.gcArena = mrb.gcArena[:arena]
+				}
+				if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+					mrb.maybeGC()
+				}
+			}
+		}
+		if len(mrb.gcArena) != arena {
+			mrb.gcArena = mrb.gcArena[:arena]
 		}
 		return self
 	}, Aspec: ArgsNone(), special: methodAryEach})
@@ -328,10 +352,22 @@ func (mrb *MrbState) initArray() {
 		}
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			if err := br.run(func() error {
+				arena := len(mrb.gcArena)
 				for i := len(ary.a) - 1; i >= 0; i-- {
 					if _, err := br.call1(ary.a[i]); err != nil {
 						return err
 					}
+					if i&255 == 255 {
+						if len(mrb.gcArena) != arena {
+							mrb.gcArena = mrb.gcArena[:arena]
+						}
+						if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+							mrb.maybeGC()
+						}
+					}
+				}
+				if len(mrb.gcArena) != arena {
+					mrb.gcArena = mrb.gcArena[:arena]
 				}
 				return nil
 			}); err != nil {
@@ -339,10 +375,22 @@ func (mrb *MrbState) initArray() {
 			}
 			return self
 		}
+		arena := len(mrb.gcArena)
 		for i := len(self.ary().a) - 1; i >= 0; i-- {
 			if _, ok := mrb.yieldOrRaise(blk, self.ary().a[i]); !ok {
 				return nilValue
 			}
+			if i&255 == 255 {
+				if len(mrb.gcArena) != arena {
+					mrb.gcArena = mrb.gcArena[:arena]
+				}
+				if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+					mrb.maybeGC()
+				}
+			}
+		}
+		if len(mrb.gcArena) != arena {
+			mrb.gcArena = mrb.gcArena[:arena]
 		}
 		return self
 	}, ArgsNone())

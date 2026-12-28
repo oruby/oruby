@@ -175,14 +175,18 @@ func (mrb *MrbState) initSet() {
 	def(ArgsNone(), func(mrb *MrbState, self Value) Value {
 		if self.Type() == MrbTTObject && self.basic().classID == classIDOf(sc) {
 			o := mrb.obj(self)
-			if o.ivs.shape != nil && o.ivs.shape.n == 1 && o.ivs.shape.key == symHash && o.ivs.vals[0].Type() == MrbTTHash {
-				objVal := mrb.allocObject(sc)
-				dst := mrb.obj(objVal)
-				dst.ivs.shape = o.ivs.shape
-				nh := mrb.hashDup(o.ivs.vals[0])
-				dst.ivs.vals = []Value{nh}
-				mrb.wb(&dst.RBasic, nh)
-				return objVal
+			if s := shapeByID(o.shapeID); s != nil && s.n == 1 && s.key == symHash {
+				hv := mrb.objGetSlot(o, 0)
+				if hv.Type() == MrbTTHash {
+					objVal := mrb.allocObject(sc)
+					dst := mrb.obj(objVal)
+					dst.shapeID = o.shapeID
+					dst.ivLen = 1
+					nh := mrb.hashDup(hv)
+					dst.slots[0] = nh
+					mrb.wb(&dst.RBasic, nh)
+					return objVal
+				}
 			}
 		}
 		v, err := mrb.callFoundMethod(self, symDup, origDup, dupOwner, nil, nil)

@@ -818,12 +818,12 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 // ran one reads the variable again when the receiver has the same class,
 // unchanged, and the same shape.
 func (mrb *MrbState) AotAttr0IC(self, recv Value, mid MrbSym, fcall bool, ic *AotIC) (Value, error) {
-	if x := ic.ext; x != nil && recv&7 == 0 && Type((recv>>3)&0x1f) == MrbTTObject && uint16(recv>>52) == mrb.stateID {
+	if x := ic.ext; x != nil && recv != 0 && recv&0xff == Value(MrbTTObject)<<3 && uint16(recv>>52) == mrb.stateID {
 		objs := mrb.objs
-		o := (*RObject)(unsafe.Pointer(objs[uint32(recv>>8)]))
+		o := mrb.objAt(uint32(recv >> 8))
 		if id := int(o.classID); id < len(objs) && x.attrCls != nil && (*RClass)(unsafe.Pointer(objs[id])) == x.attrCls &&
-			x.attrCls.serial == x.attrSerial && o.ivs.shape == x.ivc.shape && uint(x.ivc.idx) < uint(len(o.ivs.vals)) {
-			return o.ivs.vals[x.ivc.idx], nil
+			x.attrCls.serial == x.attrSerial && o.shapeID == x.ivc.shapeID && o.shapeID != 0 && uint(x.ivc.idx) < uint(o.ivLen) {
+			return mrb.objGetSlot(o, int(x.ivc.idx)), nil
 		}
 	}
 	return mrb.AotCall0IC(self, recv, mid, fcall, ic)
@@ -2235,13 +2235,13 @@ func (mrb *MrbState) AotResolvePureAccessor(recv Value, mid MrbSym) (*Value, boo
 	if m.special != methodAttrReader || recv.Type() != MrbTTObject {
 		return nil, false
 	}
-	t := &recv.obj().ivs
-	if t.shape == nil {
+	o := mrb.obj(recv)
+	if o.shapeID == 0 {
 		return nil, false
 	}
-	i := t.shape.slot(m.attr)
+	i := shapeByID(o.shapeID).slot(m.attr)
 	if i < 0 {
 		return nil, false
 	}
-	return &t.vals[i], true
+	return &mrb.objVals(o)[i], true
 }

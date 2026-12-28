@@ -255,7 +255,7 @@ func (e *erbFastState) safeBufIsSafe(mrb *MrbState, v Value) bool {
 		return true
 	}
 	t := mrb.basicIV(v.basic())
-	if t == nil {
+	if t.shape == nil {
 		return true
 	}
 	u, ok := t.get(e.safeBufUnsafeIV)
@@ -362,7 +362,7 @@ func fallbackIdiomKw(mrb *MrbState, cc *callCache, a int) int {
 
 func erbRawBuffer(mrb *MrbState, recv Value) (*RString, bool) {
 	t := mrb.basicIV(recv.basic())
-	if t == nil {
+	if t.shape == nil {
 		return nil, false
 	}
 	raw, ok := t.get(mrb.erbFast.symRawBuffer)
@@ -681,7 +681,7 @@ func (mrb *MrbState) erbConcurrentMapGet(recv, key Value) (Value, bool) {
 		return 0, false
 	}
 	t := mrb.basicIV(b)
-	if t == nil {
+	if t.shape == nil {
 		return 0, false
 	}
 	if db, ok := t.get(ef.symDefaultBlock); ok && !db.IsNil() {
@@ -712,7 +712,7 @@ func (mrb *MrbState) erbConcurrentMapSet(recv, key, val Value) (Value, bool) {
 		return 0, false
 	}
 	t := mrb.basicIV(b)
-	if t == nil {
+	if t.shape == nil {
 		return 0, false
 	}
 	bv, ok := t.get(ef.symBackend)
@@ -790,7 +790,7 @@ func (mrb *MrbState) AotErbRawBuf(self Value) (*RString, Value) {
 	}
 	b := self.basic()
 	t := mrb.basicIV(b)
-	if t == nil {
+	if t.shape == nil {
 		return nil, nilValue
 	}
 	outBuf, ok := t.get(mrb.Intern("@output_buffer"))
@@ -892,7 +892,7 @@ func (mrb *MrbState) erbReqGetHeader(recv, key Value) (Value, bool) {
 		return 0, false
 	}
 	t := mrb.basicIV(b)
-	if t == nil {
+	if t.shape == nil {
 		return 0, false
 	}
 	ev, ok := t.get(ef.symEnv)
@@ -979,7 +979,7 @@ func (mrb *MrbState) erbReqSetHeader(recv, key, val Value) (Value, bool) {
 		return 0, false
 	}
 	t := mrb.basicIV(b)
-	if t == nil {
+	if t.shape == nil {
 		return 0, false
 	}
 	ev, ok := t.get(ef.symEnv)
@@ -1005,7 +1005,7 @@ func (mrb *MrbState) erbReqFetchHeader(recv, key Value) (Value, bool) {
 		return 0, false
 	}
 	t := mrb.basicIV(b)
-	if t == nil {
+	if t.shape == nil {
 		return 0, false
 	}
 	ev, ok := t.get(ef.symEnv)
@@ -1165,7 +1165,7 @@ func (mrb *MrbState) erbI18nProxyOwnedBy(recv, arg Value) (Value, bool) {
 		return 0, false
 	}
 	t := mrb.basicIV(b)
-	if t == nil {
+	if t.shape == nil {
 		return BoolValue(arg.IsNil()), true
 	}
 	owner, ok := t.get(ef.symOwner)
@@ -1385,7 +1385,7 @@ func (mrb *MrbState) erbI18nConfig() (Value, bool) {
 	cid := cur.basic().classID
 	if cid == classIDOf(ef.i18nConfigCls) || cid == classIDOf(ef.i18nProxyCls) {
 		t := mrb.basicIV(cur.basic())
-		if t == nil {
+		if t.shape == nil {
 			return 0, false
 		}
 		owner, ok := t.get(ef.symOwner)
@@ -1585,7 +1585,7 @@ func (mrb *MrbState) erbI18nSimpleLookup(recv Value, args []Value) (Value, bool)
 		return 0, false
 	}
 	t := mrb.basicIV(recv.basic())
-	if t == nil {
+	if t.shape == nil {
 		return 0, false
 	}
 	inited, ok := t.get(ef.symInitialized)
@@ -1915,7 +1915,7 @@ func (mrb *MrbState) erbCamelize(term, upper Value) (Value, bool) {
 		return 0, false
 	}
 	t := mrb.basicIV(inst.basic())
-	if t == nil {
+	if t.shape == nil {
 		return 0, false
 	}
 	acronymsVal, ok := t.get(ef.symAtAcronyms)

@@ -1508,12 +1508,6 @@ func (mrb *MrbState) initEnumFast() {
 			}
 			c, err := mrb.FuncallArgv(self, mrb.sym.cmp, []Value{args[0]}, nil)
 			if err != nil {
-				if op == OpEQ {
-					// Comparable#== rescues StandardError and returns false
-					if re, ok := err.(*RubyError); ok && mrb.IsKindOf(objValue(re.exc), mrb.standardError) {
-						return falseValue, true
-					}
-				}
 				return mrb.raised(err)
 			}
 			if c.IsNil() {
@@ -1549,6 +1543,31 @@ func (mrb *MrbState) initEnumFast() {
 				default:
 					return BoolValue(n >= 0), true
 				}
+			}
+			if op == OpEQ {
+				gt, ok := mrb.fastCompare(OpGT, c, IntValue(0))
+				if !ok {
+					var err error
+					gt, err = mrb.FuncallArgv(c, mrb.sym.gt, []Value{IntValue(0)}, nil)
+					if err != nil {
+						return mrb.raised(err)
+					}
+				}
+				if gt.Truthy() {
+					return falseValue, true
+				}
+				lt, ok := mrb.fastCompare(OpLT, c, IntValue(0))
+				if !ok {
+					var err error
+					lt, err = mrb.FuncallArgv(c, mrb.sym.lt, []Value{IntValue(0)}, nil)
+					if err != nil {
+						return mrb.raised(err)
+					}
+				}
+				if lt.Truthy() {
+					return falseValue, true
+				}
+				return trueValue, true
 			}
 			if v, ok := mrb.fastCompare(op, c, IntValue(0)); ok {
 				return v, true
@@ -1650,6 +1669,7 @@ func (mrb *MrbState) initEnumFast() {
 			if !m.Defined() || m.Proc == nil || m.Proc.irep == nil {
 				continue // not Ruby (anymore): nothing to speed up
 			}
+			mrb.GCRegister(m.Proc.Value())
 			slots = append(slots, slot{d.c, mid, d.fn, m, owner})
 		}
 	}

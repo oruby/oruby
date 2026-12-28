@@ -24,6 +24,7 @@ const (
 // cd, owner, m.Proc, m.Func) are packed into the first 64-byte cache line.
 type callCache struct {
 	cls        *RClass
+	classID    uint32
 	serial     uint32
 	mid        MrbSym // super reuses one site under the names a method is called by
 	inlineKind uint8
@@ -49,6 +50,7 @@ type callCache struct {
 
 type picEntry struct {
 	cls        *RClass
+	classID    uint32
 	serial     uint32
 	mid        MrbSym
 	inlineKind uint8
@@ -64,6 +66,7 @@ type picEntry struct {
 
 func swapPicEntry(cc *callCache, e *picEntry) {
 	cc.cls, e.cls = e.cls, cc.cls
+	cc.classID, e.classID = e.classID, cc.classID
 	cc.serial, e.serial = e.serial, cc.serial
 	cc.mid, e.mid = e.mid, cc.mid
 	cc.inlineKind, e.inlineKind = e.inlineKind, cc.inlineKind
@@ -164,12 +167,12 @@ func (mrb *MrbState) lookupAt(cc *callCache, cls *RClass, mid MrbSym) (Method, *
 				ext.picNext = (ext.picNext + 1) % 3
 			}
 			ext.pic[idx] = picEntry{
-				cls: cc.cls, serial: cc.serial, mid: cc.mid, m: cc.m, owner: cc.owner,
+				cls: cc.cls, classID: cc.classID, serial: cc.serial, mid: cc.mid, m: cc.m, owner: cc.owner,
 				invoke: cc.invoke, picked: cc.picked, skipEnter: cc.skipEnter,
 				argc: cc.argc, inlineKind: cc.inlineKind, leaf: cc.leaf, cd: cc.cd,
 			}
 		}
-		*cc = callCache{cls: cls, serial: cls.serial, mid: mid, m: m, owner: owner, ext: ext, listed: cc.listed}
+		*cc = callCache{cls: cls, classID: classIDOf(cls), serial: cls.serial, mid: mid, m: m, owner: owner, ext: ext, listed: cc.listed}
 		if mrb.nurseryStart != 0 && ((cls != nil && mrb.isNurseryVal(cls.val)) ||
 			(owner != nil && mrb.isNurseryVal(owner.val)) ||
 			(m.Proc != nil && mrb.isNurseryVal(m.Proc.val))) {

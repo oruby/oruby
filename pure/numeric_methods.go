@@ -143,7 +143,7 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodRaw(ic, mrb.Intern("^"), Method{Func: intBitop('^'), Aspec: ArgsReq(1), special: methodIntXor})
 	mrb.DefineMethodV(ic, "<<", intBitop('<'), ArgsReq(1))
 	mrb.DefineMethodV(ic, ">>", intBitop('>'), ArgsReq(1))
-	mrb.DefineMethodV(ic, "to_s", intToS, ArgsOpt(1))
+	mrb.DefineMethodRaw(ic, mrb.Intern("to_s"), Method{Func: intToS, Aspec: ArgsOpt(1), special: methodIntToS})
 	mrb.DefineMethodV(ic, "inspect", intToS, ArgsOpt(1))
 	mrb.DefineMethodV(ic, "to_i", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(ic, "to_int", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
@@ -171,10 +171,22 @@ func (mrb *MrbState) initNumeric() {
 		}
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			if err := br.run(func() error {
+				arena := len(mrb.gcArena)
 				for i := int64(0); i < n; i++ {
 					if _, err := br.call1(IntValue(i)); err != nil {
 						return err
 					}
+					if i&255 == 255 {
+						if len(mrb.gcArena) != arena {
+							mrb.gcArena = mrb.gcArena[:arena]
+						}
+						if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+							mrb.maybeGC()
+						}
+					}
+				}
+				if len(mrb.gcArena) != arena {
+					mrb.gcArena = mrb.gcArena[:arena]
 				}
 				return nil
 			}); err != nil {
@@ -182,10 +194,22 @@ func (mrb *MrbState) initNumeric() {
 			}
 			return self
 		}
+		arena := len(mrb.gcArena)
 		for i := int64(0); i < n; i++ {
 			if _, err := mrb.yield1(blk, IntValue(i)); err != nil {
 				return mrb.RaiseError(err)
 			}
+			if i&255 == 255 {
+				if len(mrb.gcArena) != arena {
+					mrb.gcArena = mrb.gcArena[:arena]
+				}
+				if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+					mrb.maybeGC()
+				}
+			}
+		}
+		if len(mrb.gcArena) != arena {
+			mrb.gcArena = mrb.gcArena[:arena]
 		}
 		return self
 	}, Aspec: ArgsNone(), special: methodIntTimes})
@@ -205,10 +229,22 @@ func (mrb *MrbState) initNumeric() {
 		}
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			if err := br.run(func() error {
+				arena := len(mrb.gcArena)
 				for i := self.Int(); i <= to; i++ {
 					if _, err := br.call1(IntValue(i)); err != nil {
 						return err
 					}
+					if i&255 == 255 {
+						if len(mrb.gcArena) != arena {
+							mrb.gcArena = mrb.gcArena[:arena]
+						}
+						if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+							mrb.maybeGC()
+						}
+					}
+				}
+				if len(mrb.gcArena) != arena {
+					mrb.gcArena = mrb.gcArena[:arena]
 				}
 				return nil
 			}); err != nil {
@@ -216,10 +252,22 @@ func (mrb *MrbState) initNumeric() {
 			}
 			return self
 		}
+		arena := len(mrb.gcArena)
 		for i := self.Int(); i <= to; i++ {
 			if _, err := mrb.Yield(blk, IntValue(i)); err != nil {
 				return mrb.RaiseError(err)
 			}
+			if i&255 == 255 {
+				if len(mrb.gcArena) != arena {
+					mrb.gcArena = mrb.gcArena[:arena]
+				}
+				if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+					mrb.maybeGC()
+				}
+			}
+		}
+		if len(mrb.gcArena) != arena {
+			mrb.gcArena = mrb.gcArena[:arena]
 		}
 		return self
 	}, ArgsReq(1))
@@ -239,10 +287,22 @@ func (mrb *MrbState) initNumeric() {
 		}
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			if err := br.run(func() error {
+				arena := len(mrb.gcArena)
 				for i := self.Int(); i >= to; i-- {
 					if _, err := br.call1(IntValue(i)); err != nil {
 						return err
 					}
+					if i&255 == 255 {
+						if len(mrb.gcArena) != arena {
+							mrb.gcArena = mrb.gcArena[:arena]
+						}
+						if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+							mrb.maybeGC()
+						}
+					}
+				}
+				if len(mrb.gcArena) != arena {
+					mrb.gcArena = mrb.gcArena[:arena]
 				}
 				return nil
 			}); err != nil {
@@ -250,10 +310,22 @@ func (mrb *MrbState) initNumeric() {
 			}
 			return self
 		}
+		arena := len(mrb.gcArena)
 		for i := self.Int(); i >= to; i-- {
 			if _, err := mrb.Yield(blk, IntValue(i)); err != nil {
 				return mrb.RaiseError(err)
 			}
+			if i&255 == 255 {
+				if len(mrb.gcArena) != arena {
+					mrb.gcArena = mrb.gcArena[:arena]
+				}
+				if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+					mrb.maybeGC()
+				}
+			}
+		}
+		if len(mrb.gcArena) != arena {
+			mrb.gcArena = mrb.gcArena[:arena]
 		}
 		return self
 	}, ArgsReq(1))

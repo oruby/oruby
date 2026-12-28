@@ -516,8 +516,11 @@ func TestNurseryRecyclesEightSlotObjects(t *testing.T) {
 	}
 	mrb.GCArenaRestore(ai)
 	mrb.MinorGC()
-	if n := len(mrb.freeObj8); n != 2 {
-		t.Fatalf("%d objects kept for reuse, want 2", n)
+	if mrb.objLen != mrb.objNurseryStart+1 {
+		t.Fatalf("objLen = %d, want compacted to objNurseryStart+1 = %d", mrb.objLen, mrb.objNurseryStart+1)
+	}
+	if n := len(mrb.objIVExtFree); n != 2 {
+		t.Fatalf("%d overflow buffers kept for reuse, want 2", n)
 	}
 	for range 2 {
 		o := mrb.newObject(cls, 8)
@@ -527,8 +530,8 @@ func TestNurseryRecyclesEightSlotObjects(t *testing.T) {
 			}
 		}
 	}
-	if len(mrb.freeObj8) != 0 {
-		t.Fatal("dead objects were not reused")
+	if len(mrb.objIVExtFree) != 0 {
+		t.Fatal("dead overflow buffers were not reused")
 	}
 	if v := mrb.IVGet(keep, syms[0]); v.Int() != 7 {
 		t.Fatal("a live object changed")

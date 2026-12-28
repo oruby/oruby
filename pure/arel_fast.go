@@ -332,7 +332,7 @@ func (w *arelWalk) iv(o Value, name MrbSym) Value {
 	if o.Type() != MrbTTObject {
 		return w.mrb.IVGet(o, name)
 	}
-	v, _ := o.obj().ivs.get(name)
+	v, _ := w.mrb.objIVGet(o, name)
 	return v
 }
 
@@ -459,7 +459,7 @@ func (w *arelWalk) unboundable(v Value, c *arelClass) (yes, ok bool) {
 		return false, true
 	}
 	if v.Type() == MrbTTObject && c.kind == arelBindAttr {
-		if u, found := v.obj().ivs.get(w.st.ivUnboundable); found { // memoized by QueryAttribute
+		if u, found := w.mrb.objIVGet(v, w.st.ivUnboundable); found { // memoized by QueryAttribute
 			return u.Truthy(), true
 		}
 	}
@@ -877,7 +877,7 @@ func (mrb *MrbState) arelCompile(visitor, node, collector Value) (Value, bool) {
 		classPatched(st.composite) || classPatched(st.sqlString) || classPatched(st.plainString) || classPatched(st.bind) {
 		return nilValue, false
 	}
-	ivs := func(o Value, name MrbSym) Value { v, _ := o.obj().ivs.get(name); return v }
+	ivs := func(o Value, name MrbSym) Value { v, _ := mrb.objIVGet(o, name); return v }
 	left, right := ivs(collector, st.left), ivs(collector, st.right)
 	if left.Type() != MrbTTObject || mrb.ClassOf(left) != st.sqlString || right.Type() != MrbTTObject || mrb.ClassOf(right) != st.bind {
 		return nilValue, false

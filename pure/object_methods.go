@@ -231,10 +231,8 @@ func (mrb *MrbState) initObject() {
 		if n := mrb.Name(sym); len(n) < 2 || n[0] != '@' || n[1] == '@' {
 			return mrb.RaiseError(mrb.errorf(mrb.nameError, "'%s' is not allowed as an instance variable name", n))
 		}
-		if t := mrb.basicIV(self.basic()); t != nil {
-			if v, ok := t.del(mrb, sym); ok {
-				return mrb.takenOut(v)
-			}
+		if v, ok := mrb.basicIVDel(self.basic(), sym); ok {
+			return mrb.takenOut(v)
 		}
 		return mrb.RaiseError(mrb.errorf(mrb.nameError, "instance variable %s not defined", mrb.Name(sym)))
 	}, ArgsReq(1))
@@ -251,7 +249,7 @@ func (mrb *MrbState) initObject() {
 	}, ArgsReq(2))
 	mrb.DefineMethodV(k, "instance_variables", func(mrb *MrbState, self Value) Value {
 		var out []Value
-		if t := mrb.basicIV(self.basic()); t != nil {
+		if t := mrb.basicIV(self.basic()); t.shape != nil {
 			for _, s := range t.keys() {
 				if strings.HasPrefix(mrb.Name(s), "@") {
 					out = append(out, SymbolValue(s))
@@ -538,7 +536,7 @@ func (mrb *MrbState) inspectPop() {
 
 func objInspect(mrb *MrbState, self Value) Value {
 	b := self.basic()
-	if b == nil || self.Type() != MrbTTObject || self.obj().ivs.len() == 0 {
+	if b == nil || self.Type() != MrbTTObject || mrb.obj(self).ivLen == 0 {
 		s, err := mrb.objAsString(self)
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -554,8 +552,9 @@ func objInspect(mrb *MrbState, self Value) Value {
 	sb.WriteString(mrb.ClassName(mrb.ObjClass(self)))
 	sb.WriteString(":0x")
 	sb.WriteString(hexPtr(self.Ptr()))
-	ivs := &self.obj().ivs
-	for i, k := range ivs.keys() {
+	o := mrb.obj(self)
+	vals := mrb.objVals(o)
+	for i, k := range shapeByID(o.shapeID).keys() {
 		if i == 0 {
 			sb.WriteByte(' ')
 		} else {
@@ -563,7 +562,7 @@ func objInspect(mrb *MrbState, self Value) Value {
 		}
 		sb.WriteString(mrb.Name(k))
 		sb.WriteByte('=')
-		sb.WriteString(mrb.inspectString(ivs.vals[i]))
+		sb.WriteString(mrb.inspectString(vals[i]))
 	}
 	sb.WriteByte('>')
 	return mrb.StrNew(sb.String())
@@ -610,11 +609,11 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		}
 		dup = mrb.registerObj(&clone.RBasic)
 	case MrbTTObject:
-		src := &self.obj().ivs
-		v := mrb.newObject(mrb.ObjClass(self), src.len())
-		t := &v.obj().ivs
-		t.shape = src.shape
-		t.vals = append(t.vals, src.vals...)
+		src := mrb.obj(self)
+		v := mrb.newObject(mrb.ObjClass(self), int(src.ivLen))
+		dst := mrb.obj(v)
+		mrb.objIVCopy(dst, src)
+		mrb.wbSlice(&dst.RBasic, mrb.objVals(dst))
 		dup = v
 	case MrbTTCData:
 		// a new object sharing the Go value: initialize_copy (Random's)
@@ -624,7 +623,7 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		d.tt = MrbTTCData
 		d.setClass(mrb.ObjClass(self))
 		dup = mrb.registerObj(&d.RBasic)
-		if srcIV := mrb.basicIV(&src.RBasic); srcIV != nil {
+		if srcIV := mrb.basicIV(&src.RBasic); srcIV.shape != nil {
 			mrb.setBasicIV(&d.RBasic, &ivTable{shape: srcIV.shape, vals: append([]Value(nil), srcIV.vals...)})
 		}
 	case MrbTTProc:
@@ -634,7 +633,7 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		p.flags = src.flags &^ (procLazy | procInPE)
 		p.setClass(mrb.ObjClass(self))
 		dup = p.Value()
-		if srcIV := mrb.basicIV(&src.RBasic); srcIV != nil {
+		if srcIV := mrb.basicIV(&src.RBasic); srcIV.shape != nil {
 			mrb.setBasicIV(&p.RBasic, &ivTable{shape: srcIV.shape, vals: append([]Value(nil), srcIV.vals...)})
 		}
 	case MrbTTException:
@@ -644,7 +643,7 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		e.RBasic = RBasic{tt: MrbTTException}
 		e.setClass(mrb.ObjClass(self))
 		dup = mrb.registerObj(&e.RBasic)
-		if srcIV := mrb.basicIV(&src.RBasic); srcIV != nil {
+		if srcIV := mrb.basicIV(&src.RBasic); srcIV.shape != nil {
 			mrb.setBasicIV(&e.RBasic, &ivTable{shape: srcIV.shape, vals: append([]Value(nil), srcIV.vals...)})
 		}
 	default:
@@ -658,7 +657,7 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		if t == MrbTTString {
 			b.flags = sb.flags
 		}
-		if sbIV := mrb.basicIV(sb); sbIV != nil {
+		if sbIV := mrb.basicIV(sb); sbIV.shape != nil {
 			mrb.setBasicIV(b, &ivTable{shape: sbIV.shape, vals: append([]Value(nil), sbIV.vals...)})
 		}
 	}

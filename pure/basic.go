@@ -16,8 +16,9 @@ type RBasic struct {
 	flags        uint32
 	tt           Type
 	frozen       bool
-	hasID        bool // object_id assigned (MrbState.objectIDs; in the padding)
-	hasGenericIV bool // has entry in MrbState.genericIVs (non-RObject/RClass)
+	hasID        bool   // object_id assigned (MrbState.objectIDs; in the padding)
+	hasGenericIV bool   // has entry in MrbState.genericIVs (non-RObject/RClass)
+	ivLen        uint16 // live ivar count for RObject (in tail padding; sizeof(RBasic) stays 24)
 }
 
 func classIDOf(c *RClass) uint32 {
@@ -101,26 +102,50 @@ func (mrb *MrbState) ObjFreeze(v Value) Value {
 	return v.Freeze()
 }
 
-func (mrb *MrbState) basicIV(b *RBasic) *ivTable {
+func (mrb *MrbState) basicIV(b *RBasic) ivTable {
 	if b == nil {
-		return nil
+		return ivTable{}
 	}
 	switch b.tt {
 	case MrbTTObject:
-		return &(*RObject)(unsafe.Pointer(b)).ivs
+		o := (*RObject)(unsafe.Pointer(b))
+		if o.shapeID == 0 {
+			return ivTable{}
+		}
+		return ivTable{shape: shapeByID(o.shapeID), vals: mrb.objVals(o)}
 	case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:
-		return (*RClass)(unsafe.Pointer(b)).iv
+		if t := (*RClass)(unsafe.Pointer(b)).iv; t != nil {
+			return *t
+		}
+		return ivTable{}
 	}
 	if !b.hasGenericIV || mrb.genericIVs == nil {
-		return nil
+		return ivTable{}
 	}
-	return mrb.genericIVs[uint32(b.val>>8)]
+	if t := mrb.genericIVs[uint32(b.val>>8)]; t != nil {
+		return *t
+	}
+	return ivTable{}
+}
+
+func (mrb *MrbState) basicIVDel(b *RBasic, k MrbSym) (Value, bool) {
+	if b == nil {
+		return nilValue, false
+	}
+	switch b.tt {
+	case MrbTTObject:
+		return mrb.objIVDel((*RObject)(unsafe.Pointer(b)), k)
+	case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:
+		return (*RClass)(unsafe.Pointer(b)).iv.del(mrb, k)
+	}
+	if !b.hasGenericIV || mrb.genericIVs == nil {
+		return nilValue, false
+	}
+	return mrb.genericIVs[uint32(b.val>>8)].del(mrb, k)
 }
 
 func (mrb *MrbState) ensureBasicIV(b *RBasic) *ivTable {
 	switch b.tt {
-	case MrbTTObject:
-		return &(*RObject)(unsafe.Pointer(b)).ivs
 	case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:
 		c := (*RClass)(unsafe.Pointer(b))
 		if c.iv == nil {
@@ -144,11 +169,7 @@ func (mrb *MrbState) ensureBasicIV(b *RBasic) *ivTable {
 func (mrb *MrbState) setBasicIV(b *RBasic, t *ivTable) {
 	switch b.tt {
 	case MrbTTObject:
-		if t != nil {
-			(*RObject)(unsafe.Pointer(b)).ivs = *t
-		} else {
-			(*RObject)(unsafe.Pointer(b)).ivs = ivTable{}
-		}
+		mrb.objIVCopyFrom((*RObject)(unsafe.Pointer(b)), t)
 	case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:
 		(*RClass)(unsafe.Pointer(b)).iv = t
 	default:
@@ -169,17 +190,20 @@ func (mrb *MrbState) setBasicIV(b *RBasic, t *ivTable) {
 }
 
 func (mrb *MrbState) ivSetBasic(o *RBasic, k MrbSym, v Value) {
+	if o.tt == MrbTTObject {
+		ro := (*RObject)(unsafe.Pointer(o))
+		mrb.objIVSet(ro, k, v)
+		mrb.wb(o, v)
+		if cls := mrb.basicClass(o); cls != nil && ro.ivLen > cls.ivHint {
+			cls.ivHint = ro.ivLen
+		}
+		return
+	}
 	t := mrb.ensureBasicIV(o)
 	t.set(mrb, k, v)
 	mrb.wb(o, v)
 	if (o.tt == MrbTTClass || o.tt == MrbTTModule || o.tt == MrbTTSClass) && isConstName(mrb.Name(k)) {
 		mrb.constSerial++
-	}
-	// the next instance of the class gets room for this many up front
-	if o.tt == MrbTTObject {
-		if cls := mrb.basicClass(o); cls != nil && len(t.vals) > int(cls.ivHint) {
-			cls.ivHint = uint16(len(t.vals))
-		}
 	}
 }
 
@@ -190,7 +214,8 @@ func (mrb *MrbState) IVGet(v Value, k MrbSym) Value {
 	if b == nil {
 		return nilValue
 	}
-	x, _ := mrb.basicIV(b).get(k)
+	t := mrb.basicIV(b)
+	x, _ := t.get(k)
 	return x
 }
 
@@ -206,7 +231,7 @@ func (mrb *MrbState) SetIV(v Value, name string, x Value) error {
 func (mrb *MrbState) IVForEach(v Value, fn func(MrbSym, Value) bool) {
 	b := v.basic()
 	t := mrb.basicIV(b)
-	if t == nil || t.shape == nil || t.shape.n == 0 {
+	if t.shape == nil || t.shape.n == 0 {
 		return
 	}
 	n := t.shape.n
@@ -253,7 +278,8 @@ func (mrb *MrbState) IVDefined(v Value, k MrbSym) bool {
 	if b == nil {
 		return false
 	}
-	_, ok := mrb.basicIV(b).get(k)
+	t := mrb.basicIV(b)
+	_, ok := t.get(k)
 	return ok
 }
 

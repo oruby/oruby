@@ -347,7 +347,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 			}
 			b := self.basic()
 			t := mrb.basicIV(b)
-			if t == nil {
+			if t.shape == nil {
 				return fallback()
 			}
 			attrsVal, ok := t.get(symAttrs)

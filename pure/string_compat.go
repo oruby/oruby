@@ -7,6 +7,8 @@ package pure
 import (
 	"bytes"
 	"fmt"
+	"reflect"
+	"strconv"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
@@ -135,6 +137,15 @@ func (mrb *MrbState) strDerive(self Value, b []byte) Value {
 	return v
 }
 
+func (mrb *MrbState) intToSOK() bool {
+	if mrb.integerClass.serial != mrb.intToSSerial {
+		m, _ := mrb.FindMethod(mrb.integerClass, mrb.sym.toS)
+		mrb.intToSBuiltin = m.special == methodIntToS
+		mrb.intToSSerial = mrb.integerClass.serial
+	}
+	return mrb.intToSBuiltin
+}
+
 // strCatValue is a step of an interpolation (OP_STRCAT): dst << v.to_s.
 func (mrb *MrbState) strCatValue(dst *RString, v Value) error {
 	if v.Type() == MrbTTString {
@@ -143,6 +154,13 @@ func (mrb *MrbState) strCatValue(dst *RString, v Value) error {
 			return err
 		}
 		dst.b = append(dst.b, s.b...)
+		return nil
+	}
+	if v.IsInt() && !strWide(dst.flags) && mrb.intToSOK() &&
+		(!mrb.hasRefinements || len(mrb.c.CI().refinementScope()) == 0) {
+		dst.ensureUnshared()
+		dst.flags &^= strFlagSpan
+		dst.b = strconv.AppendInt(dst.b, v.Int(), 10)
 		return nil
 	}
 	s, enc, err := mrb.objAsStringEnc(v)
@@ -737,10 +755,28 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 		return fallbackKw(mrb, self, origInit, symMInit, args, kw, bp)
 	}, ArgsOpt(2)|ArgsKey(1, false))
 
+	origWrite, symMWrite := origMethod("write")
+	cSIOID := uint32(cSIO.val >> 8)
+	var writeFn MrbFuncV
+	var writeCheckSerial uint32
+	var writeCheckOK bool
+	var sioWritePtr uintptr
+	sioWriteBuiltin := func(self Value) bool {
+		if self.basic().classID != cSIOID {
+			return false
+		}
+		if cSIO.serial != writeCheckSerial {
+			m, owner := mrb.FindMethod(cSIO, symMWrite)
+			writeCheckOK = owner == cSIO && m.Proc == nil && m.Func != nil && reflect.ValueOf(m.Func).Pointer() == sioWritePtr
+			writeCheckSerial = cSIO.serial
+		}
+		return writeCheckOK
+	}
+
 	origPuts, symMPuts := origMethod("puts")
 	mrb.DefineMethodV(cSIO, "puts", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
-		if len(args) <= 1 && mrb.getIV(&icWritable, self, symWritable).Truthy() {
+		if len(args) <= 1 && sioWriteBuiltin(self) && mrb.getIV(&icWritable, self, symWritable).Truthy() {
 			sv := mrb.getIV(&icString, self, symString)
 			if sv.Type() == MrbTTString && !ObjFrozen(sv) {
 				var add []byte
@@ -803,7 +839,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 	origPrint, symMPrint := origMethod("print")
 	mrb.DefineMethodV(cSIO, "print", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
-		if len(args) == 1 && args[0].Type() == MrbTTString && mrb.GVGet(symORS).IsNil() &&
+		if len(args) == 1 && args[0].Type() == MrbTTString && sioWriteBuiltin(self) && mrb.GVGet(symORS).IsNil() &&
 			mrb.getIV(&icWritable, self, symWritable).Truthy() {
 			sv := mrb.getIV(&icString, self, symString)
 			if sv.Type() == MrbTTString && !ObjFrozen(sv) {
@@ -922,7 +958,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 			if sv.Type() == MrbTTString {
 				s := sv.str()
 				enc := s.flags & strEncodingMask
-				if !strWide(enc) {
+				if enc == 0 || enc == strFlagBinary || enc == strFlagUSASCII {
 					pos := int(mrb.getIV(&icPos, self, symPos).Int())
 					b := s.b
 					if pos >= len(b) {
@@ -1028,8 +1064,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 		return fallbackKw(mrb, self, origGets, symMGets, args, kw, nil)
 	}, ArgsOpt(2)|ArgsKey(1, false))
 
-	origWrite, symMWrite := origMethod("write")
-	mrb.DefineMethodV(cSIO, "write", func(mrb *MrbState, self Value) Value {
+	writeFn = func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		if len(args) == 1 && args[0].Type() == MrbTTString && mrb.getIV(&icWritable, self, symWritable).Truthy() {
 			sv := mrb.getIV(&icString, self, symString)
@@ -1067,7 +1102,9 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 			}
 		}
 		return fallback(mrb, self, origWrite, symMWrite, args, nil)
-	}, ArgsRest())
+	}
+	sioWritePtr = reflect.ValueOf(writeFn).Pointer()
+	mrb.DefineMethodV(cSIO, "write", writeFn, ArgsRest())
 
 	origEachByte, symMEachByte := origMethod("each_byte")
 	mrb.DefineMethodV(cSIO, "each_byte", func(mrb *MrbState, self Value) Value {
@@ -1128,7 +1165,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 			if rs.Type() == MrbTTString && len(rs.str().b) == 1 && rs.str().b[0] == '\n' {
 				if br, ok := mrb.newBlockRunner(blk); ok {
 					if err := br.run(func() error {
-						for mrb.IVGet(self, symReadable).Truthy() {
+						for mrb.IVGet(self, symEncoding).IsNil() {
 							sv := mrb.IVGet(self, symString)
 							if sv.Type() != MrbTTString || strWide(sv.str().flags&strEncodingMask) {
 								break
@@ -1159,12 +1196,16 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 					}); err != nil {
 						return mrb.RaiseError(err)
 					}
-					if !mrb.IVGet(self, symReadable).Truthy() {
-						var bp *RProc
-						if blk.Type() == MrbTTProc {
-							bp = blk.proc()
+					sv := mrb.IVGet(self, symString)
+					if sv.Type() == MrbTTString {
+						pos := int(mrb.IVGet(self, symPos).Int())
+						if pos >= 0 && pos < len(sv.str().b) && (!mrb.IVGet(self, symEncoding).IsNil() || strWide(sv.str().flags&strEncodingMask)) {
+							var bp *RProc
+							if blk.Type() == MrbTTProc {
+								bp = blk.proc()
+							}
+							return fallbackKw(mrb, self, origEachLine, symMEachLine, args, kw, bp)
 						}
-						return fallbackKw(mrb, self, origEachLine, symMEachLine, args, kw, bp)
 					}
 					return self
 				}

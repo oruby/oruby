@@ -1254,7 +1254,7 @@ func pureIsShareable(mrb *MrbState, v Value, seen map[*RBasic]bool) bool {
 			return true
 		}
 		seen[ptr] = true
-		for _, iv := range v.obj().ivs.vals {
+		for _, iv := range mrb.objVals(mrb.obj(v)) {
 			if !pureIsShareable(mrb, iv, seen) {
 				return false
 			}
@@ -1372,7 +1372,7 @@ func pureFreezeForShare(mrb *MrbState, v Value, seen map[*RBasic]bool) error {
 		if err := pureSendFreeze(mrb, v); err != nil {
 			return err
 		}
-		for _, iv := range v.obj().ivs.vals {
+		for _, iv := range mrb.objVals(mrb.obj(v)) {
 			if err := pureFreezeForShare(mrb, iv, seen); err != nil {
 				return err
 			}

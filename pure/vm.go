@@ -14,8 +14,6 @@
 
 package pure
 
-import "unsafe"
-
 // OpHook implements an extension opcode (a byte >= NumOpcodes).
 type OpHook func(mrb *MrbState, ci *CallInfo, regs []Value, in Insn) error
 
@@ -225,10 +223,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				b, ra := in.b(), int(in.a())
 				sym := fs.irep.Syms[b]
 				ic := &fs.cd.ivc[in.x()]
-				if self := fs.regs[0]; self != 0 && self&7 == 0 && Type((self>>3)&0x1f) == MrbTTObject && uint16(self>>52) == mrb.stateID {
-					o := (*RObject)(unsafe.Pointer(mrb.objs[uint32(self>>8)]))
-					if o.ivs.shape == ic.shape && ic.shape != nil && ic.name == sym {
-						fs.regs[ra] = o.ivs.vals[ic.idx]
+				if self := fs.regs[0]; self != 0 && self&0xff == Value(MrbTTObject)<<3 && uint16(self>>52) == mrb.stateID {
+					o := mrb.objAt(uint32(self >> 8))
+					if o.shapeID == ic.shapeID && ic.shapeID != 0 && ic.name == sym {
+						if o.extIdx == 0 {
+							fs.regs[ra] = o.slots[ic.idx]
+						} else {
+							fs.regs[ra] = mrb.objIVExt[o.extIdx][ic.idx]
+						}
 						break
 					}
 				}
@@ -238,10 +240,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				sym := fs.irep.Syms[b]
 				ic := &fs.cd.ivc[in.x()]
 				val := fs.regs[ra]
-				if self := fs.regs[0]; self != 0 && self&7 == 0 && Type((self>>3)&0x1f) == MrbTTObject && uint16(self>>52) == mrb.stateID {
-					o := (*RObject)(unsafe.Pointer(mrb.objs[uint32(self>>8)]))
-					if !o.frozen && o.ivs.shape == ic.shape && ic.shape != nil && ic.name == sym {
-						o.ivs.vals[ic.idx] = val
+				if self := fs.regs[0]; self != 0 && self&0xff == Value(MrbTTObject)<<3 && uint16(self>>52) == mrb.stateID {
+					o := mrb.objAt(uint32(self >> 8))
+					if !o.frozen && o.shapeID == ic.shapeID && ic.shapeID != 0 && ic.name == sym {
+						if o.extIdx == 0 {
+							o.slots[ic.idx] = val
+						} else {
+							mrb.objIVExt[o.extIdx][ic.idx] = val
+						}
 						if mrb.nurseryStart != 0 {
 							mrb.wbSlow(&o.RBasic, val)
 						}
@@ -346,7 +352,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				pc = tgt - 1
 				fs.ci.pc = pc + 1
 				if back && mrb.intr.Load() != 0 {
-					if mrb.vmSafepoint() {
+					if mrb.vmSafepointArena(vmArena) {
 						goto raise
 					}
 					fs.regs = fs.c.stack[fs.ci.base:]
@@ -359,7 +365,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					pc = tgt - 1
 					fs.ci.pc = pc + 1
 					if back && mrb.intr.Load() != 0 {
-						if mrb.vmSafepoint() {
+						if mrb.vmSafepointArena(vmArena) {
 							goto raise
 						}
 						fs.regs = fs.c.stack[fs.ci.base:]
@@ -373,7 +379,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					pc = tgt - 1
 					fs.ci.pc = pc + 1
 					if back && mrb.intr.Load() != 0 {
-						if mrb.vmSafepoint() {
+						if mrb.vmSafepointArena(vmArena) {
 							goto raise
 						}
 						fs.regs = fs.c.stack[fs.ci.base:]
@@ -387,7 +393,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					pc = tgt - 1
 					fs.ci.pc = pc + 1
 					if back && mrb.intr.Load() != 0 {
-						if mrb.vmSafepoint() {
+						if mrb.vmSafepointArena(vmArena) {
 							goto raise
 						}
 						fs.regs = fs.c.stack[fs.ci.base:]
@@ -442,22 +448,25 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						// here (invokeIrep without the call and the status trip)
 						if fs.c.ci+1 < len(fs.c.cis) {
 							recv := fs.regs[ra]
-							var cls *RClass
+							var cid uint32
 							if recv&1 != 0 {
-								cls = mrb.integerClass
+								cid = mrb.intClassID
 							} else if recv&3 == 2 {
-								cls = mrb.floatClass
+								cid = mrb.floatClassID
 							} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
-								if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
-									cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
+								id := uint32(recv >> 8)
+								if id&objSlabIDBit != 0 {
+									cid = mrb.objAt(id).classID
+								} else if b := mrb.objs[id]; b != nil {
+									cid = b.classID
 								}
 							}
-							if cls == nil {
-								cls = mrb.ClassOf(recv)
+							if cid == 0 {
+								cid = classIDOf(mrb.ClassOf(recv))
 							}
-							if site.cls == cls && site.serial == cls.serial {
+							if site.classID == cid && cid != 0 && site.serial == site.cls.serial {
 								if callProfEnabled {
-									mrb.callProfCount(cls, site.mid)
+									mrb.callProfCount(site.cls, site.mid)
 								}
 								if rbProfEnabled {
 									rbProfPoll(mrb)
@@ -515,22 +524,25 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						}
 					case inlineGoNoFL:
 						recv := fs.regs[ra]
-						var cls *RClass
+						var cid uint32
 						if recv&1 != 0 {
-							cls = mrb.integerClass
+							cid = mrb.intClassID
 						} else if recv&3 == 2 {
-							cls = mrb.floatClass
+							cid = mrb.floatClassID
 						} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
-							if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
-								cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
+							id := uint32(recv >> 8)
+							if id&objSlabIDBit != 0 {
+								cid = mrb.objAt(id).classID
+							} else if b := mrb.objs[id]; b != nil {
+								cid = b.classID
 							}
 						}
-						if cls == nil {
-							cls = mrb.ClassOf(recv)
+						if cid == 0 {
+							cid = classIDOf(mrb.ClassOf(recv))
 						}
-						if site.cls == cls && site.serial == cls.serial {
+						if site.classID == cid && cid != 0 && site.serial == site.cls.serial {
 							if callProfEnabled {
-								mrb.callProfCount(cls, site.mid)
+								mrb.callProfCount(site.cls, site.mid)
 							}
 							res := mrb.callGoFrameless(site.m.Func, recv, site.mid)
 							if mrb.exc != nil {
@@ -584,67 +596,49 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						}
 					case inlineAttrReader:
 						recv := fs.regs[ra]
-						var cls *RClass
-						if recv&1 != 0 {
-							cls = mrb.integerClass
-						} else if recv&3 == 2 {
-							cls = mrb.floatClass
-						} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
-							if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
-								cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
-							}
-						}
-						if cls == nil {
-							cls = mrb.ClassOf(recv)
-						}
-						if site.cls == cls && site.serial == cls.serial {
-							if callProfEnabled {
-								mrb.callProfCount(cls, site.mid)
-							}
-							if rbProfEnabled {
-								rbProfPoll(mrb)
-							}
-							ic := &site.ext.ivc
-							if recv != 0 && recv&7 == 0 && Type((recv>>3)&0x1f) == MrbTTObject && uint16(recv>>52) == mrb.stateID {
-								o := (*RObject)(unsafe.Pointer(mrb.objs[uint32(recv>>8)]))
-								if o.ivs.shape == ic.shape && ic.shape != nil && ic.name == site.m.attr {
-									fs.regs[ra] = o.ivs.vals[ic.idx]
+						if recv != 0 && recv&0xff == Value(MrbTTObject)<<3 && uint16(recv>>52) == mrb.stateID {
+							o := mrb.objAt(uint32(recv >> 8))
+							if o.classID == site.classID && site.serial == site.cls.serial {
+								if callProfEnabled {
+									mrb.callProfCount(site.cls, site.mid)
+								}
+								if rbProfEnabled {
+									rbProfPoll(mrb)
+								}
+								ic := &site.ext.ivc
+								if o.shapeID == ic.shapeID && ic.shapeID != 0 && ic.name == site.m.attr {
+									if o.extIdx == 0 {
+										fs.regs[ra] = o.slots[ic.idx]
+									} else {
+										fs.regs[ra] = mrb.objIVExt[o.extIdx][ic.idx]
+									}
 									pc++
 									continue
 								}
+								fs.regs[ra] = mrb.getIV(ic, recv, site.m.attr)
+								pc++
+								continue
 							}
-							fs.regs[ra] = mrb.getIV(ic, recv, site.m.attr)
-							pc++
-							continue
 						}
 					case inlineAttrWriter:
 						recv := fs.regs[ra]
-						var cls *RClass
-						if recv&1 != 0 {
-							cls = mrb.integerClass
-						} else if recv&3 == 2 {
-							cls = mrb.floatClass
-						} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
-							if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
-								cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
-							}
-						}
-						if cls == nil {
-							cls = mrb.ClassOf(recv)
-						}
-						if site.cls == cls && site.serial == cls.serial {
-							if callProfEnabled {
-								mrb.callProfCount(cls, site.mid)
-							}
-							if rbProfEnabled {
-								rbProfPoll(mrb)
-							}
-							val := fs.regs[ra+1]
-							ic := &site.ext.ivc
-							if recv != 0 && recv&7 == 0 && Type((recv>>3)&0x1f) == MrbTTObject && uint16(recv>>52) == mrb.stateID {
-								o := (*RObject)(unsafe.Pointer(mrb.objs[uint32(recv>>8)]))
-								if !o.frozen && o.ivs.shape == ic.shape && ic.shape != nil && ic.name == site.m.attr {
-									o.ivs.vals[ic.idx] = val
+						if recv != 0 && recv&0xff == Value(MrbTTObject)<<3 && uint16(recv>>52) == mrb.stateID {
+							o := mrb.objAt(uint32(recv >> 8))
+							if o.classID == site.classID && site.serial == site.cls.serial {
+								if callProfEnabled {
+									mrb.callProfCount(site.cls, site.mid)
+								}
+								if rbProfEnabled {
+									rbProfPoll(mrb)
+								}
+								val := fs.regs[ra+1]
+								ic := &site.ext.ivc
+								if !o.frozen && o.shapeID == ic.shapeID && ic.shapeID != 0 && ic.name == site.m.attr {
+									if o.extIdx == 0 {
+										o.slots[ic.idx] = val
+									} else {
+										mrb.objIVExt[o.extIdx][ic.idx] = val
+									}
 									if mrb.nurseryStart != 0 {
 										mrb.wbSlow(&o.RBasic, val)
 									}
@@ -652,14 +646,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 									pc++
 									continue
 								}
+								if err := mrb.setIV(ic, recv, site.m.attr, val); err != nil {
+									mrb.exc = mrb.errExc(err)
+									goto raise
+								}
+								fs.regs[ra] = val
+								pc++
+								continue
 							}
-							if err := mrb.setIV(ic, recv, site.m.attr, val); err != nil {
-								mrb.exc = mrb.errExc(err)
-								goto raise
-							}
-							fs.regs[ra] = val
-							pc++
-							continue
 						}
 					}
 				}
@@ -678,20 +672,23 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				// when called with 0 args and a simple bytecode block.
 				if site.argc == 0 && (!mrb.hasRefinements || (fs.ci.using == nil && fs.ci.proc.refinements == nil)) {
 					recv := fs.regs[ra]
-					var cls *RClass
+					var cid uint32
 					if recv&1 != 0 {
-						cls = mrb.integerClass
+						cid = mrb.intClassID
 					} else if recv&3 == 2 {
-						cls = mrb.floatClass
+						cid = mrb.floatClassID
 					} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
-						if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
-							cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
+						id := uint32(recv >> 8)
+						if id&objSlabIDBit != 0 {
+							cid = mrb.objAt(id).classID
+						} else if b := mrb.objs[id]; b != nil {
+							cid = b.classID
 						}
 					}
-					if cls == nil {
-						cls = mrb.ClassOf(recv)
+					if cid == 0 {
+						cid = classIDOf(mrb.ClassOf(recv))
 					}
-					if site.cls == cls && site.serial == cls.serial {
+					if site.classID == cid && cid != 0 && site.serial == site.cls.serial {
 						if bv := fs.regs[ra+1]; bv.Type() == MrbTTProc {
 							switch site.m.special {
 							case methodIntTimes:
@@ -728,24 +725,27 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				// push its frame and continue in it here
 				if site.inlineKind == inlineIrep && fs.c.ci+1 < len(fs.c.cis) && (!mrb.hasRefinements || (fs.ci.using == nil && fs.ci.proc.refinements == nil)) {
 					recv := fs.regs[ra]
-					var cls *RClass
+					var cid uint32
 					if recv&1 != 0 {
-						cls = mrb.integerClass
+						cid = mrb.intClassID
 					} else if recv&3 == 2 {
-						cls = mrb.floatClass
+						cid = mrb.floatClassID
 					} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
-						if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
-							cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
+						id := uint32(recv >> 8)
+						if id&objSlabIDBit != 0 {
+							cid = mrb.objAt(id).classID
+						} else if b := mrb.objs[id]; b != nil {
+							cid = b.classID
 						}
 					}
-					if cls == nil {
-						cls = mrb.ClassOf(recv)
+					if cid == 0 {
+						cid = classIDOf(mrb.ClassOf(recv))
 					}
 					argc := int(site.argc)
 					bv := fs.regs[ra+argc+1]
-					if site.cls == cls && site.serial == cls.serial && (bv == nilValue || bv.Type() == MrbTTProc) {
+					if site.classID == cid && cid != 0 && site.serial == site.cls.serial && (bv == nilValue || bv.Type() == MrbTTProc) {
 						if callProfEnabled {
-							mrb.callProfCount(cls, site.mid)
+							mrb.callProfCount(site.cls, site.mid)
 						}
 						if rbProfEnabled {
 							rbProfPoll(mrb)
@@ -925,11 +925,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					mrb.exc = nil
 					mrb.gcArena = mrb.gcArena[:vmArena]
 					if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
-						if mrb.nurseryStart != 0 {
-							mrb.MinorGC()
-						} else {
-							mrb.FullGC()
-						}
+						mrb.maybeGC()
 					}
 					fs.ci = fs.c.cis[fs.c.ci]
 					fs.irep = fs.ci.proc.irep
@@ -968,11 +964,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					mrb.exc = nil
 					mrb.gcArena = mrb.gcArena[:vmArena]
 					if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
-						if mrb.nurseryStart != 0 {
-							mrb.MinorGC()
-						} else {
-							mrb.FullGC()
-						}
+						mrb.maybeGC()
 					}
 					fs.ci = fs.c.cis[fs.c.ci]
 					fs.irep = fs.ci.proc.irep
@@ -1155,7 +1147,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.ci.pc = pc + 1
 				if pc < p0 && mrb.intr.Load() != 0 {
-					if mrb.vmSafepoint() {
+					if mrb.vmSafepointArena(vmArena) {
 						goto raise
 					}
 					fs.regs = fs.c.stack[fs.ci.base:]
@@ -1189,7 +1181,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					}
 					fs.ci.pc = pc + 1
 					if pc < p0 && mrb.intr.Load() != 0 {
-						if mrb.vmSafepoint() {
+						if mrb.vmSafepointArena(vmArena) {
 							goto raise
 						}
 						fs.regs = fs.c.stack[fs.ci.base:]
@@ -1225,7 +1217,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					}
 					fs.ci.pc = pc + 1
 					if pc < p0 && mrb.intr.Load() != 0 {
-						if mrb.vmSafepoint() {
+						if mrb.vmSafepointArena(vmArena) {
 							goto raise
 						}
 						fs.regs = fs.c.stack[fs.ci.base:]
@@ -1285,7 +1277,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						pc = in.ailTarget() - 1
 						fs.ci.pc = pc + 1
 						if pc < p0 && mrb.intr.Load() != 0 {
-							if mrb.vmSafepoint() {
+							if mrb.vmSafepointArena(vmArena) {
 								goto raise
 							}
 							fs.regs = fs.c.stack[fs.ci.base:]
@@ -1500,10 +1492,22 @@ func (mrb *MrbState) vmInlineIntTimes(n int64, bv Value) (bool, error) {
 		return false, nil
 	}
 	err := br.run(func() error {
+		arena := len(mrb.gcArena)
 		for i := int64(0); i < n; i++ {
 			if _, e := br.call1(IntValue(i)); e != nil {
 				return e
 			}
+			if i&255 == 255 {
+				if len(mrb.gcArena) != arena {
+					mrb.gcArena = mrb.gcArena[:arena]
+				}
+				if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+					mrb.maybeGC()
+				}
+			}
+		}
+		if len(mrb.gcArena) != arena {
+			mrb.gcArena = mrb.gcArena[:arena]
 		}
 		return nil
 	})
@@ -1522,10 +1526,22 @@ func (mrb *MrbState) vmInlineAryEach(ary *RArray, bv Value) (bool, error) {
 		return false, nil
 	}
 	err := br.run(func() error {
+		arena := len(mrb.gcArena)
 		for i := 0; i < len(ary.a); i++ {
 			if _, e := br.call1(ary.a[i]); e != nil {
 				return e
 			}
+			if i&255 == 255 {
+				if len(mrb.gcArena) != arena {
+					mrb.gcArena = mrb.gcArena[:arena]
+				}
+				if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+					mrb.maybeGC()
+				}
+			}
+		}
+		if len(mrb.gcArena) != arena {
+			mrb.gcArena = mrb.gcArena[:arena]
 		}
 		return nil
 	})
@@ -1975,6 +1991,14 @@ func (mrb *MrbState) vmExecCold(pc int, in dinsn) (int, int, Value) {
 		return ci.pc - 1, -1, nilValue
 	}
 	return pc, -1, nilValue
+}
+
+// vmSafepointArena trims gcArena to vmArena before servicing mrb.intr.
+func (mrb *MrbState) vmSafepointArena(vmArena int) bool {
+	if len(mrb.gcArena) != vmArena {
+		mrb.gcArena = mrb.gcArena[:vmArena]
+	}
+	return mrb.vmSafepoint()
 }
 
 // vmSafepoint serves mrb.intr (safepoint) for the dispatch loop: true when

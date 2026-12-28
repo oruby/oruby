@@ -239,7 +239,7 @@ func (st *trState) trConfig(mrb *MrbState) (Value, bool) {
 			return nilValue, false
 		}
 		ivs := mrb.basicIV(t.obj.basic())
-		if ivs == nil {
+		if ivs.shape == nil {
 			return nilValue, false
 		}
 		vars, _ = ivs.get(st.ivThreadVars)

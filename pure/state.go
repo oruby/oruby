@@ -103,6 +103,8 @@ type MrbState struct {
 	rangeClass       *RClass
 	floatClass       *RClass
 	integerClass     *RClass
+	intClassID       uint32
+	floatClassID     uint32
 	numericClass     *RClass
 	rationalClass    *RClass
 	trueClass        *RClass
@@ -162,6 +164,8 @@ type MrbState struct {
 	hasRefinements   bool
 	strUminusSerial  uint32
 	strUminusBuiltin bool
+	intToSSerial     uint32
+	intToSBuiltin    bool
 
 	// aot is the state of AOT-compiled code (aot.go), nil until it runs
 	aot *aotState
@@ -270,10 +274,14 @@ type MrbState struct {
 	freeEnvs            []*REnv
 	freePE              []*procEnv
 	pendingFreePE       []*procEnv
-	freeObjs            []*RObject
-	freeObj2            []*robj2
-	freeObj4            []*robj4
-	freeObj8            []*robj8
+	objSlabs            []*[objSlabSize]RObject
+	objLen              uint32
+	objFree             []uint32
+	objGCMarks          []uint64
+	objNurseryStart     uint32
+	objNurseryFree      []uint32
+	objIVExt            [][]Value
+	objIVExtFree        []uint32
 
 	erbFast          erbFastState
 	erbSpare         erbSpares

@@ -26,10 +26,7 @@ func (mrb *MrbState) initCore() {
 	mrb.comparableModule = mrb.DefineModule("Comparable")
 	mrb.enumerableModule = mrb.DefineModule("Enumerable")
 
-	top := &RObject{}
-	top.tt = MrbTTObject
-	top.setClass(obj)
-	mrb.topSelf = mrb.registerObj(&top.RBasic)
+	mrb.topSelf = mrb.newObject(obj, 0)
 
 	mrb.nilClass = mrb.DefineClass("NilClass", nil)
 	mrb.trueClass = mrb.DefineClass("TrueClass", nil)
@@ -38,6 +35,8 @@ func (mrb *MrbState) initCore() {
 	mrb.IncludeModule(mrb.numericClass, mrb.comparableModule)
 	mrb.integerClass = mrb.DefineClass("Integer", mrb.numericClass)
 	mrb.floatClass = mrb.DefineClass("Float", mrb.numericClass)
+	mrb.intClassID = classIDOf(mrb.integerClass)
+	mrb.floatClassID = classIDOf(mrb.floatClass)
 	mrb.symbolClass = mrb.DefineClass("Symbol", nil)
 	mrb.stringClass = mrb.DefineClass("String", nil)
 	mrb.IncludeModule(mrb.stringClass, mrb.comparableModule)
@@ -202,6 +201,7 @@ func (mrb *MrbState) initGC() {
 	mrb.defineAllocStat(gc)
 	gc.DefineClassMethodV("start", func(mrb *MrbState, _ Value) Value {
 		mrb.FullGC()
+		mrb.dropFreePools()
 		runtime.GC()
 		return nilValue
 	}, ArgsAny())

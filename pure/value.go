@@ -261,7 +261,12 @@ func (v Value) Sym() MrbSym {
 // objBasic resolves a heap handle (v != 0 && v&7 == 0) to its *RBasic.
 func (v Value) objBasic() *RBasic {
 	if v >= 1<<52 {
-		return stateObjs[v>>52][uint32(v>>8)]
+		id := uint32(v >> 8)
+		if id&objSlabIDBit != 0 {
+			slot := id &^ objSlabIDBit
+			return &stateObjSlabs[v>>52][slot>>objSlabShift][slot&objSlabMask].RBasic
+		}
+		return stateObjs[v>>52][id]
 	}
 	return globalObj(v)
 }
@@ -273,13 +278,25 @@ func objBasicSlow(v Value) *RBasic {
 
 func (mrb *MrbState) objBasic(v Value) *RBasic {
 	if uint16(v>>52) == mrb.stateID {
-		return mrb.objs[uint32(v>>8)]
+		id := uint32(v >> 8)
+		if id&objSlabIDBit != 0 {
+			slot := id &^ objSlabIDBit
+			return &mrb.objSlabs[slot>>objSlabShift][slot&objSlabMask].RBasic
+		}
+		return mrb.objs[id]
 	}
 	return objBasicSlow(v)
 }
 
 func (mrb *MrbState) obj(v Value) *RObject {
-	return (*RObject)(unsafe.Pointer(mrb.objBasic(v)))
+	if uint16(v>>52) == mrb.stateID {
+		id := uint32(v >> 8)
+		if id&objSlabIDBit != 0 {
+			slot := id &^ objSlabIDBit
+			return &mrb.objSlabs[slot>>objSlabShift][slot&objSlabMask]
+		}
+	}
+	return (*RObject)(unsafe.Pointer(objBasicSlow(v)))
 }
 
 // Ptr is the heap object, nil for immediates.
@@ -356,7 +373,16 @@ func objValue(o *RBasic) Value {
 	return o.val
 }
 
-func (v Value) obj() *RObject { return (*RObject)(unsafe.Pointer(v.objBasic())) }
+func (v Value) obj() *RObject {
+	if v >= 1<<52 {
+		id := uint32(v >> 8)
+		if id&objSlabIDBit != 0 {
+			slot := id &^ objSlabIDBit
+			return &stateObjSlabs[v>>52][slot>>objSlabShift][slot&objSlabMask]
+		}
+	}
+	return (*RObject)(unsafe.Pointer(v.objBasic()))
+}
 
 func (v Value) class() *RClass { return (*RClass)(unsafe.Pointer(v.objBasic())) }
 

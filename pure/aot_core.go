@@ -1169,7 +1169,7 @@ func (mrb *MrbState) AotIVGetShaped(obj Value, sym MrbSym) (Value, bool) {
 	if obj.Type() != MrbTTObject {
 		return nilValue, false
 	}
-	v, _ := obj.obj().ivs.get(sym)
+	v, _ := mrb.objIVGet(obj, sym)
 	return v, true
 }
 
@@ -1182,29 +1182,44 @@ func (mrb *MrbState) AotIVSetFastIC(obj Value, sym MrbSym, val Value, ic *AotIC)
 	// setIV's hits, with one look at the object. A new variable that needs
 	// more room than the object has goes to setIV, which also notes the
 	// class's new size (ivHint)
-	if x := ic.ext; x != nil && obj&7 == 0 && Type((obj>>3)&0x1f) == MrbTTObject && uint16(obj>>52) == mrb.stateID {
-		o := (*RObject)(unsafe.Pointer(mrb.objs[uint32(obj>>8)]))
-		c, t := &x.ivc, &o.ivs
+	if x := ic.ext; x != nil && obj != 0 && obj&0xff == Value(MrbTTObject)<<3 && uint16(obj>>52) == mrb.stateID {
+		o := mrb.objAt(uint32(obj >> 8))
+		c := &x.ivc
 		if !o.frozen && c.name == sym {
-			if t.shape == c.shape && t.shape != nil {
-				t.vals[c.idx] = val
+			sid := o.shapeID
+			if sid == c.shapeID && sid != 0 {
+				mrb.objSetSlot(o, int(c.idx), val)
 				if val&7 == 0 && val != 0 {
 					mrb.wb(&o.RBasic, val)
 				}
 				return true
 			}
-			if n := len(t.vals); t.shape == c.from && c.to != nil && n < cap(t.vals) {
-				t.vals = t.vals[:n+1]
-				t.vals[n] = val
-				t.shape = c.to
-				if val&7 == 0 && val != 0 {
-					mrb.wb(&o.RBasic, val)
+			if sid == c.fromID && c.toID != 0 {
+				if o.extIdx == 0 {
+					if int(o.ivLen) < objInlineCap {
+						o.slots[o.ivLen] = val
+						o.ivLen++
+						o.shapeID = c.toID
+						if val&7 == 0 && val != 0 {
+							mrb.wb(&o.RBasic, val)
+						}
+						return true
+					}
+				} else if buf := mrb.objIVExt[o.extIdx]; int(o.ivLen) < cap(buf) {
+					buf = buf[:o.ivLen+1]
+					buf[o.ivLen] = val
+					mrb.objIVExt[o.extIdx] = buf
+					o.ivLen++
+					o.shapeID = c.toID
+					if val&7 == 0 && val != 0 {
+						mrb.wb(&o.RBasic, val)
+					}
+					return true
 				}
-				return true
 			}
 		}
 	}
-	if obj.Type() != MrbTTObject || obj.obj().frozen {
+	if obj.Type() != MrbTTObject || mrb.obj(obj).frozen {
 		return false
 	}
 	return mrb.setIV(&ic.ensureExt().ivc, obj, sym, val) == nil
@@ -1230,13 +1245,14 @@ func (mrb *MrbState) AotShapedBase(obj Value) (unsafe.Pointer, unsafe.Pointer, b
 	if obj.Type() != MrbTTObject {
 		return nil, nil, false
 	}
-	t := &obj.obj().ivs
-	return unsafe.Pointer(t), unsafe.Pointer(t.shape), true
+	o := mrb.obj(obj)
+	vals := mrb.objVals(o)
+	return unsafe.Pointer(unsafe.SliceData(vals)), unsafe.Pointer(shapeByID(o.shapeID)), true
 }
 
 // AotShapedBaseMutable is AotShapedBase for an unfrozen object.
 func (mrb *MrbState) AotShapedBaseMutable(obj Value) (unsafe.Pointer, unsafe.Pointer, bool) {
-	if obj.Type() != MrbTTObject || obj.obj().frozen {
+	if obj.Type() != MrbTTObject || mrb.obj(obj).frozen {
 		return nil, nil, false
 	}
 	return mrb.AotShapedBase(obj)
@@ -1249,17 +1265,17 @@ func (mrb *MrbState) AotShapedSlot(shapePtr unsafe.Pointer, sym MrbSym) int {
 
 // AotShapedRead reads slot idx of a variable table.
 func (mrb *MrbState) AotShapedRead(valsPtr unsafe.Pointer, idx int) Value {
-	return (*ivTable)(valsPtr).vals[idx]
+	return *(*Value)(unsafe.Add(valsPtr, uintptr(idx)*unsafe.Sizeof(Value(0))))
 }
 
 // AotShapedWriteUnchecked writes slot idx of a variable table.
 func (mrb *MrbState) AotShapedWriteUnchecked(valsPtr unsafe.Pointer, idx int, v Value) {
-	(*ivTable)(valsPtr).vals[idx] = v
+	*(*Value)(unsafe.Add(valsPtr, uintptr(idx)*unsafe.Sizeof(Value(0)))) = v
 }
 
 // AotShapedWriteImm writes slot idx of obj's variable table.
 func (mrb *MrbState) AotShapedWriteImm(obj Value, valsPtr unsafe.Pointer, idx int, v Value) bool {
-	(*ivTable)(valsPtr).vals[idx] = v
+	*(*Value)(unsafe.Add(valsPtr, uintptr(idx)*unsafe.Sizeof(Value(0)))) = v
 	return true
 }
 

@@ -645,6 +645,8 @@ func (mrb *MrbState) initHash() {
 				if h.dead == 0 && h.head == 0 {
 					nh := mrb.hashDup(self)
 					nhp := nh.hash()
+					nhp.ifnone = nilValue
+					nhp.defProc = nil
 					h.iter++
 					defer func() { h.iter-- }()
 					if err := br.run(func() error {

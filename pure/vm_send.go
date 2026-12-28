@@ -46,18 +46,18 @@ func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bo
 	if site.picked && (!mrb.hasRefinements || len(mrb.c.CI().refinementScope()) == 0) {
 		c := mrb.c
 		recv := c.stack[c.cis[c.ci].base+a]
-		cls := mrb.classOfInline(recv)
-		if cls == nil {
-			cls = mrb.ClassOf(recv)
+		cid := mrb.classIDInline(recv)
+		if cid == 0 {
+			cid = classIDOf(mrb.ClassOf(recv))
 		}
-		if site.cls == cls && site.serial == cls.serial {
+		if site.classID == cid && cid != 0 && site.serial == site.cls.serial {
 			if site.invoke != nil {
 				return site.invoke(mrb, site, a, recv)
 			}
 		} else if site.ext != nil && site.ext.picLen > 0 {
 			for i := uint8(0); i < site.ext.picLen; i++ {
 				e := &site.ext.pic[i]
-				if e.cls == cls && e.serial == cls.serial && e.mid == site.mid {
+				if e.classID == cid && cid != 0 && e.serial == e.cls.serial && e.mid == site.mid {
 					swapPicEntry(site, e)
 					if site.invoke != nil {
 						return site.invoke(mrb, site, a, recv)

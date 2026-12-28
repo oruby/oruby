@@ -89,6 +89,7 @@ const (
 	intrSlice   = 1 << iota // the running thread's time slice ended
 	intrTimeout             // a Timeout.timeout deadline may have passed
 	intrSignal              // an OS signal waits for the main thread (signal.go)
+	intrGC                  // gcAllocSinceGC reached gcThreshold
 )
 
 // threadQuantum is MRI's time slice (TIME_QUANTUM_MSEC, thread.c): a
@@ -146,6 +147,9 @@ func (mrb *MrbState) safepoint() error {
 		if err := mrb.CheckSignals(); err != nil {
 			return err
 		}
+	}
+	if bits&intrGC != 0 && mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+		mrb.maybeGC()
 	}
 	if bits&intrSlice != 0 {
 		mrb.threads.sliceStart.Store(time.Now().UnixNano())
@@ -695,7 +699,7 @@ func (mrb *MrbState) switchThreadRaw(current, next *rubyThread) {
 // deadline, Thread#raise or #kill), which the generic code serves after the
 // typed code leaves for it (mrb.intr stays set).
 func (mrb *MrbState) typedSafepoint() bool {
-	if mrb.intr.Load()&^intrSlice != 0 || mrb.threadStopPending() {
+	if mrb.intr.Load()&^(intrSlice|intrGC) != 0 || mrb.threadStopPending() {
 		return true
 	}
 	mrb.intr.And(^uint32(intrSlice))
@@ -711,7 +715,7 @@ func (mrb *MrbState) typedSafepoint() bool {
 		mrb.intr.Or(intrSlice)
 		return true
 	}
-	return mrb.intr.Load()&^intrSlice != 0
+	return mrb.intr.Load()&^(intrSlice|intrGC) != 0
 }
 
 // threadStopPending: a Thread#raise or #kill waits for the running thread

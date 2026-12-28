@@ -5,11 +5,22 @@ package pure
 
 import "reflect"
 
-// RObject is a plain object (struct RObject).
+// RObject slab layout. RObject is exactly 64 bytes with zero Go pointers so
+// Go places every slab in a noscan span (0 bytes scanned by Go GC).
+const (
+	objInlineCap = 4
+	objSlabShift = 10
+	objSlabSize  = 1 << objSlabShift // 1024
+	objSlabMask  = objSlabSize - 1
+	objSlabIDBit = uint32(1) << 31
+)
+
+// RObject is a plain object (struct RObject), stored in mrb.objSlabs.
 type RObject struct {
 	RBasic
-	ivs       ivTable // the instance variables, allocated with the object (RBasic.iv points here)
-	inlineCap uint8   // 0, 2, 4, or 8 for robj2/robj4/robj8 nursery pooling
+	shapeID uint32
+	extIdx  uint32 // 0 = inline slots[:ivLen]; >0 = mrb.objIVExt[extIdx][:ivLen]
+	slots   [objInlineCap]Value
 }
 
 func (o *RObject) Value() Value { return objValue(&o.RBasic) }
@@ -126,93 +137,246 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 	return mrb.newObject(c, int(realClassOrSelf(c).ivHint))
 }
 
-// Objects with their instance variables inline: one allocation holds the
-// object and room for n values, sized by the class's ivHint (as MRI's
-// variable-width allocation embeds an object's ivars). vals points into
-// the inline slots; an object that outgrows them moves its values to the
-// heap on the next append.
-type (
-	robj2 struct {
-		RObject
-		slots [2]Value
-	}
-	robj4 struct {
-		RObject
-		slots [4]Value
-	}
-	robj8 struct {
-		RObject
-		slots [8]Value
-	}
-)
-
-func (mrb *MrbState) allocFreeObj() *RObject {
-	if n := len(mrb.freeObjs); n > 0 {
-		o := mrb.freeObjs[n-1]
-		mrb.freeObjs[n-1] = nil
-		mrb.freeObjs = mrb.freeObjs[:n-1]
-		return o
-	}
-	return &RObject{}
+func (mrb *MrbState) objAt(id uint32) *RObject {
+	slot := id &^ objSlabIDBit
+	return &mrb.objSlabs[slot>>objSlabShift][slot&objSlabMask]
 }
 
-func (mrb *MrbState) allocFreeObj2() *robj2 {
-	if n := len(mrb.freeObj2); n > 0 {
-		o := mrb.freeObj2[n-1]
-		mrb.freeObj2[n-1] = nil
-		mrb.freeObj2 = mrb.freeObj2[:n-1]
-		return o
+func (mrb *MrbState) objVals(o *RObject) []Value {
+	if o.extIdx == 0 {
+		return o.slots[:o.ivLen]
 	}
-	return &robj2{}
+	return mrb.objIVExt[o.extIdx][:o.ivLen]
 }
 
-func (mrb *MrbState) allocFreeObj4() *robj4 {
-	if n := len(mrb.freeObj4); n > 0 {
-		o := mrb.freeObj4[n-1]
-		mrb.freeObj4[n-1] = nil
-		mrb.freeObj4 = mrb.freeObj4[:n-1]
-		return o
+func (mrb *MrbState) objGetSlot(o *RObject, idx int) Value {
+	if o.extIdx == 0 {
+		return o.slots[idx]
 	}
-	return &robj4{}
+	return mrb.objIVExt[o.extIdx][idx]
 }
 
-func (mrb *MrbState) allocFreeObj8() *robj8 {
-	if n := len(mrb.freeObj8); n > 0 {
-		o := mrb.freeObj8[n-1]
-		mrb.freeObj8[n-1] = nil
-		mrb.freeObj8 = mrb.freeObj8[:n-1]
-		return o
+func (mrb *MrbState) objSetSlot(o *RObject, idx int, v Value) {
+	if o.extIdx == 0 {
+		o.slots[idx] = v
+		return
 	}
-	return &robj8{}
+	mrb.objIVExt[o.extIdx][idx] = v
+}
+
+func (mrb *MrbState) allocObjIVExt(capa int) (uint32, []Value) {
+	var extIdx uint32
+	if n := len(mrb.objIVExtFree); n > 0 {
+		extIdx = mrb.objIVExtFree[n-1]
+		mrb.objIVExtFree = mrb.objIVExtFree[:n-1]
+		buf := mrb.objIVExt[extIdx]
+		if cap(buf) < capa {
+			buf = make([]Value, 0, max(capa, 8))
+			mrb.objIVExt[extIdx] = buf
+		} else {
+			buf = buf[:0]
+			mrb.objIVExt[extIdx] = buf
+		}
+		return extIdx, buf
+	}
+	extIdx = uint32(len(mrb.objIVExt))
+	buf := make([]Value, 0, max(capa, 8))
+	mrb.objIVExt = append(mrb.objIVExt, buf)
+	stateObjIVExt[mrb.stateID] = mrb.objIVExt
+	return extIdx, buf
+}
+
+func (mrb *MrbState) freeObjIVExt(extIdx uint32) {
+	if extIdx == 0 || int(extIdx) >= len(mrb.objIVExt) {
+		return
+	}
+	buf := mrb.objIVExt[extIdx]
+	if cap(buf) <= 16 {
+		clear(buf[:cap(buf)])
+		mrb.objIVExt[extIdx] = buf[:0]
+	} else {
+		mrb.objIVExt[extIdx] = nil
+	}
+	mrb.objIVExtFree = append(mrb.objIVExtFree, extIdx)
+}
+
+func (mrb *MrbState) objAllocExt(o *RObject, capa int) []Value {
+	extIdx, buf := mrb.allocObjIVExt(capa)
+	if o.ivLen > 0 {
+		buf = append(buf, o.slots[:o.ivLen]...)
+		mrb.objIVExt[extIdx] = buf
+	}
+	o.extIdx = extIdx
+	return buf
+}
+
+func (mrb *MrbState) objAppendSlot(o *RObject, v Value) {
+	if o.extIdx == 0 {
+		if int(o.ivLen) < objInlineCap {
+			o.slots[o.ivLen] = v
+			o.ivLen++
+			return
+		}
+		buf := mrb.objAllocExt(o, 8)
+		buf = append(buf, v)
+		mrb.objIVExt[o.extIdx] = buf
+		o.ivLen++
+		return
+	}
+	buf := append(mrb.objIVExt[o.extIdx][:o.ivLen], v)
+	mrb.objIVExt[o.extIdx] = buf
+	o.ivLen++
+}
+
+func (mrb *MrbState) objIVGet(v Value, k MrbSym) (Value, bool) {
+	if v.Type() != MrbTTObject {
+		return nilValue, false
+	}
+	o := mrb.obj(v)
+	if o.shapeID == 0 {
+		return nilValue, false
+	}
+	if i := shapeByID(o.shapeID).slot(k); i >= 0 {
+		return mrb.objGetSlot(o, i), true
+	}
+	return nilValue, false
+}
+
+func (mrb *MrbState) objIVSet(o *RObject, k MrbSym, v Value) {
+	s := shapeByID(o.shapeID)
+	if i := s.slot(k); i >= 0 {
+		mrb.objSetSlot(o, i, v)
+		return
+	}
+	if s == nil {
+		s = mrb.rootShape
+	}
+	o.shapeID = s.child(k).id
+	mrb.objAppendSlot(o, v)
+}
+
+func (mrb *MrbState) objIVDel(o *RObject, k MrbSym) (Value, bool) {
+	s := shapeByID(o.shapeID)
+	if s == nil {
+		return nilValue, false
+	}
+	i := s.slot(k)
+	if i < 0 {
+		return nilValue, false
+	}
+	vals := mrb.objVals(o)
+	removed := vals[i]
+	keys := s.keys()
+	oldVals := make([]Value, len(vals))
+	copy(oldVals, vals)
+	if o.extIdx != 0 {
+		mrb.freeObjIVExt(o.extIdx)
+		o.extIdx = 0
+	}
+	o.shapeID = 0
+	o.ivLen = 0
+	o.slots = [objInlineCap]Value{}
+	for j, key := range keys {
+		if j != i {
+			mrb.objIVSet(o, key, oldVals[j])
+		}
+	}
+	return removed, true
+}
+
+func (mrb *MrbState) objIVCopy(dst, src *RObject) {
+	if src.shapeID == 0 {
+		return
+	}
+	vals := mrb.objVals(src)
+	dst.shapeID = src.shapeID
+	dst.ivLen = uint16(len(vals))
+	if len(vals) <= objInlineCap && dst.extIdx == 0 {
+		copy(dst.slots[:], vals)
+		return
+	}
+	if dst.extIdx == 0 {
+		extIdx, buf := mrb.allocObjIVExt(len(vals))
+		dst.extIdx = extIdx
+		mrb.objIVExt[extIdx] = append(buf, vals...)
+		return
+	}
+	buf := mrb.objIVExt[dst.extIdx]
+	if cap(buf) < len(vals) {
+		buf = make([]Value, len(vals))
+		copy(buf, vals)
+		mrb.objIVExt[dst.extIdx] = buf
+	} else {
+		buf = append(buf[:0], vals...)
+		mrb.objIVExt[dst.extIdx] = buf
+	}
+}
+
+func (mrb *MrbState) objIVCopyFrom(dst *RObject, t *ivTable) {
+	if dst.extIdx != 0 {
+		mrb.freeObjIVExt(dst.extIdx)
+		dst.extIdx = 0
+	}
+	dst.shapeID = 0
+	dst.ivLen = 0
+	dst.slots = [objInlineCap]Value{}
+	if t == nil || t.shape == nil {
+		return
+	}
+	dst.shapeID = t.shape.id
+	dst.ivLen = uint16(len(t.vals))
+	if len(t.vals) <= objInlineCap {
+		copy(dst.slots[:], t.vals)
+		return
+	}
+	extIdx, buf := mrb.allocObjIVExt(len(t.vals))
+	dst.extIdx = extIdx
+	mrb.objIVExt[extIdx] = append(buf, t.vals...)
+}
+
+func (mrb *MrbState) allocObjSlab() (uint32, *RObject) {
+	var slot uint32
+	if mrb.nurseryStart == 0 {
+		if n := len(mrb.objFree); n > 0 {
+			slot = mrb.objFree[n-1]
+			mrb.objFree = mrb.objFree[:n-1]
+			return slot, &mrb.objSlabs[slot>>objSlabShift][slot&objSlabMask]
+		}
+	} else if fn := len(mrb.objNurseryFree); fn > 0 {
+		slot = mrb.objNurseryFree[fn-1]
+		mrb.objNurseryFree = mrb.objNurseryFree[:fn-1]
+		return slot, &mrb.objSlabs[slot>>objSlabShift][slot&objSlabMask]
+	}
+	slot = mrb.objLen
+	slabIdx := int(slot >> objSlabShift)
+	if slabIdx >= len(mrb.objSlabs) {
+		mrb.objSlabs = append(mrb.objSlabs, new([objSlabSize]RObject))
+		stateObjSlabs[mrb.stateID] = mrb.objSlabs
+	}
+	mrb.objLen = slot + 1
+	return slot, &mrb.objSlabs[slabIdx][slot&objSlabMask]
 }
 
 func (mrb *MrbState) newObject(c *RClass, n int) Value {
-	var o *RObject
-	switch {
-	case n == 0:
-		o = mrb.allocFreeObj()
-	case n <= 2:
-		x := mrb.allocFreeObj2()
-		x.ivs.vals = x.slots[:0:2]
-		x.inlineCap = 2
-		o = &x.RObject
-	case n <= 4:
-		x := mrb.allocFreeObj4()
-		x.ivs.vals = x.slots[:0:4]
-		x.inlineCap = 4
-		o = &x.RObject
-	case n <= 8:
-		x := mrb.allocFreeObj8()
-		x.ivs.vals = x.slots[:0:8]
-		x.inlineCap = 8
-		o = &x.RObject
-	default:
-		o = mrb.allocFreeObj()
-		o.ivs.vals = make([]Value, 0, n)
+	if allocStatEnabled {
+		mrb.allocStatNote(MrbTTObject)
 	}
+	slot, o := mrb.allocObjSlab()
+	id := objSlabIDBit | slot
+	v := makeObjValue(mrb.stateID, MrbTTObject, id)
+	o.val = v
 	o.tt = MrbTTObject
 	o.setClass(c)
-	return mrb.registerObj(&o.RBasic)
+	if n > objInlineCap {
+		mrb.objAllocExt(o, n)
+	}
+	mrb.gcArena = append(mrb.gcArena, id)
+	mrb.gcLive++
+	mrb.gcAllocSinceGC++
+	if mrb.gcAllocSinceGC == mrb.gcThreshold && !mrb.gcDisabled {
+		mrb.intr.Or(intrGC)
+	}
+	return v
 }
 
 func realClassOrSelf(c *RClass) *RClass {

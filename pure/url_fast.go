@@ -234,8 +234,17 @@ func objIV(o Value, name MrbSym) Value {
 	if o.Type() != MrbTTObject {
 		return nilValue
 	}
-	v, _ := o.obj().ivs.get(name)
-	return v
+	ro := o.obj()
+	if ro.shapeID == 0 {
+		return nilValue
+	}
+	if i := shapeByID(ro.shapeID).slot(name); i >= 0 {
+		if ro.extIdx == 0 {
+			return ro.slots[i]
+		}
+		return stateObjIVExt[o>>52][ro.extIdx][i]
+	}
+	return nilValue
 }
 
 // plainStr is String v's bytes when they are UTF-8 text.

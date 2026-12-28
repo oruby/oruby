@@ -2516,7 +2516,7 @@ func (mrb *MrbState) definedIvarOf(self Value, name MrbSym) Value {
 	return nilValue
 }
 
-func ivHas(t *ivTable, k MrbSym) bool {
+func ivHas(t ivTable, k MrbSym) bool {
 	_, ok := t.get(k)
 	return ok
 }

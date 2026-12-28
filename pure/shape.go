@@ -9,6 +9,52 @@ import (
 	"sync/atomic"
 )
 
+const (
+	shapeChunkShift = 10
+	shapeChunkSize  = 1 << shapeChunkShift // 1024
+	maxShapeChunks  = 1024
+)
+
+var (
+	shapeChunks [maxShapeChunks]atomic.Pointer[[shapeChunkSize]*shape]
+	shapeMu     sync.Mutex
+	shapeNext   uint32 = 1 // 0 means empty/nil shape
+)
+
+func registerShape(s *shape) uint32 {
+	shapeMu.Lock()
+	id := shapeNext
+	chunkIdx := id >> shapeChunkShift
+	if int(chunkIdx) >= maxShapeChunks {
+		shapeMu.Unlock()
+		panic("pure: too many shapes")
+	}
+	shapeNext++
+	chunk := shapeChunks[chunkIdx].Load()
+	if chunk == nil {
+		chunk = new([shapeChunkSize]*shape)
+		shapeChunks[chunkIdx].Store(chunk)
+	}
+	s.id = id
+	chunk[id&(shapeChunkSize-1)] = s
+	shapeMu.Unlock()
+	return id
+}
+
+func shapeByID(id uint32) *shape {
+	if id == 0 {
+		return nil
+	}
+	return shapeChunks[id>>shapeChunkShift].Load()[id&(shapeChunkSize-1)]
+}
+
+func shapeIDOf(s *shape) uint32 {
+	if s == nil {
+		return 0
+	}
+	return s.id
+}
+
 // shape is one layout of a variable table: which names are in which slots.
 // Shapes form a tree per state (or shared across states in a SharedRuntime),
 // rooted at the empty shape: adding a name moves a table to the child shape
@@ -16,9 +62,10 @@ import (
 // shares one shape and stores only its values. A table's keys are the names
 // on the path from its shape to the root, in slot order.
 //
-// A shape is immutable once made, so a cache keyed by a shape pointer
+// A shape is immutable once made, so a cache keyed by a shape ID
 // (GETIV/SETIV sites) can never see a different layout under it.
 type shape struct {
+	id      uint32
 	parent  *shape
 	key     MrbSym // the name in slot n-1 (unused at the root)
 	n       int    // number of slots
@@ -175,6 +222,7 @@ func (s *shape) child(k MrbSym) *shape {
 			return c
 		}
 		c := &shape{parent: s, key: k, n: s.n + 1}
+		registerShape(c)
 		if s.next == nil {
 			s.next = make(map[MrbSym]*shape, 1)
 		}
@@ -193,6 +241,7 @@ func (s *shape) child(k MrbSym) *shape {
 		return c
 	}
 	c = &shape{parent: s, key: k, n: s.n + 1, shared: true}
+	registerShape(c)
 	if s.next == nil {
 		s.next = make(map[MrbSym]*shape, 1)
 	}
@@ -308,47 +357,64 @@ func (t *ivTable) len() int {
 }
 
 // ivCache is the cache of a GETIV/SETIV instruction or an attr call site:
-// the slot of the name under shape, and the transition a SETIV made last
-// (adding the name to a table of shape from gives shape to). A shape fixes
+// the slot of the name under shapeID, and the transition a SETIV made last
+// (adding the name to a table of shape fromID gives shape toID). A shape fixes
 // the layout and a table's vals always has one entry per slot, so a hit is
-// a pointer compare and an index.
+// an integer compare and an index.
 type ivCache struct {
-	shape    *shape
+	shapeID  uint32
 	idx      int32
-	from, to *shape
-	// shape2/idx2: getIV's second entry, for a read site that sees two
-	// shapes (Rails objects of one class built in different orders)
-	shape2 *shape
-	idx2   int32
+	fromID   uint32
+	toID     uint32
+	shape2ID uint32
+	idx2     int32
 	// name is the variable getIV's entries are for: an attr_reader call
 	// site can reach readers of different variables, and shapes are
 	// shared between classes
 	name MrbSym
 }
 
-// objectIVs returns the variable table of v when v is a plain object.
-func objectIVs(v Value) *ivTable {
-	if v.Type() != MrbTTObject {
-		return nil
-	}
-	return &v.obj().ivs
-}
-
 // getIV reads name from self through cache ic.
 func (mrb *MrbState) getIV(ic *ivCache, self Value, name MrbSym) Value {
-	var t *ivTable
 	if self == 0 || self&7 != 0 {
 		return mrb.IVGet(self, name)
-	} else if Type((self>>3)&0x1f) == MrbTTObject {
-		t = &mrb.obj(self).ivs
-	} else if t = mrb.basicIV(self.basic()); t == nil {
+	}
+	if Type((self>>3)&0x1f) == MrbTTObject {
+		o := mrb.obj(self)
+		sid := o.shapeID
+		if sid == 0 {
+			return nilValue
+		}
+		if ic.name == name {
+			if sid == ic.shapeID {
+				return mrb.objGetSlot(o, int(ic.idx))
+			}
+			if sid == ic.shape2ID {
+				return mrb.objGetSlot(o, int(ic.idx2))
+			}
+		}
+		i := shapeByID(sid).slot(name)
+		if i < 0 {
+			return nilValue
+		}
+		if ic.name != name {
+			ic.name, ic.shape2ID = name, 0
+		} else {
+			ic.shape2ID, ic.idx2 = ic.shapeID, ic.idx
+		}
+		ic.shapeID, ic.idx = sid, int32(i)
+		return mrb.objGetSlot(o, i)
+	}
+	t := mrb.basicIV(self.basic())
+	if t.shape == nil {
 		return nilValue
 	}
-	if ic.name == name && t.shape != nil {
-		if t.shape == ic.shape {
+	sid := t.shape.id
+	if ic.name == name && sid != 0 {
+		if sid == ic.shapeID {
 			return t.vals[ic.idx]
 		}
-		if t.shape == ic.shape2 {
+		if sid == ic.shape2ID {
 			return t.vals[ic.idx2]
 		}
 	}
@@ -357,11 +423,11 @@ func (mrb *MrbState) getIV(ic *ivCache, self Value, name MrbSym) Value {
 		return nilValue
 	}
 	if ic.name != name {
-		ic.name, ic.shape2 = name, nil
+		ic.name, ic.shape2ID = name, 0
 	} else {
-		ic.shape2, ic.idx2 = ic.shape, ic.idx
+		ic.shape2ID, ic.idx2 = ic.shapeID, ic.idx
 	}
-	ic.shape, ic.idx = t.shape, int32(i)
+	ic.shapeID, ic.idx = sid, int32(i)
 	return t.vals[i]
 }
 
@@ -371,33 +437,33 @@ func (mrb *MrbState) setIV(ic *ivCache, self Value, name MrbSym, v Value) error 
 		return mrb.IVSet(self, name, v)
 	}
 	o := mrb.obj(self)
-	t := &o.ivs
 	if o.frozen {
 		return mrb.IVSet(self, name, v)
 	}
 	if ic.name != name {
 		*ic = ivCache{name: name}
 	}
-	if t.shape == ic.shape && t.shape != nil {
-		t.vals[ic.idx] = v
+	sid := o.shapeID
+	if sid == ic.shapeID && sid != 0 {
+		mrb.objSetSlot(o, int(ic.idx), v)
 		mrb.wb(&o.RBasic, v)
 		return nil
 	}
-	if t.shape == ic.from && ic.to != nil {
-		t.vals = append(t.vals, v)
-		t.shape = ic.to
+	if sid == ic.fromID && ic.toID != 0 {
+		mrb.objAppendSlot(o, v)
+		o.shapeID = ic.toID
 		mrb.wb(&o.RBasic, v)
-		if cls := mrb.basicClass(&o.RBasic); cls != nil && len(t.vals) > int(cls.ivHint) {
-			cls.ivHint = uint16(len(t.vals))
+		if cls := mrb.basicClass(&o.RBasic); cls != nil && o.ivLen > cls.ivHint {
+			cls.ivHint = o.ivLen
 		}
 		return nil
 	}
-	before := t.shape
+	before := sid
 	mrb.ivSetBasic(&o.RBasic, name, v)
-	if after := t.shape; after == before {
-		ic.shape, ic.idx = after, int32(after.slot(name))
+	if after := o.shapeID; after == before {
+		ic.shapeID, ic.idx = after, int32(shapeByID(after).slot(name))
 	} else {
-		ic.from, ic.to = before, after
+		ic.fromID, ic.toID = before, after
 	}
 	return nil
 }
