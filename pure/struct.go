@@ -276,9 +276,8 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 		return v
 	}, ArgsReq(2))
 	sc.DefineMethodV("to_a", func(mrb *MrbState, self Value) Value { return mrb.aryValue(mrb.structValues(self)) }, ArgsNone())
-	toA := func(mrb *MrbState, self Value) Value { return mrb.aryValue(mrb.structValues(self)) }
-	sc.DefineMethodV("values", toA, ArgsNone())
-	sc.DefineMethodV("deconstruct", toA, ArgsNone())
+	mrb.AliasMethod(sc, mrb.Intern("values"), mrb.Intern("to_a"))
+	mrb.AliasMethod(sc, mrb.Intern("deconstruct"), mrb.Intern("to_a"))
 	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(len(mrb.structMembers(self)))) }
 	sc.DefineMethodV("size", size, ArgsNone())
 	sc.DefineMethodV("length", size, ArgsNone())
