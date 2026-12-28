@@ -537,6 +537,9 @@ func (mrb *MrbState) initSet() {
 			sh, oh := shv.hash(), getHash(mrb, arg).hash()
 			if oh.nlive > 0 && oh.nlive*2 >= sh.nlive {
 				nh := newHashCap(mrb, int(sh.nlive))
+				if sh.kind == hashIdent {
+					nh.kind = hashIdent
+				}
 				shents := mrb.hashEntries(sh)
 				for i := int(sh.head); i < len(shents); i++ {
 					e := shents[i]

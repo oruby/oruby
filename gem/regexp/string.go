@@ -451,21 +451,23 @@ func sliceWith(mrb *rt.MrbState, self rt.Value, old string) rt.MrbValue {
 	pattern := args.Item(0)
 	if pattern.Type() != rt.MrbTTCData {
 		if args.Len() == 2 && pattern.Type() == rt.MrbTTFixnum && args.Item(1).Type() == rt.MrbTTFixnum {
-			s := rstrRO(self)
-			if isASCII(s) && self.Type() == rt.MrbTTString {
-				nc := len(s)
-				i := int(pattern.Int())
-				if i < 0 {
-					i += nc
+			if self.Type() == rt.MrbTTString && !rt.StrEncoded(self) {
+				s := rstrRO(self)
+				if isASCII(s) {
+					nc := len(s)
+					i := int(pattern.Int())
+					if i < 0 {
+						i += nc
+					}
+					n := int(args.Item(1).Int())
+					if i < 0 || i > nc || n < 0 {
+						return mrb.NilValue()
+					}
+					if i+n > nc {
+						n = nc - i
+					}
+					return mrb.StrNew(s[i : i+n])
 				}
-				n := int(args.Item(1).Int())
-				if i < 0 || i > nc || n < 0 {
-					return mrb.NilValue()
-				}
-				if i+n > nc {
-					n = nc - i
-				}
-				return mrb.StrNew(s[i : i+n])
 			}
 		}
 		if args.Len() == 1 {
@@ -957,7 +959,7 @@ func stringSub(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if block.IsNil() && args.Len() == 2 && self.Type() == rt.MrbTTString {
 		patV, replV := args.Item(0), args.Item(1)
 		if patV.Type() == rt.MrbTTString && replV.Type() == rt.MrbTTString &&
-			!rt.StrBinary(self) && !rt.StrBinary(patV) && !rt.StrBinary(replV) {
+			!rt.StrEncoded(self) && !rt.StrEncoded(patV) && !rt.StrEncoded(replV) {
 			s, pat, repl := rstrRO(self), rstrRO(patV), rstrRO(replV)
 			if isASCII(s) && isASCII(pat) && isASCII(repl) && strings.IndexByte(repl, '\\') < 0 {
 				idx := strings.Index(s, pat)
@@ -1146,7 +1148,7 @@ func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	arg := args.Item(0)
 	if arg.Type() != rt.MrbTTCData {
-		if arg.Type() == rt.MrbTTString && self.Type() == rt.MrbTTString {
+		if arg.Type() == rt.MrbTTString && self.Type() == rt.MrbTTString && !rt.StrEncoded(self) && !rt.StrEncoded(arg) {
 			s, sub := rstrRO(self), rstrRO(arg)
 			if isASCII(s) && isASCII(sub) {
 				off := 0
@@ -1286,7 +1288,7 @@ func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.M
 	args := mrb.GetArgs()
 	arg := args.Item(0)
 	if arg.Type() != rt.MrbTTCData {
-		if arg.Type() == rt.MrbTTString && self.Type() == rt.MrbTTString {
+		if arg.Type() == rt.MrbTTString && self.Type() == rt.MrbTTString && !rt.StrEncoded(self) && !rt.StrEncoded(arg) {
 			s, sub := rstrRO(self), rstrRO(arg)
 			if isASCII(s) && isASCII(sub) && (args.Len() == 1 || args.Item(1).Type() == rt.MrbTTFixnum) {
 				off := len(s)

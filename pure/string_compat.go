@@ -251,6 +251,7 @@ func (mrb *MrbState) strEncodedCall(self Value, name string, bang bool) Value {
 	rs := self.str()
 	enc := rs.flags & strEncodingMask
 	args := append([]Value(nil), mrb.GetArgs()...)
+	keepEnc := name == "squeeze" || name == "delete"
 	for i, a := range args {
 		if a.Type() != MrbTTString {
 			continue
@@ -259,7 +260,9 @@ func (mrb *MrbState) strEncodedCall(self Value, name string, bang bool) Value {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		enc = e
+		if !keepEnc {
+			enc = e
+		}
 		args[i] = mrb.StrNewBytes(strToRunes(a.str()))
 	}
 	tmp := mrb.StrNewBytes(strToRunes(rs))
@@ -726,6 +729,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 			ok := true
 			if len(args) == 0 || args[0].IsNil() {
 				sv = mrb.StrNew("")
+				sv.str().flags |= mrb.defaultExtFlags
 			} else if args[0].Type() == MrbTTString {
 				sv = args[0]
 			} else {
@@ -1210,4 +1214,5 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 		}
 		return fallbackKw(mrb, self, origEachLine, symMEachLine, args, kw, bp)
 	}, ArgsOpt(2)|ArgsKey(1, false))
+	mrb.AliasMethod(cSIO, mrb.Intern("each"), mrb.Intern("each_line"))
 }

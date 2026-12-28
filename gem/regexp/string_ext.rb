@@ -24,9 +24,9 @@ class String
       return r
     end
     i = rindex(sep)
-    return ["", "", dup] unless i
-    m = $~
     enc = encoding
+    return ["".encode(enc), "".encode(enc), dup] unless i
+    m = $~
     [self[0, i], m[0], m.post_match.force_encoding(enc)]
   end
 

@@ -132,7 +132,11 @@ func (mrb *MrbState) initIntegerExt() {
 			if b < 0 {
 				b = -b
 			}
-			return IntValue(int64(gcdU64(uint64(a), uint64(b))))
+			g := gcdU64(uint64(a), uint64(b))
+			if g <= uint64(fixnumMax) {
+				return IntValue(int64(g))
+			}
+			return norm(mrb, new(big.Int).SetUint64(g))
 		}
 		_, _, g, err := gcd(mrb, self)
 		if err != nil {
