@@ -50,7 +50,9 @@ func IbisDefineAttributeMethods(mrb *MrbState) error {
 	}
 	// sort_by { |m| m.name.to_s }, as the capture (model names are unique)
 	sort.SliceStable(list, func(i, j int) bool { return list[i].name < list[j].name })
-	for _, e := range list {
+	ai := len(mrb.gcArena)
+	for _, e := range list { // models keeps them alive
+		mrb.gcArena = mrb.gcArena[:ai]
 		m := e.v
 		if abs, err := mrb.Funcall(m, "abstract_class?"); err != nil || abs.Truthy() {
 			mrb.ClearExc()

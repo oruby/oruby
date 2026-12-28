@@ -48,8 +48,13 @@ func (mrb *MrbState) RunIbisBootHooks() error {
 	ibisHooksMu.Lock()
 	hooks := append([]ibisHookEntry(nil), ibisHooks...)
 	ibisHooksMu.Unlock()
+	// What a hook made is garbage once it returns: values left in the arena
+	// would live, and be walked by every minor collection, for good.
+	ai := len(mrb.gcArena)
 	for _, h := range hooks {
-		if err := h.fn(mrb); err != nil {
+		err := h.fn(mrb)
+		mrb.gcArena = mrb.gcArena[:ai]
+		if err != nil {
 			return fmt.Errorf("ibis boot hook %s: %w", h.name, err)
 		}
 	}

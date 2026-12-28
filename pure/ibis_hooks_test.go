@@ -207,3 +207,34 @@ class B < ActiveRecord::Base; end
 		t.Fatalf("defined on %s", got)
 	}
 }
+
+// A boot hook's garbage does not stay in the arena, where it would live and
+// be walked by every collection of the process.
+func TestIbisBootHookLeavesNoArena(t *testing.T) {
+	ibisHooksMu.Lock()
+	saved := ibisHooks
+	ibisHooks = nil
+	ibisHooksMu.Unlock()
+	defer func() {
+		ibisHooksMu.Lock()
+		ibisHooks = saved
+		ibisHooksMu.Unlock()
+	}()
+	mrb := Open()
+	defer mrb.Close()
+	RegisterIbisBootHook("garbage", func(m *MrbState) error {
+		for range 5000 {
+			if _, err := m.Funcall(m.StringValue("x"), "+", m.StringValue("y")); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	before := len(mrb.gcArena)
+	if err := mrb.RunIbisBootHooks(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(mrb.gcArena); n != before {
+		t.Errorf("%d values left in the arena, %d before", n, before)
+	}
+}
