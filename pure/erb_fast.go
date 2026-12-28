@@ -430,6 +430,11 @@ func (mrb *MrbState) erbRoom(raw *RString, n int) {
 	for c < need {
 		c *= 2
 	}
+	if c > 64<<10 && n >= erbSpareMin {
+		// a finished page body going into its layout: only the end of the
+		// layout follows, so an eighth more does, not up to twice the size
+		c = min(c, (need+need/8+8191)&^8191)
+	}
 	var b []byte
 	if i := erbSpareClass(c); i >= 0 && len(mrb.erbSpare[i]) > 0 {
 		l := mrb.erbSpare[i]

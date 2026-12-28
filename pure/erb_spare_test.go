@@ -57,3 +57,28 @@ func TestErbSpareBuffers(t *testing.T) {
 		t.Fatalf("self append made %d bytes", len(self.bytes()))
 	}
 }
+
+// A page body appended in one piece does not double a large buffer; one
+// that grows in small pieces does.
+func TestErbRoomForPageBody(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	raw := mrb.StrNewBytes(nil).str()
+	for len(raw.bytes()) < 36000 {
+		mrb.erbAppend(raw, bytes.Repeat([]byte("h"), 500))
+	}
+	mrb.erbAppend(raw, bytes.Repeat([]byte("b"), 99000))
+	if n, c := len(raw.bytes()), raw.cap(); n != 135000 || c < n+n/8 || c > 160<<10 {
+		t.Errorf("%d bytes in a buffer of %d", n, c)
+	}
+	c := raw.cap()
+	for len(raw.bytes()) < c+1 {
+		mrb.erbAppend(raw, []byte("footer"))
+	}
+	if raw.cap() != 256<<10 {
+		t.Errorf("grown in small pieces to %d", raw.cap())
+	}
+	if b := raw.bytes(); b[35999] != 'h' || b[36000] != 'b' || b[134999] != 'b' || b[135000] != 'f' {
+		t.Error("wrong bytes")
+	}
+}
