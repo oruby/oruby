@@ -4575,6 +4575,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 			}
 		}
 		if e.foldLiteralAppend(idx, ins, g.internStr(strVal), strVal) || e.foldFrozenLiteral(idx, ins, g.internStr(strVal)) ||
+			e.foldLiteralFreeze(idx, ins, g.internStr(strVal)) ||
 			e.foldLiteralCat(idx, ins, g.internStr(strVal)) {
 			break
 		}
@@ -5517,6 +5518,13 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 	}
 	list, splat, kw, blkReg := e.callArgs(a, c)
 
+	if g.pure() {
+		if name := u.directHelper(ins); name != "" {
+			e.emitDirectHelper(idx, ins, name)
+			return
+		}
+	}
+
 	if proto, ok := e.litArg[idx]; ok && symName == "<<" && !fcall && !hasBlock && n == 1 && nk == 0 {
 		e.w("\tr[%d], err = aotOpConcatLit(mrb, self, r[%d], %s, %s)\n\t%s\n", a, a, proto, e.sym(symName), e.errChk(idx))
 		return
@@ -5563,6 +5571,9 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 			return
 		case symName == "__defined_const_path?" && n == 2:
 			e.w("\tr[%d] = mrb.AotDefinedConstPath(cx, r[%d], r[%d])\n", a, a+1, a+2)
+			return
+		case symName == "__defined_ivar?" && n == 1 && g.pure():
+			e.w("\tr[%d] = mrb.AotDefinedIVar(self, r[%d])\n", a, a+1)
 			return
 		case symName == "__defined_cvar?" && n == 1:
 			e.w("\tr[%d] = mrb.AotDefinedCVar(cx, self, r[%d])\n", a, a+1)

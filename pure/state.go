@@ -171,6 +171,8 @@ type MrbState struct {
 	bopOrRefined     bool
 	strUminusSerial  uint32
 	strUminusBuiltin bool
+	strFreezeSerial  uint32
+	strFreezeBuiltin bool
 	intToSSerial     uint32
 	intToSBuiltin    bool
 

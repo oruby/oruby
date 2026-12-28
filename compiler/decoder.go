@@ -112,6 +112,7 @@ func (d *Decoder) decodeUnit(irep oruby.MrbIrep, unitCounter *int) (*IRepUnit, e
 
 	if d.pureRuntime {
 		unit.reflectiveEval = sendsLiteralEval(unit)
+		lowerHelpers(unit)
 	}
 
 	if currIdx > 0 {

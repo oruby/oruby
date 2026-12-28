@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -88,6 +89,9 @@ func buildAOT(t *testing.T, dir string, lazy bool) (bin, skip string, err error)
 	var progs []struct{ name, src, pkg string }
 	for i, tc := range runTests {
 		progs = append(progs, struct{ name, src, pkg string }{tc.name, tc.src, fmt.Sprintf("p%03d", i)})
+	}
+	for i, tc := range aotHelperTests {
+		progs = append(progs, struct{ name, src, pkg string }{tc.name, tc.src, fmt.Sprintf("h%03d", i)})
 	}
 	for i, bp := range benchPrograms {
 		progs = append(progs, struct{ name, src, pkg string }{"bench:" + bp.name, bp.src, fmt.Sprintf("b%03d", i)})
@@ -242,7 +246,7 @@ func TestAOTProgramsLazyFrames(t *testing.T) {
 }
 
 func runAOTPrograms(t *testing.T, bin string) {
-	for _, tc := range runTests {
+	for _, tc := range append(slices.Clone(runTests), aotHelperTests...) {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := exec.Command(bin, tc.name).CombinedOutput()
 			if err != nil {

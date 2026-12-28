@@ -1025,26 +1025,7 @@ func (mrb *MrbState) initKernel() {
 		}
 		return str
 	}, ArgsReq(2))
-	mrb.DefineMethodRaw(ks, mrb.Intern("__oruby_kwsplat"), Method{Func: func(mrb *MrbState, _ Value) Value {
-		obj := mrb.GetArgsFirst()
-		if obj.Type() == MrbTTHash {
-			return obj
-		}
-		if obj.IsNil() {
-			return mrb.HashNew()
-		}
-		h, ok, err := mrb.CheckFuncall(obj, mrb.Intern("to_hash"))
-		if err == nil && !ok {
-			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Hash", mrb.ClassName(mrb.ClassOf(obj)))
-		}
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-		if h.Type() != MrbTTHash {
-			return mrb.Raisef(mrb.typeError, "can't convert %s into Hash", mrb.ClassName(mrb.ClassOf(obj)))
-		}
-		return h
-	}, Aspec: ArgsReq(1), special: methodOrubyKwsplat})
+	mrb.DefineMethodRaw(ks, mrb.Intern("__oruby_kwsplat"), Method{Func: kernelOrubyKwsplat, Aspec: ArgsReq(1), special: methodOrubyKwsplat})
 	mrb.DefineClassMethodV(k, "__oruby_kwsplat_ary", func(mrb *MrbState, _ Value) Value {
 		h := mrb.GetArgsFirst()
 		if h.Type() == MrbTTHash && h.hash().nlive > 0 {
@@ -1493,7 +1474,11 @@ func kernelDefinedYield(mrb *MrbState, self Value) Value {
 }
 
 func kernelOrubyAryOf(mrb *MrbState, self Value) Value {
-	obj := mrb.GetArgsFirst()
+	return mrb.aryOf(mrb.GetArgsFirst())
+}
+
+// aryOf is obj as a, b = obj takes it apart: its #to_ary, or [obj].
+func (mrb *MrbState) aryOf(obj Value) Value {
 	if obj.Type() == MrbTTArray {
 		return obj
 	}
@@ -1581,6 +1566,10 @@ func kernelOrubyRelit(mrb *MrbState, self Value) Value {
 			return nilValue
 		}
 	}
+	return mrb.relitHashed(id)
+}
+
+func (mrb *MrbState) relitHashed(id Value) Value {
 	if mrb.relitTab == 0 {
 		return nilValue
 	}
@@ -2838,4 +2827,27 @@ func parseRubyFloat(mrb *MrbState, raw string, exc bool) (float64, error) {
 		return bad()
 	}
 	return f, nil
+}
+
+func kernelOrubyKwsplat(mrb *MrbState, _ Value) Value { return mrb.kwsplat(mrb.GetArgsFirst()) }
+
+// kwsplat is the Hash of **obj.
+func (mrb *MrbState) kwsplat(obj Value) Value {
+	if obj.Type() == MrbTTHash {
+		return obj
+	}
+	if obj.IsNil() {
+		return mrb.HashNew()
+	}
+	h, ok, err := mrb.CheckFuncall(obj, mrb.Intern("to_hash"))
+	if err == nil && !ok {
+		return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Hash", mrb.ClassName(mrb.ClassOf(obj)))
+	}
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if h.Type() != MrbTTHash {
+		return mrb.Raisef(mrb.typeError, "can't convert %s into Hash", mrb.ClassName(mrb.ClassOf(obj)))
+	}
+	return h
 }
