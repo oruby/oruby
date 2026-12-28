@@ -445,6 +445,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 							var cls *RClass
 							if recv&1 != 0 {
 								cls = mrb.integerClass
+							} else if recv&3 == 2 {
+								cls = mrb.floatClass
 							} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
 								if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
 									cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
@@ -516,6 +518,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						var cls *RClass
 						if recv&1 != 0 {
 							cls = mrb.integerClass
+						} else if recv&3 == 2 {
+							cls = mrb.floatClass
 						} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
 							if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
 								cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
@@ -583,6 +587,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						var cls *RClass
 						if recv&1 != 0 {
 							cls = mrb.integerClass
+						} else if recv&3 == 2 {
+							cls = mrb.floatClass
 						} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
 							if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
 								cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
@@ -616,6 +622,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						var cls *RClass
 						if recv&1 != 0 {
 							cls = mrb.integerClass
+						} else if recv&3 == 2 {
+							cls = mrb.floatClass
 						} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
 							if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
 								cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
@@ -673,6 +681,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					var cls *RClass
 					if recv&1 != 0 {
 						cls = mrb.integerClass
+					} else if recv&3 == 2 {
+						cls = mrb.floatClass
 					} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
 						if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
 							cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
@@ -721,6 +731,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					var cls *RClass
 					if recv&1 != 0 {
 						cls = mrb.integerClass
+					} else if recv&3 == 2 {
+						cls = mrb.floatClass
 					} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
 						if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
 							cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))

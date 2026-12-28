@@ -145,6 +145,7 @@ const (
 	methodKernelArray               // Kernel#Array (fast when arg is already Array)
 	methodKernelHash                // Kernel#Hash (fast when arg is already Hash)
 	methodFloatPow                  // Float#**
+	methodFloatDivmod               // Float#divmod
 )
 
 // frameless reports whether m is a Go method a call site may run without a
@@ -159,7 +160,7 @@ func (m Method) frameless() bool {
 		methodHashAref, methodHashKeyP, methodHashEmptyP, methodHashDig, methodAryMin, methodAryMax, methodIntAnd, methodIntOr, methodIntXor, methodRangeMin, methodIntTimes, methodAryEach, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
 		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName,
 		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze, methodDefinedIvar, methodAryHash, methodObjCaseEq, methodObjNotEqual,
-		methodArySize, methodHashSize, methodObjInstanceOf, methodKernelArray, methodKernelHash, methodFloatPow:
+		methodArySize, methodHashSize, methodObjInstanceOf, methodKernelArray, methodKernelHash, methodFloatPow, methodFloatDivmod:
 		return true
 	}
 	return false
@@ -556,6 +557,9 @@ func (mrb *MrbState) SingletonClass(v Value) (*RClass, error) {
 func (mrb *MrbState) classOfInline(v Value) *RClass {
 	if v&1 != 0 {
 		return mrb.integerClass
+	}
+	if v&3 == 2 {
+		return mrb.floatClass
 	}
 	if v&7 == 0 && v != 0 && uint16(v>>52) == mrb.stateID {
 		objs := mrb.objs

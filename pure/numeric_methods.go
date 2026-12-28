@@ -436,14 +436,14 @@ func (mrb *MrbState) initNumeric() {
 		return BoolValue(self.IsInt() || self.Type() == MrbTTBigInt)
 	}, ArgsNone())
 	mrb.DefineMethodV(ic, "divmod", intDivmod, ArgsReq(1))
-	mrb.DefineMethodV(fc, "divmod", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(fc, mrb.Intern("divmod"), Method{Func: func(mrb *MrbState, self Value) Value {
 		y := mrb.GetArgsFirst()
 		switch y.Type() {
 		case MrbTTFloat, MrbTTInteger, MrbTTBigInt:
 			return mrb.floatDivmod(self.Float(), numToF(y))
 		}
 		return mrb.coerceOp(self, y, "divmod", "Float")
-	}, ArgsReq(1))
+	}, Aspec: ArgsReq(1), special: methodFloatDivmod, flags: methodFlagLeaf})
 	mrb.DefineMethodV(fc, "div", func(mrb *MrbState, self Value) Value {
 		y := mrb.GetArgsFirst()
 		switch y.Type() {
@@ -636,11 +636,16 @@ func (mrb *MrbState) floatDivmod(x, y float64) Value {
 			div--
 		}
 	}
-	q := mrb.floatToInt(div)
-	if mrb.exc != nil {
-		return nilValue
+	var q Value
+	if div >= -4e18 && div <= 4e18 {
+		q = IntValue(int64(div))
+	} else {
+		q = mrb.floatToInt(div)
+		if mrb.exc != nil {
+			return nilValue
+		}
 	}
-	return mrb.aryValue([]Value{q, FloatValue(mod)})
+	return mrb.aryNew2(q, FloatValue(mod))
 }
 
 // intDigits is Integer#digits(base = 10): the digits, least significant

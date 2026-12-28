@@ -194,6 +194,12 @@ func (mrb *MrbState) aryValue(a []Value) Value {
 	return mrb.registerObj(&r.RBasic)
 }
 
+func (mrb *MrbState) aryNew2(v0, v1 Value) Value {
+	b := mrb.aryBuf(2)
+	b = append(b, v0, v1)
+	return mrb.aryValue(b)
+}
+
 // AryPush appends v (mrb_ary_push).
 func (mrb *MrbState) AryPush(ary, v Value) {
 	a := ary.ary()

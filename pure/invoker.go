@@ -1002,9 +1002,23 @@ func (mrb *MrbState) callGoSpecial(site *callCache, regs []Value, ra int) (Value
 		arg := regs[ra+1]
 		if recv.IsFloat() && (arg.IsFloat() || arg.IsInt()) {
 			x, y := recv.Float(), arg.Float()
+			if y == 2 {
+				return FloatValue(x * x), true
+			}
+			if y == 0.5 && x > 0 {
+				return FloatValue(math.Sqrt(x)), true
+			}
+			if y == -1 {
+				return FloatValue(1 / x), true
+			}
 			if x >= 0 || y == math.Trunc(y) || math.IsNaN(y) || math.IsInf(x, 0) {
 				return FloatValue(math.Pow(x, y)), true
 			}
+		}
+	case methodFloatDivmod:
+		arg := regs[ra+1]
+		if recv.IsFloat() && (arg.IsFloat() || arg.IsInt()) {
+			return mrb.floatDivmod(recv.Float(), arg.Float()), true
 		}
 	}
 	c := mrb.c
