@@ -117,10 +117,7 @@ func encodeFlonum(f float64) (Value, bool) {
 }
 
 func decodeFlonum(v Value) float64 {
-	var top uint64 = 3 << 60
-	if uint64(v)&(1<<62) != 0 {
-		top = 4 << 60
-	}
+	top := (3 + uint64(v)>>62&1) << 60 // 3, or 4 with bit 62
 	bits := (uint64(v) & (1 << 63)) | top | ((uint64(v) >> 2) & ((1 << 60) - 1))
 	return math.Float64frombits(bits)
 }

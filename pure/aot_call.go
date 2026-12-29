@@ -30,6 +30,11 @@ type aotEntry struct {
 	vis    uint8
 	goArgc uint8 // bit n: a Go method that runs frameless with n (0..2) arguments
 	idiom  uint8 // the catalog entry that stands in for m (idioms.go; 0 = none)
+	// attrShape and attrIdx are set when m is an attr_reader or attr_writer
+	// that ran on an object of that shape with the variable in slot attrIdx
+	// (AotAttr0IC, AotAttr1IC)
+	attrIdx   uint8
+	attrShape uint32
 	// captured is the variable the method returns (idiomCaptured)
 	captured *Value
 }
@@ -149,14 +154,10 @@ func (mrb *MrbState) aotCallGo(fn MrbFuncV, recv Value, args []Value) (Value, er
 // aotICExt holds the cold per-site caches (attr iv, Class#new init, const)
 // allocated lazily only for sites that actually use them.
 type aotICExt struct {
-	ivc ivCache // attr_reader / attr_writer slot
-	// attrCls at attrSerial: the class whose attr_reader the site last ran,
-	// reading through ivc (AotAttr0IC)
-	attrCls    *RClass
-	attrSerial uint32
-	kind       kindSite       // is_a? and Module#===: the last answer
-	cc         aotConstEntry  // OpGETCONST inline cache
-	mc         aotScopedConst // OpGETMCNST (Base::Name) inline cache
+	ivc  ivCache        // attr_reader / attr_writer slot
+	kind kindSite       // is_a? and Module#===: the last answer
+	cc   aotConstEntry  // OpGETCONST inline cache
+	mc   aotScopedConst // OpGETMCNST (Base::Name) inline cache
 	// init and poly are apart, for the sites that need them: most have only
 	// a constant or an attribute, and there are tens of thousands of sites.
 	// init is, for Class#new, initialize of the class last made
@@ -714,14 +715,9 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 	if opStatEnabled {
 		opStatPaths[pathIC0]++
 	}
-	// aotLookupIC, written out: too big for the compiler to inline
 	e := &ic.aotEntry
-	cls := icHeapClass(mrb, recv)
-	if cls == nil {
-		cls = mrb.ClassOf(recv)
-	}
-	if e.cls != cls || e.serial != cls.serial || e.mid != mid {
-		e = mrb.aotLookup(ic, cls, mid)
+	if !mrb.aotHit(recv, mid, ic) {
+		e = mrb.aotSiteEntry(recv, mid, ic)
 	}
 	if fcall || e.vis == VisPublic {
 		if e.idiom != 0 {
@@ -793,14 +789,17 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 				if ic == nil {
 					return mrb.IVGet(recv, e.m.attr), nil
 				}
-				x := ic.ensureExt()
-				if !callProfEnabled && !rbProfEnabled && ic != &aotNoSite {
-					x.attrCls, x.attrSerial = cls, cls.serial
+				v := mrb.getIV(&ic.ensureExt().ivc, recv, e.m.attr)
+				if ic != &aotNoSite {
+					mrb.aotAttrFill(e, &ic.ext.ivc, recv)
 				}
-				return mrb.getIV(&x.ivc, recv, e.m.attr), nil
+				return v, nil
 			}
 			if v, ok := mrb.aotBuiltin0(e.m.special, recv); ok {
 				return v, nil
+			}
+			if e.m.special == methodProcCall && mrb.aotProcDirect(recv) {
+				return mrb.AotYield(recv, nil)
 			}
 		}
 		if e.goArgc&1 != 0 {
@@ -814,19 +813,82 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 	return mrb.aotDispatch(self, recv, mid, e.m, e.owner, nil, nilValue, fcall, false)
 }
 
+// aotAttrFill makes entry e answer attribute calls for objects like recv,
+// from what the variable's cache c learned.
+func (mrb *MrbState) aotAttrFill(e *aotEntry, c *ivCache, recv Value) {
+	if callProfEnabled || rbProfEnabled {
+		return // every call is to be seen
+	}
+	o := mrb.AotSelfObj(recv)
+	if o.shapeID != 0 && c.shapeID == o.shapeID && c.name == e.m.attr && uint32(c.idx) < 256 {
+		e.attrShape, e.attrIdx = o.shapeID, uint8(c.idx)
+	}
+}
+
+// aotAttrObj is recv when site ic ran the same attribute method on an object
+// of its class, unchanged since, and shape; else nil.
+func (mrb *MrbState) aotAttrObj(recv Value, ic *AotIC) *RObject {
+	if recv&0xff != Value(MrbTTObject)<<3 || uint16(recv>>52) != mrb.stateID {
+		return nil
+	}
+	o := mrb.objAt(uint32(recv >> 8))
+	c := ic.cls
+	if c == nil || o.shapeID != ic.attrShape || o.shapeID == 0 || o.classID != uint32(c.val>>8) || c.serial != ic.serial {
+		return nil
+	}
+	return o
+}
+
 // AotAttr0IC is AotCall0IC for a name some attr_reader defines: a site that
 // ran one reads the variable again when the receiver has the same class,
 // unchanged, and the same shape.
 func (mrb *MrbState) AotAttr0IC(self, recv Value, mid MrbSym, fcall bool, ic *AotIC) (Value, error) {
-	if x := ic.ext; x != nil && recv != 0 && recv&0xff == Value(MrbTTObject)<<3 && uint16(recv>>52) == mrb.stateID {
-		objs := mrb.objs
-		o := mrb.objAt(uint32(recv >> 8))
-		if id := int(o.classID); id < len(objs) && x.attrCls != nil && (*RClass)(unsafe.Pointer(objs[id])) == x.attrCls &&
-			x.attrCls.serial == x.attrSerial && o.shapeID == x.ivc.shapeID && o.shapeID != 0 && uint(x.ivc.idx) < uint(o.ivLen) {
-			return mrb.objGetSlot(o, int(x.ivc.idx)), nil
-		}
+	if o := mrb.aotAttrObj(recv, ic); o != nil {
+		return mrb.objGetSlot(o, int(ic.attrIdx)), nil
 	}
 	return mrb.AotCall0IC(self, recv, mid, fcall, ic)
+}
+
+// AotAttr1IC is AotCall1IC for `recv.name = a`, as AotAttr0IC.
+func (mrb *MrbState) AotAttr1IC(self, recv Value, mid MrbSym, a Value, fcall bool, ic *AotIC) (Value, error) {
+	if o := mrb.aotAttrObj(recv, ic); o != nil && !o.frozen {
+		mrb.objSetSlot(o, int(ic.attrIdx), a)
+		mrb.wb(&o.RBasic, a)
+		return a, nil
+	}
+	return mrb.AotCall1IC(self, recv, mid, a, fcall, ic)
+}
+
+// aotHit reports whether recv is a plain object of the class ic's first entry
+// is for, still in force: the usual call of a method written in Ruby.
+func (mrb *MrbState) aotHit(recv Value, mid MrbSym, ic *AotIC) bool {
+	c := ic.cls
+	return c != nil && recv&0xff == Value(MrbTTObject)<<3 && uint16(recv>>52) == mrb.stateID &&
+		mrb.objAt(uint32(recv>>8)).classID == uint32(c.val>>8) && c.serial == ic.serial && ic.mid == mid
+}
+
+// aotSiteEntry is the entry for recv's class at site ic.
+func (mrb *MrbState) aotSiteEntry(recv Value, mid MrbSym, ic *AotIC) *aotEntry {
+	cls := icHeapClass(mrb, recv)
+	if cls == nil {
+		cls = mrb.ClassOf(recv)
+	}
+	return mrb.aotLookupIC(ic, cls, mid)
+}
+
+// aotProcDirect reports whether a Proc#call on recv is what a yield to it
+// does (AotYield): a compiled block or lambda, no method body, not run with
+// another self.
+func (mrb *MrbState) aotProcDirect(recv Value) bool {
+	if recv.Type() != MrbTTProc {
+		return false
+	}
+	p := recv.proc()
+	if p.aot == nil || p.flags&(procMethodBody|procScope) != 0 || p.r2kw {
+		return false
+	}
+	mrb.takenOut(recv) // its env holds what the block captured
+	return true
 }
 
 // aotEnterSlow is the rare case of a call into a compiled method: the
@@ -932,14 +994,9 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 	if callProfEnabled && a.Type() == MrbTTHash {
 		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfOptHash)
 	}
-	// aotLookupIC, written out: too big for the compiler to inline
 	e := &ic.aotEntry
-	cls := icHeapClass(mrb, recv)
-	if cls == nil {
-		cls = mrb.ClassOf(recv)
-	}
-	if e.cls != cls || e.serial != cls.serial || e.mid != mid {
-		e = mrb.aotLookup(ic, cls, mid)
+	if !mrb.aotHit(recv, mid, ic) {
+		e = mrb.aotSiteEntry(recv, mid, ic)
 	}
 	if fcall || e.vis == VisPublic {
 		if e.idiom != 0 {
@@ -1004,6 +1061,13 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 			}
 		}
 		if e.m.special != methodPlain {
+			if e.m.special == methodProcCall && mrb.aotProcDirect(recv) {
+				st := mrb.aot
+				args, n := st.aotArgs(a)
+				res, err := mrb.AotYield(recv, args)
+				st.release(n)
+				return res, err
+			}
 			if v, ok, err := mrb.aotBuiltin1(e.m.special, recv, a); ok {
 				return v, err
 			}
@@ -1024,6 +1088,9 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 		if e.m.special == methodAttrWriter && ic != nil {
 			if err := mrb.setIV(&ic.ensureExt().ivc, recv, e.m.attr, a); err != nil {
 				return nilValue, mrb.aotPend(err)
+			}
+			if ic != &aotNoSite {
+				mrb.aotAttrFill(e, &ic.ext.ivc, recv)
 			}
 			return a, nil
 		}
@@ -1046,14 +1113,9 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 	if callProfEnabled && b.Type() == MrbTTHash {
 		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfOptHash)
 	}
-	// aotLookupIC, written out: too big for the compiler to inline
 	e := &ic.aotEntry
-	cls := icHeapClass(mrb, recv)
-	if cls == nil {
-		cls = mrb.ClassOf(recv)
-	}
-	if e.cls != cls || e.serial != cls.serial || e.mid != mid {
-		e = mrb.aotLookup(ic, cls, mid)
+	if !mrb.aotHit(recv, mid, ic) {
+		e = mrb.aotSiteEntry(recv, mid, ic)
 	}
 	st := mrb.aot
 	if fcall || e.vis == VisPublic {

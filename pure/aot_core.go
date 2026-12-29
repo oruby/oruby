@@ -40,7 +40,12 @@ func AotF64(bits uint64) float64 { return math.Float64frombits(bits) }
 func (mrb *MrbState) AotFloatValue(f float64) Value { return mrb.FloatValue(f) }
 
 // AotIntValue makes an Integer.
-func (mrb *MrbState) AotIntValue(n int64) Value { return AotFixnum(n) }
+func (mrb *MrbState) AotIntValue(n int64) Value {
+	if v := Value(n) << 1; int64(v)>>1 == n { // fitsFixnum
+		return v | 1
+	}
+	return mrb.IntValue(n)
+}
 
 // AotIsNil reports nil.
 func (v Value) AotIsNil() bool { return v == 0 }
@@ -1431,7 +1436,7 @@ func (mrb *MrbState) AotIsPlainHash(v Value) bool {
 func (mrb *MrbState) AotAryFromInt64s(xs []int64) Value {
 	vals := make([]Value, len(xs))
 	for i, x := range xs {
-		vals[i] = IntValue(x)
+		vals[i] = mrb.IntValue(x)
 	}
 	return mrb.aryValue(vals)
 }
@@ -1449,7 +1454,7 @@ func (mrb *MrbState) AotAryFromBools(xs []bool) Value {
 func (mrb *MrbState) AotAryFromFloat64s(xs []float64) Value {
 	vals := make([]Value, len(xs))
 	for i, x := range xs {
-		vals[i] = FloatValue(x)
+		vals[i] = mrb.FloatValue(x)
 	}
 	return mrb.aryValue(vals)
 }
@@ -1731,20 +1736,20 @@ func (mrb *MrbState) AotHashFromLocal(keys []int64, skeys []string, symKeys bool
 		case symKeys:
 			kv = SymbolValue(MrbSym(keys[i]))
 		default:
-			kv = IntValue(keys[i])
+			kv = mrb.IntValue(keys[i])
 		}
 		if floatVals {
-			vv = FloatValue(vf[i])
+			vv = mrb.FloatValue(vf[i])
 		} else {
-			vv = IntValue(vi[i])
+			vv = mrb.IntValue(vi[i])
 		}
 		h.set(mrb, kv, vv)
 	}
 	if hasDef {
 		if floatVals {
-			h.ifnone = FloatValue(defF)
+			h.ifnone = mrb.FloatValue(defF)
 		} else {
-			h.ifnone = IntValue(defI)
+			h.ifnone = mrb.IntValue(defI)
 		}
 	}
 	return h.Value()
