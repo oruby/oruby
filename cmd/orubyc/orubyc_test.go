@@ -422,6 +422,10 @@ func TestOrubyBuildGathersNativeGemBinariesAndTwoStageDockerfile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(thrusterDir, "lib", "libvips.so.42"), fakeELFSo, 0755); err != nil {
 		t.Fatal(err)
 	}
+	// Only this gem root: a newer thruster installed for a Ruby of this
+	// machine (GEM_HOME, ~/.gem, mise, rbenv) would be the one resolved.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GEM_HOME", "")
 	t.Setenv("GEM_PATH", gemRoot)
 
 	appDir := t.TempDir()
