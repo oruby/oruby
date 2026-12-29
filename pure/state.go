@@ -167,6 +167,11 @@ type MrbState struct {
 	// bopIntBits: an Integer operator compiled code also runs inline
 	// (% & | ^ << >> ** <=>) was redefined; bopAryPush: Array#<< was
 	bopIntBits, bopAryPush bool
+	// bopInt is bopRedefined || bopIntBits: one test in compiled code
+	bopInt bool
+	// aryArefID and hashArefID are the ids of Array and Hash while their []
+	// is known to be the builtin (arefOK), else 0
+	aryArefID, hashArefID uint32
 	// hasRefinements is set once `using` activates a refinement module in this state.
 	hasRefinements bool
 	// bopOrRefined is bopRedefined || hasRefinements, checked in one branch

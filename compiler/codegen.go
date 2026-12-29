@@ -91,6 +91,7 @@ type CodeGen struct {
 	optArity map[string][2]int
 	// names given to attr_reader or attr_accessor anywhere in the program
 	attrNames      map[string]bool
+	compact        bool // the unit being written is too big (emitPureUnit)
 	typedPlans     map[string]*TypedPlan
 	flatOf         map[*IRepUnit]*IRepUnit // method -> its block-inlined copy (inline.go), typed analysis only
 	flatOrig       map[*IRepUnit]*IRepUnit // block-inlined copy -> the method
@@ -1745,7 +1746,7 @@ func %s(mrb *oruby.MrbState, a, b oruby.Value) oruby.Value {
 	}
 	b.WriteString(fmt.Sprintf(`
 func fastGetIdx(mrb *oruby.MrbState, self, recv, key oruby.Value) (oruby.Value, error) {
-	switch recv.Type() {
+%s	switch recv.Type() {
 	case oruby.MrbTTArray:
 		if key.Type() == oruby.MrbTTInteger && mrb.AotIdxOK(oruby.AotIdxAryAref, recv) {
 			return mrb.AotAryRef(recv, int(aotInt(key))), nil
@@ -1999,7 +2000,7 @@ func aotOpHashKeyP(mrb *oruby.MrbState, self, recv, key oruby.Value, slot oruby.
 	}
 	return mrb.AotCall1(self, recv, sym, key, false)
 }
-`, symIdx, symSetIdx, symSetIdx))
+`, g.getIdxStart(), symIdx, symSetIdx, symSetIdx))
 }
 
 // buildEmbeddedVirtualOrb keeps the source archive's load paths, assets and
@@ -2896,12 +2897,7 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 	if !g.pure() {
 		return g.emitUnitCode(out, unit)
 	}
-	var b bytes.Buffer
-	if err := g.emitUnitCode(&b, unit); err != nil {
-		return err
-	}
-	out.WriteString(pureLocals(b.String()))
-	return nil
+	return g.emitPureUnit(out, unit)
 }
 
 func (g *CodeGen) emitUnitCode(out *bytes.Buffer, unit *IRepUnit) error {
@@ -4644,6 +4640,10 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpADD, OpSUB, OpMUL, OpDIV:
 		ii := map[Opcode]string{OpADD: "aotAddII", OpSUB: "aotSubII", OpMUL: "aotMulII", OpDIV: "aotDivII"}[ins.Op]
 		slow := map[Opcode]string{OpADD: "fastAdd", OpSUB: "fastSub", OpMUL: "fastMul", OpDIV: "fastDiv"}[ins.Op]
+		if e.compact() && ins.Op != OpDIV {
+			e.w("\tr[%d] = %s(mrb, r[%d], r[%d])\n\t%s\n", a, slow, a, a+1, e.chk(idx))
+			break
+		}
 		if fix := map[Opcode]string{OpADD: "AotAddFix", OpSUB: "AotSubFix", OpMUL: "AotMulFix"}[ins.Op]; g.pure() && fix != "" {
 			e.w("\tif _z, _ok := oruby.%s(r[%d], r[%d]); _ok && !mrb.AotIntOpsRedefined() {\n\t\tr[%d] = _z\n\t} else {\n\t\tr[%d] = %s(mrb, r[%d], r[%d])\n\t\t%s\n\t}\n",
 				fix, a, a+1, a, a, slow, a, a+1, e.chk(idx))
@@ -4668,6 +4668,10 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		op64, slow := "aotIntAdd64", "fastAdd"
 		if ins.Op == OpSUBI || ins.Op == OpSUBILV {
 			op64, slow = "aotIntSub64", "fastSub"
+		}
+		if e.compact() {
+			e.w("\tr[%d] = %s(mrb, r[%d], mrb.FixnumValue(%d))\n\t%s\n", a, slow, a, imm, e.chk(idx))
+			break
 		}
 		if g.pure() {
 			fix := map[string]string{"aotIntAdd64": "AotAddFix", "aotIntSub64": "AotSubFix"}[op64]
@@ -4996,9 +5000,9 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		e.w("\tmrb.AotApost(r[:], %d, %d, %d)\n", a, ins.B, ins.C)
 
 	case OpGETIDX:
-		e.w("\tr[%d], err = fastGetIdx(mrb, self, r[%d], r[%d])\n\t%s\n", a, a, a+1, e.errChk(idx))
+		e.getIdx(idx, a, e.reg(a), e.reg(a+1))
 	case OpGETIDX0:
-		e.w("\tr[%d], err = fastGetIdx(mrb, self, r[%d], mrb.FixnumValue(0))\n\t%s\n", a, ins.B, e.errChk(idx))
+		e.getIdx(idx, a, e.reg(uint32(ins.B)), "mrb.FixnumValue(0)")
 	case OpSETIDX:
 		e.w("\terr = fastSetIdx(mrb, self, r[%d], r[%d], r[%d])\n\t%s\n", a, a+1, a+2, e.errChk(idx))
 
@@ -5060,7 +5064,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		icIdx := g.icCount
 		g.icCount++
 		if g.pure() {
-			e.w("\tif _v, _ok := _so.AotIV(&_ic_%d); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\tr[%d] = mrb.AotIVMiss(self, %s, &_ic_%d)\n\t}\n",
+			e.w("\tif _v, _ok := _so.AotIV(mrb, &_ic_%d); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\tr[%d] = mrb.AotIVMiss(self, %s, &_ic_%d)\n\t}\n",
 				icIdx, a, a, e.sym(e.symAt(uint32(ins.B))), icIdx)
 			break
 		}
@@ -5071,7 +5075,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		g.icCount++
 		put := fmt.Sprintf("!mrb.AotIVSetFastIC(self, %s, r[%d], &_ic_%d)", ivSym, a, icIdx)
 		if g.pure() {
-			put = fmt.Sprintf("!_so.AotIVPut(&_ic_%d, r[%d]) && !mrb.AotIVPutMiss(self, %s, r[%d], &_ic_%d)", icIdx, a, ivSym, a, icIdx)
+			put = fmt.Sprintf("!_so.AotIVPut(mrb, &_ic_%d, r[%d]) && !mrb.AotIVPutMiss(self, %s, r[%d], &_ic_%d)", icIdx, a, ivSym, a, icIdx)
 		}
 		e.w("\tif %s {\n\t\tmrb.AotOp(oruby.AotOpIVSet, self, r[%d], mrb.NilValue(), %s)\n\t\t%s\n\t}\n", put, a, ivSym, e.chk(idx))
 		if e.isERB && e.symAt(uint32(ins.B)) == "@output_buffer" {
@@ -5672,7 +5676,11 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 	if !fcall && !hasBlock && n == 1 && nk == 0 {
 		switch symName {
 		case "%":
-			e.w("\tif _z, _ok := aotModII(mrb, r[%d], r[%d]); _ok {\n\t\tr[%d] = _z\n\t} else {\n\t\tr[%d] = fastMod(mrb, r[%d], r[%d])\n\t\t%s\n\t}\n",
+			mod := "aotModII(mrb, r[%d], r[%d]); _ok"
+			if g.pure() {
+				mod = "oruby.AotModFix(r[%d], r[%d]); _ok && !mrb.AotIntOpsRedefined()"
+			}
+			e.w("\tif _z, _ok := "+mod+" {\n\t\tr[%d] = _z\n\t} else {\n\t\tr[%d] = fastMod(mrb, r[%d], r[%d])\n\t\t%s\n\t}\n",
 				a, a+1, a, a, a, a+1, e.chk(idx))
 			return
 		case "!=":
@@ -5687,7 +5695,7 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 	if !fcall && !hasBlock && nk == 0 && splat == "" && kw == "" {
 		switch {
 		case symName == "[]" && n == 1:
-			e.w("\tr[%d], err = fastGetIdx(mrb, self, r[%d], r[%d])\n\t%s\n", a, a, a+1, e.errChk(idx))
+			e.getIdx(idx, a, e.reg(a), e.reg(a+1))
 			return
 		case symName == "[]=" && n == 2:
 			e.w("\tr[%d], err = fastAset(mrb, self, r[%d], r[%d], r[%d])\n\t%s\n", a, a, a+1, a+2, e.errChk(idx))
@@ -5750,6 +5758,10 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 					e.w("%sr[%d], err = mrb.AotErbSafeExprAppendVal(self, %s, %s, &_ic_%d)\n", indent, a, recv, list[0], icIdx)
 					return
 				}
+			}
+			if g.pure() && !e.compact() && n == 0 && g.attrNames[symName] {
+				e.w("%sif _v, _ok := mrb.AotSelfObj(%s).AotAttr(mrb, &_ic_%d); _ok {\n%s\tr[%d] = _v\n%s} else {\n", indent, recv, icIdx, indent, a, indent)
+				defer e.w("%s}\n", indent)
 			}
 			call := fmt.Sprintf("AotCall%dIC", n)
 			if n == 0 && g.attrNames[symName] {

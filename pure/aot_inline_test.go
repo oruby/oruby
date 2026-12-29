@@ -110,6 +110,60 @@ def list(x)
 end
 p tally(MAX), tally(-MAX - 1), tally(9223372036854775807), list(MAX), list(9223372036854775806)
 
+# indexes and %
+def at(a, i) = a[i]
+def zero(a) = a[0]
+def mod(a, b) = a % b
+arys = [[], [1], [1, 2, 3, 4], [1, 2, 3, 4, 5, 6], (0..20).to_a]
+p arys.map { |a| [0, 3, 4, 5, -1, -7, 25].map { |i| at(a, i) } << zero(a) }
+p at([1, 2, 3], 1.5), at([1, 2, 3], 0..1), at({ 1 => 2 }, 1), at({ a: 1 }, :a), at({ "b" => 3 }, "b"), at("abc", 1), at({}, 0), at(5, 0)
+p at(Hash.new { |h, k| k * 2 }, 4), try { at(Hash.new { |h, k| raise "no #{k}" }, 1) }, try { at([1], "x") }, try { at(nil, 1) }
+class MyAry < Array; def [](i) = "my #{i}"; end
+p at(MyAry.new([1]), 0), zero(MyAry.new([1])), at([7], 0)
+[[7, 3], [-7, 3], [7, -3], [-7, -3], [0, 5], [MAX, 7], [-MAX - 1, 7], [7.5, 2], [-7, 2.5], ["%d!", 4]].each { |x, y| p mod(x, y) }
+p try { mod(1, 0) }
+
+# a method too big for its fast paths in the open
+class Big
+  attr_accessor :a, :b, :c, :d, :e, :f
+  def initialize; @a, @b, @c, @d, @e, @f = 1, 2.5, 3, MAX, [4, 5], 6; end
+end
+def big(o, k)
+  x = 0
+  x += o.a * 1 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 2 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 3 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 4 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 5 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 6 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 7 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 8 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 9 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 10 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 11 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 12 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 13 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 14 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 15 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 16 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 17 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 18 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 19 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 20 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 21 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 22 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 23 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 24 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 25 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 26 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 27 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 28 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  x += o.a * 29 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[1] + o.f % 5
+  x += o.a * 30 - o.c; o.a = o.a + 1; x = x + o.b - k; o.d += 1; o.f = o.e[0] + o.f % 5
+  [x, o.a, o.d, o.f]
+end
+p big(Big.new, 1), big(Big.new, 0.5), try { big(Big.new, nil) }
+
 # operators redefined last: every site has run
 def hot(a, b) = [a + b, a - b, a * b, a < b, a + 1, a - 1]
 def hotf(a, b) = [a + b, a - b, a * b, a / b, a < b]
@@ -120,6 +174,15 @@ class Integer; alias + old_plus; end
 p hot(6, 3)
 class Float; alias old_mul *; def *(o) = "times"; end
 p hotf(6.0, 3.0)
+# [] redefined, by definition and by prepending
+def one(a) = a[0]
+2.times { p one([1]), one({ 0 => 2 }) }
+class Hash; alias old_aref []; def [](k) = "hash #{k}"; end
+p one({ 0 => 2 }), one([1])
+class Hash; alias [] old_aref; end
+module Pre; def [](i) = "pre #{i}"; end
+class Array; prepend Pre; end
+p one([1]), at([1, 2], 1)
 `, `[4611686018427387903, 1, 4611686018427387904, 4611686018427387902, 4611686018427387903, [false, false, true, true, false, true]]
 [4611686018427387903, -1, 4611686018427387902, 4611686018427387904, -4611686018427387903, [false, false, true, true, false, true]]
 [4611686018427387903, 2, 4611686018427387905, 4611686018427387901, 9223372036854775806, [false, false, true, true, false, true]]
@@ -263,6 +326,36 @@ nil
 {a: 9223372036854775810, b: -3}
 [4611686018427387903, 4611686018427387904, 4611686018427387905]
 [9223372036854775806, 9223372036854775807, 9223372036854775808]
+[[nil, nil, nil, nil, nil, nil, nil, nil], [1, nil, nil, nil, 1, nil, nil, 1], [1, 4, nil, nil, 4, nil, nil, 1], [1, 4, 5, 6, 6, nil, nil, 1], [0, 3, 4, 5, 20, 14, nil, 0]]
+2
+[1, 2]
+2
+1
+3
+"b"
+nil
+1
+8
+"RuntimeError: no 1"
+"TypeError: no implicit conversion of String into Integer"
+"NoMethodError: undefined method '[]' for nil"
+"my 0"
+"my 0"
+7
+1
+2
+-2
+-1
+0
+3
+3
+1.5
+0.5
+"4!"
+"ZeroDivisionError: divided by 0"
+[9410.0, 31, 4611686018427387933, 6]
+[9425.0, 31, 4611686018427387933, 6]
+"TypeError: nil can't be coerced into Float"
 [9, 3, 18, false, 7, 5]
 [9.0, 3.0, 18.0, 2.0, false]
 [9, 3, 18, false, 7, 5]
@@ -270,6 +363,14 @@ nil
 ["plus", 3, 18, false, "plus", 5]
 [9, 3, 18, false, 7, 5]
 [9.0, 3.0, "times", 2.0, false]
+1
+2
+1
+2
+"hash 0"
+1
+"pre 0"
+"pre 1"
 `}
 
 func init() { runTests = append(runTests, aotInlineTest) }
@@ -282,10 +383,14 @@ func TestAotFix(t *testing.T) {
 		big  func(z, a, b *big.Int) *big.Int
 	}{
 		{"+", AotAddFix, (*big.Int).Add}, {"-", AotSubFix, (*big.Int).Sub}, {"*", AotMulFix, (*big.Int).Mul},
+		{"%", AotModFix, func(z, a, b *big.Int) *big.Int { return z.Mod(a, b) }},
 	}
 	for _, op := range ops {
 		for _, a := range edge {
 			for _, b := range edge {
+				if op.name == "%" && b <= 0 {
+					continue
+				}
 				want := op.big(new(big.Int), big.NewInt(a), big.NewInt(b))
 				got, ok := op.fix(IntValue(a), IntValue(b))
 				if fits := want.IsInt64() && fitsFixnum(want.Int64()); ok != fits || ok && got != IntValue(want.Int64()) {
@@ -315,7 +420,7 @@ func TestAotInlinable(t *testing.T) {
 		t.Skipf("go build: %v", err)
 	}
 	for _, fn := range []string{"AotAddFix", "AotSubFix", "AotMulFix", "(*RObject).AotIV", "(*RObject).AotIVPut",
-		"(*MrbState).AotSelfObj", "(*MrbState).AotIntValue", "(*MrbState).aotHit"} {
+		"(*MrbState).AotSelfObj", "AotModFix", "(*RObject).AotAttr", "(*MrbState).AotAry", "(*RArray).At", "(*MrbState).AotIntValue", "(*MrbState).aotHit"} {
 		if !strings.Contains(string(out), "can inline "+fn+"\n") {
 			t.Errorf("Go does not inline %s any more", fn)
 		}

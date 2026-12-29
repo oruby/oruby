@@ -1115,7 +1115,19 @@ func (mrb *MrbState) AotFrameLine(fp int, line int32) {}
 func (mrb *MrbState) AotFramePop(fp int) {}
 
 // AotProtect keeps v alive in the GC arena.
-func (mrb *MrbState) AotProtect(v Value) { mrb.GCProtect(v) }
+func (mrb *MrbState) AotProtect(v Value) {
+	if v&7 == 0 && v != 0 {
+		mrb.aotProtectObj(v)
+	}
+}
+
+// aotProtectObj protects v unless it is among the arena's last entries: a
+// loop reads the same captured variables again and again.
+func (mrb *MrbState) aotProtectObj(v Value) {
+	if !mrb.arenaTailHas(uint32(v >> 8)) {
+		mrb.GCProtect(v)
+	}
+}
 
 // AotKeep keeps v alive across a loop back edge (nothing to do).
 func (mrb *MrbState) AotKeep(v Value) {}
@@ -1165,7 +1177,7 @@ func (mrb *MrbState) aotSafepoint() bool {
 
 // AotIntOpsRedefined reports whether an Integer operator compiled code
 // evaluates inline was redefined.
-func (mrb *MrbState) AotIntOpsRedefined() bool { return mrb.bopRedefined || mrb.bopIntBits }
+func (mrb *MrbState) AotIntOpsRedefined() bool { return mrb.bopInt }
 
 // AotIntBitOpsRedefined reports whether Integer#% & | ^ << >> was redefined.
 func (mrb *MrbState) AotIntBitOpsRedefined() bool { return mrb.bopIntBits }

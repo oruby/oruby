@@ -462,6 +462,9 @@ func (mrb *MrbState) methodsChanged(c *RClass) {
 			continue // reached twice (a module included along two paths)
 		}
 		k.forgetLookups(serial)
+		if k == mrb.arrayClass || k == mrb.hashClass {
+			mrb.aryArefID, mrb.hashArefID = 0, 0
+		}
 		for ic := k.super; ic != nil && ic.tt == MrbTTIClass && ic.serial != serial; ic = ic.super {
 			ic.forgetLookups(serial)
 		}

@@ -156,7 +156,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initEnumFast()
 	mrb.initFramelessBlock()
 	mrb.initFastMethodFlags()
-	mrb.bopRedefined = false
+	mrb.bopRedefined, mrb.bopInt = false, mrb.bopIntBits
 	mrb.bopOrRefined = mrb.hasRefinements
 }
 

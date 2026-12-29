@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"bytes"
 	"fmt"
 	"go/scanner"
 	"go/token"
@@ -22,13 +23,44 @@ func (g *CodeGen) intPair(a, b uint32) string {
 	return fmt.Sprintf("_x, _y, _ok := aotCmpII(mrb, r[%d], r[%d]); _ok", a, b)
 }
 
+// maxOpenBytes is how much Go source a method may become with its fast paths
+// in the open. Go's compiler hardly inlines into a function of more than 5000
+// nodes: there each step of a fast path is a call, and one call that does
+// them all is faster (and keeps more functions below that size).
+const maxOpenBytes = 18000
+
+// compact reports whether the unit is too big for fast paths in the open.
+func (e *unitEmitter) compact() bool { return e.g.compact }
+
+// emitPureUnit is emitUnit for the pure runtime: a unit that got too big is
+// written again without the fast paths.
+func (g *CodeGen) emitPureUnit(out *bytes.Buffer, unit *IRepUnit) error {
+	var b bytes.Buffer
+	ics := g.icCount
+	if err := g.emitUnitCode(&b, unit); err != nil {
+		return err
+	}
+	if b.Len() > maxOpenBytes {
+		b.Reset()
+		g.icCount = ics
+		g.compact = true
+		err := g.emitUnitCode(&b, unit)
+		g.compact = false
+		if err != nil {
+			return err
+		}
+	}
+	out.WriteString(pureLocals(b.String()))
+	return nil
+}
+
 // floOp is the first step of fastAdd, fastSub, fastMul and fastDiv on pure:
-// two Floats kept in the value itself.
+// two Fixnums, or two Floats kept in the value itself.
 func (g *CodeGen) floOp(op string) string {
 	if !g.pure() {
 		return ""
 	}
-	return "\tif v, ok := mrb.AotFlo" + op + "(a, b); ok {\n\t\treturn v\n\t}\n"
+	return "\tif v, ok := mrb.Aot" + op + "Num(a, b); ok {\n\t\treturn v\n\t}\n"
 }
 
 // selfObjMark is where a function looks self's object up for its instance
@@ -181,4 +213,32 @@ func regsToLocals(src string) string {
 
 func isIdentByte(c byte) bool {
 	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
+}
+
+// getIdxStart is the first step of fastGetIdx on pure.
+func (g *CodeGen) getIdxStart() string {
+	if !g.pure() {
+		return ""
+	}
+	return "\tif v, ok := mrb.AotGetIdx(recv, key); ok {\n\t\tif mrb.HasExc() {\n\t\t\treturn mrb.NilValue(), mrb.AotErr()\n\t\t}\n\t\treturn v, nil\n\t}\n"
+}
+
+// getIdx is r[a] = recv[key]. On pure an element of an Array is read in the
+// open, unless the key is a literal no Array takes.
+func (e *unitEmitter) getIdx(idx int, a uint32, recv, key string) {
+	call := fmt.Sprintf("r[%d], err = fastGetIdx(mrb, self, %s, %s)\n\t%s\n", a, recv, key, e.errChk(idx))
+	if !e.g.pure() || e.compact() || e.literalKey(idx, a+1) {
+		e.w("\t%s", call)
+		return
+	}
+	e.w("\tif _v, _ok := mrb.AotAry(%s).At(mrb, %s); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\t%s\t}\n", recv, key, a, call)
+}
+
+// literalKey reports whether instruction idx-1 puts a Symbol or String in r.
+func (e *unitEmitter) literalKey(idx int, r uint32) bool {
+	if idx == 0 || e.targets[e.u.Instructions[idx].Offset] {
+		return false
+	}
+	p := e.u.Instructions[idx-1]
+	return p.A == r && (p.Op == OpLOADSYM || p.Op == OpSTRING)
 }

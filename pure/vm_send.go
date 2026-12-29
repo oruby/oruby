@@ -709,14 +709,14 @@ func (mrb *MrbState) noteRedefinition(target *RClass, mid MrbSym) {
 	}
 	name := mrb.Name(mid)
 	if mrb.bopCovers(target, name) {
-		mrb.bopRedefined = true
+		mrb.bopRedefined, mrb.bopInt = true, true
 		mrb.bopOrRefined = true
 	}
 	switch name {
 	case "%", "&", "|", "^", "<<", ">>", "**", "<=>":
 		// compiled code evaluates these inline on Integers (aot.go)
 		if target == mrb.integerClass {
-			mrb.bopIntBits = true
+			mrb.bopIntBits, mrb.bopInt = true, true
 		}
 		if target == mrb.arrayClass && mrb.Name(mid) == "<<" {
 			mrb.bopAryPush = true
