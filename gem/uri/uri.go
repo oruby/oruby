@@ -42,6 +42,7 @@ func init() {
 		mod.DefineClassMethod("__escape", uriEscape, mrb.ArgsReq(2))
 		mod.DefineClassMethod("__unescape", uriUnescape, mrb.ArgsReq(2))
 		rb.LoadRuby(mrb, "uri.rb", uriRb)
+		defineFast(mrb, mod)
 		return nil
 	})
 	for _, name := range []string{"uri/common", "uri/generic", "uri/http", "uri/https", "uri/ftp", "uri/ldap",
@@ -221,7 +222,13 @@ func uriUnescape(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if exc != nil {
 		return exc
 	}
-	plus := args.Item(1).Bool()
+	return mrb.StrNew(unescape(s, args.Item(1).Bool()))
+}
+
+func unescape(s string, plus bool) string {
+	if strings.IndexByte(s, '%') < 0 && !(plus && strings.IndexByte(s, '+') >= 0) {
+		return s
+	}
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -235,7 +242,7 @@ func uriUnescape(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			b.WriteByte(c)
 		}
 	}
-	return mrb.StrNew(b.String())
+	return b.String()
 }
 
 func isHex(c byte) bool {

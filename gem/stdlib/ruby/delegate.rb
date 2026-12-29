@@ -126,6 +126,14 @@ class Delegator < BasicObject
     __raise__ ::NotImplementedError, "need to define '__setobj__'"
   end
 
+  # Defines klass's method that calls method on the object (in Go on pure:
+  # library_fast.go).
+  def self.__def_forward(klass, method)
+    klass.define_method(method) do |*args, **kw, &blk|
+      kw.empty? ? __getobj__.__send__(method, *args, &blk) : __getobj__.__send__(method, *args, **kw, &blk)
+    end
+  end
+
   def self.public_api
     @delegator_api ||= public_instance_methods
   end
@@ -176,15 +184,11 @@ def DelegateClass(superclass, &block)
     end
 
     protected_instance_methods.each do |method|
-      define_method(method) do |*args, **kw, &blk|
-        kw.empty? ? __getobj__.__send__(method, *args, &blk) : __getobj__.__send__(method, *args, **kw, &blk)
-      end
+      ::Delegator.__def_forward(self, method)
       protected method
     end
     public_instance_methods.each do |method|
-      define_method(method) do |*args, **kw, &blk|
-        kw.empty? ? __getobj__.__send__(method, *args, &blk) : __getobj__.__send__(method, *args, **kw, &blk)
-      end
+      ::Delegator.__def_forward(self, method)
     end
   end
   klass.define_singleton_method :public_instance_methods do |all = true|

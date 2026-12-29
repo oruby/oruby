@@ -1,0 +1,72 @@
+1: 5
+2: [7, 7]
+3: [[1, 2, []], [1, 3, []], [1, 3, [4, 5]], [1, 2, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]]]
+4: [[1, 1, {}], [1, 2, {}], [1, 2, {z: 3}], [1, 1, {}]]
+5: [6, :none]
+6: [1, 2]
+7: 104
+8: {a: 1}
+9: {a: 1}
+10: ArgumentError: boom
+11: ArgumentError: wrong number of arguments (given 0, expected 1+)
+12: NoMethodError: undefined method 'private_one' for an instance of Dl
+13: NoMethodError: protected method 'prot' called for an instance of Dl
+14: [[9, 2, []], :prot]
+15: [-1, true, true, true]
+16: ArgumentError: not delegated
+17: NoMethodError: undefined method 'v' for nil
+18: [1, 2, 3]
+19: [:re, [1]]
+20: [:@delegate_dc_obj]
+21: [7, 1]
+22: :new
+23: [1, 2, [1, 2], true]
+24: true
+25: 1
+26: [:pos, [1], {z: 2}, 3]
+30: [3, 2, [1, 2], [2, 3, 4], 4]
+31: [[1, 0], [1, 5], "1-2-3-9", 8, "ABC", 3]
+32: NoMethodError: undefined method 'size' for nil
+33: 1
+34: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+35: [-1, :lst, 9]
+36: [:x]
+37: FrozenError: can't modify frozen Class: Fz
+38: 1
+40: ["a+b%26c%3Dd%2F%C3%A9%3F~%2A%27%28%29", #<Encoding:UTF-8>, false, "a b&amp;c=d/\xC3\xA9?~*&#39;()", #<Encoding:UTF-8>, false]
+50: ["a%20b%26c%3Dd%2F%C3%A9%3F~%2A%27%28%29", #<Encoding:UTF-8>]
+60: ["a b&c=d/\xC3\xA9?~*'()", #<Encoding:UTF-8>]
+41: ["", #<Encoding:UTF-8>, false, "", #<Encoding:UTF-8>, false]
+51: ["", #<Encoding:UTF-8>]
+61: ["", #<Encoding:UTF-8>]
+42: ["plain", #<Encoding:UTF-8>, false, "plain", #<Encoding:UTF-8>, false]
+52: ["plain", #<Encoding:UTF-8>]
+62: ["plain", #<Encoding:UTF-8>]
+43: ["%FF~", #<Encoding:BINARY (ASCII-8BIT)>, false, "\xFF~", #<Encoding:BINARY (ASCII-8BIT)>, false]
+53: ["%FF~", #<Encoding:BINARY (ASCII-8BIT)>]
+63: ["\xFF~", #<Encoding:BINARY (ASCII-8BIT)>]
+44: ["%C6%FC%CB%DC", #<Encoding:EUC-JP>, false, "\xC6\xFC\xCB\xDC", #<Encoding:EUC-JP>, false]
+54: ["%C6%FC%CB%DC", #<Encoding:EUC-JP>]
+45: ["x", #<Encoding:US-ASCII>, false, "x", #<Encoding:US-ASCII>, false]
+55: ["x", #<Encoding:US-ASCII>]
+65: ["x", #<Encoding:UTF-8>]
+46: ["%3Ca+href%3D%22x%22%3E%27%26%27%3C%2Fa%3E", #<Encoding:UTF-8>, false, "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;", #<Encoding:UTF-8>, false]
+56: ["%3Ca%20href%3D%22x%22%3E%27%26%27%3C%2Fa%3E", #<Encoding:UTF-8>]
+66: ["<a href=\"x\">'&'</a>", #<Encoding:UTF-8>]
+47: ["a%2Bb%2520c%25zz%25", #<Encoding:UTF-8>, false, "a+b%20c%zz%", #<Encoding:UTF-8>, false]
+57: ["a%2Bb%2520c%25zz%25", #<Encoding:UTF-8>]
+67: ["a b c%zz%", #<Encoding:UTF-8>]
+70: TypeError: no implicit conversion of nil into String
+71: TypeError: no implicit conversion of Integer into String
+72: ["s+y", "s y", String]
+73: ArgumentError: wrong number of arguments (given 0, expected 1)
+74: ["&lt;", "&lt;"]
+75: "&lt;b&gt;"
+76: ["a b+c%zz", #<Encoding:UTF-8>, "a%20b/%C3%A9"]
+77: [false, false]
+80: ["/a/b.rb", "/a/b.rb", "/a/b.rbx", false]
+81: [true, false, true, false, true, 1]
+82: [true, false, "z", "/a/b.rb", "/a/b.rb/c"]
+83: #<Encoding:BINARY (ASCII-8BIT)>
+84: ArgumentError: wrong number of arguments (given 1, expected 0)
+85: [true, true, true]

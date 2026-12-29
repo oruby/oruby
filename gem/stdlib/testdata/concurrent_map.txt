@@ -1,0 +1,19 @@
+1: [1, 1, 1]
+2: [nil, nil, 2]
+3: false
+4: 4
+5: 1
+6: LocalJumpError: no block given (yield)
+7: 42
+8: 43
+9: RuntimeError: b
+10: [nil, nil, nil, 5]
+11: :k1
+12: :ary
+13: ArgumentError: wrong number of arguments (given 0, expected 1)
+14: [[:sub, 2], [:sub, 2]]
+15: [2, 9]
+16: [1, 1]
+17: 1
+18: 8
+19: 1

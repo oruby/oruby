@@ -89,6 +89,22 @@ func secureIntegerPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 	return mrb.IntValueBig(value)
 }
 
+// defineCgiFast answers CGI.escape, escapeURIComponent and escapeHTML of a
+// String without their Ruby code (cgi_escape.rb).
+func defineCgiFast(mrb *pure.MrbState, esc *pure.RClass) {
+	def := func(name string, conv func(s string) []byte) {
+		mrb.DefineFastMethod(esc, name, pure.ArgsReq(1), func(mrb *pure.MrbState, _ pure.Value, args []pure.Value) (pure.Value, bool) {
+			if len(args) != 1 || args[0].Type() != pure.MrbTTString {
+				return pure.NilValue(), false
+			}
+			return mrb.StrNewLike(args[0], conv(args[0].String())), true
+		})
+	}
+	def("escape", func(s string) []byte { return appendCgiEscape(nil, s, true) })
+	def("escapeURIComponent", func(s string) []byte { return appendCgiEscape(nil, s, false) })
+	def("escapeHTML", func(s string) []byte { return []byte(htmlEscaper.Replace(s)) })
+}
+
 func init() {
 	pure.Gem("arithmetic_sequence", func(mrb *pure.MrbState) any {
 		return rb.LoadPrecompiled(mrb, "core_ext/23_step.rb")
@@ -121,6 +137,8 @@ func init() {
 		if err := rb.LoadRubyE(mrb, name, src); err != nil {
 			return err
 		}
+		mod := mrb.ClassGet("Concurrent")
+		mrb.DefineConcurrentMapFast(mrb.ClassGetUnder(mrb.ClassGetUnder(mod, "Collection"), "SynchronizedMapBackend"))
 		return nil
 	})
 	for _, name := range []string{
@@ -165,6 +183,12 @@ func init() {
 		n := name
 		pure.LazyGem(n, func(mrb *pure.MrbState) any {
 			loadPureRuby(mrb, n)
+			switch n {
+			case "delegate":
+				mrb.DefineDelegateFast(mrb.ClassGet("Delegator"))
+			case "forwardable":
+				mrb.DefineForwardableFast(mrb.ClassGet("Forwardable"))
+			}
 			return nil
 		})
 	}
@@ -291,6 +315,7 @@ func init() {
 			return mrb.StringValue("UTF-8")
 		}, mrb.ArgsNone())
 		loadPureRuby(mrb, "cgi_escape")
+		defineCgiFast(mrb, mrb.ClassGetUnder(cgi, "Escape"))
 		return nil
 	})
 	pure.GemAlias("cgi/util", "cgi/escape")
@@ -318,6 +343,7 @@ func init() {
 	pure.LazyGem("pathname", func(mrb *pure.MrbState) any {
 		_, _ = mrb.Require("io/file")
 		loadPureRuby(mrb, "pathname")
+		mrb.DefinePathnameFast(mrb.ClassGet("Pathname"))
 		return nil
 	})
 	pure.LazyGem("rbconfig", func(mrb *pure.MrbState) any {

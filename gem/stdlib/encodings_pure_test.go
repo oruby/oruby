@@ -14,6 +14,11 @@ import (
 	"github.com/oruby/oruby/pure"
 )
 
+func init() {
+	// concurrent-ruby's file, whose class testdata/concurrent_map.rb defines
+	pure.LazyGem("concurrent/collection/map/non_concurrent_map_backend", func(*pure.MrbState) any { return nil })
+}
+
 // TestEncodingsPure runs the testdata/*.rb below and compares what they print
 // with Ruby 4.1.0's output, kept beside them.
 func TestEncodingsPure(t *testing.T) {
@@ -21,7 +26,7 @@ func TestEncodingsPure(t *testing.T) {
 	if _, err := os.Stat(compiler); err != nil {
 		t.Skipf("bin/orubyc unavailable: %v", err)
 	}
-	for _, name := range []string{"encodings", "encodings_io", "weakmaps", "popen", "trap", "undump", "unixpair", "converter", "argf", "enum_first", "core_more"} {
+	for _, name := range []string{"encodings", "encodings_io", "weakmaps", "popen", "trap", "undump", "unixpair", "converter", "argf", "enum_first", "core_more", "library_fast", "concurrent_map"} {
 		t.Run(name, func(t *testing.T) {
 			if out := os.Getenv("ENCODINGS_CHILD"); out != "" {
 				c := pure.NewSubprocessEvalCompiler(compiler)

@@ -113,22 +113,24 @@ func cgiEscape(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	if err != nil {
 		return rb.TypeError(mrb, err)
 	}
-	var b strings.Builder
+	return mrb.StrNew(string(appendCgiEscape(nil, s, a[1].Bool())))
+}
+
+// appendCgiEscape appends s percent-encoded, a space as + if plus.
+func appendCgiEscape(b []byte, s string, plus bool) []byte {
 	const hex = "0123456789ABCDEF"
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
 		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '.', c == '_', c == '~':
-			b.WriteByte(c)
-		case c == ' ' && a[1].Bool():
-			b.WriteByte('+')
+			b = append(b, c)
+		case c == ' ' && plus:
+			b = append(b, '+')
 		default:
-			b.WriteByte('%')
-			b.WriteByte(hex[c>>4])
-			b.WriteByte(hex[c&15])
+			b = append(b, '%', hex[c>>4], hex[c&15])
 		}
 	}
-	return mrb.StrNew(b.String())
+	return b
 }
 
 // CGI.__unescape(str, plus_as_space)

@@ -27,6 +27,15 @@ module Forwardable
     end
   end
 
+  # Defines klass's method ali that calls method on get.(obj) (in Go on pure
+  # for an instance variable: library_fast.go).
+  def self.__def_forward(klass, ali, get, accessor, method)
+    klass.define_method(ali) do |*args, **kw, &block|
+      target = get.call(self)
+      kw.empty? ? target.__send__(method, *args, &block) : target.__send__(method, *args, **kw, &block)
+    end
+  end
+
   def instance_delegate(hash)
     hash.each do |methods, accessor|
       unless methods.respond_to?(:each)
@@ -49,10 +58,7 @@ module Forwardable
     method = method.to_sym
     ali = ali.to_sym
     get = Forwardable.__oruby_accessor(accessor)
-    define_method(ali) do |*args, **kw, &block|
-      target = get.call(self)
-      kw.empty? ? target.__send__(method, *args, &block) : target.__send__(method, *args, **kw, &block)
-    end
+    Forwardable.__def_forward(self, ali, get, accessor, method)
     ali
   end
 
