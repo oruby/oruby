@@ -202,13 +202,13 @@ func initRandom(mrb *oruby.MrbState) {
 
 	mrb.DefineMethodV(mtCls, "int32", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		mt := mrb.Data(self).(*mt19937)
-		return oruby.Int64(int64(mt.int32()))
+		return mrb.Int64Value(int64(mt.int32()))
 	}, oruby.ArgsNone())
 
 	// MTState#limited(n): 0..n, n < 2**63
 	mrb.DefineMethodV(mtCls, "limited", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		mt := mrb.Data(self).(*mt19937)
-		return oruby.Int64(int64(mt.limited(uint64(mrb.GetArgsFirst().Int64()))))
+		return mrb.Int64Value(int64(mt.limited(uint64(mrb.GetArgsFirst().Int64()))))
 	}, oruby.ArgsReq(1))
 
 	// Random.__shuffle(ary, rng, bang): Array#shuffle(!) for a Random
@@ -354,7 +354,7 @@ func kernelRand(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 				case n == 0:
 					return mrb.FloatValue(mt.real())
 				case n > 0:
-					return oruby.Int64(int64(mt.limited(uint64(n - 1))))
+					return mrb.Int64Value(int64(mt.limited(uint64(n - 1))))
 				}
 			}
 		}

@@ -609,7 +609,7 @@ func (mrb *MrbState) initArray() {
 			var v Value
 			var err error
 			if op != 0 {
-				v, err = mrb.FuncallArgv(acc, op, []Value{e}, nil)
+				v, err = mrb.injectSend(acc, op, e)
 			} else {
 				v, err = mrb.Yield(blk, acc, e)
 			}
@@ -821,7 +821,7 @@ func (mrb *MrbState) initArray() {
 			} else {
 				item = mrb.AryNewFrom(args)
 			}
-			key, err := mrb.Yield(blk, args...)
+			key, err := mrb.enumYield(blk, args)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -1607,7 +1607,7 @@ func (mrb *MrbState) initArray() {
 			} else {
 				item = mrb.aryValue(append([]Value(nil), ea...))
 			}
-			k, err := mrb.Yield(blk, ea...)
+			k, err := mrb.enumYield(blk, ea)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -3117,6 +3117,14 @@ func (mrb *MrbState) enumFor(self Value, name string, args ...Value) Value {
 		return mrb.RaiseError(err)
 	}
 	return v
+}
+
+// injectSend is inject's acc.op(v): a public method, as MRI calls it.
+func (mrb *MrbState) injectSend(acc Value, op MrbSym, v Value) (Value, error) {
+	if m, _ := mrb.FindMethod(mrb.ClassOf(acc), op); m.Defined() && m.Vis != VisPublic {
+		return nilValue, mrb.visibilityErr(acc, op, m.Vis, []Value{v})
+	}
+	return mrb.FuncallArgv(acc, op, []Value{v}, nil)
 }
 
 // injectOp is inject's arguments with an operator given as a String made a

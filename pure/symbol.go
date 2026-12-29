@@ -178,6 +178,16 @@ func symInspect(name string) string {
 	return ":" + StrInspect([]byte(name))
 }
 
+// symbolLabel reports whether Hash#inspect writes the key s: as s and a
+// colon: not a "=" name, an operator or a variable, which `{s: 1}` cannot say.
+func symbolLabel(s string) bool {
+	if !symbolSimple(s) || s[len(s)-1] == '=' {
+		return false
+	}
+	c := s[0]
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
+}
+
 func symbolSimple(s string) bool {
 	switch s {
 	case "+", "-", "*", "/", "%", "**", "==", "===", "!=", "<", "<=", ">", ">=", "<=>",

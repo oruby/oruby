@@ -267,7 +267,7 @@ func (mrb *MrbState) initObject() {
 		for i := len(args) - 1; i >= 0; i-- {
 			m := args[i]
 			if m.Type() != MrbTTModule {
-				return mrb.Raise(mrb.typeError, "wrong argument type (expected Module)")
+				return mrb.Raisef(mrb.typeError, "wrong argument type %s (expected Module)", mrb.typeNameForError(m))
 			}
 			if _, err := mrb.Funcall(m, "extend_object", self); err != nil {
 				return mrb.RaiseError(err)
@@ -287,6 +287,8 @@ func (mrb *MrbState) initObject() {
 		// method's visibility
 		if m, _ := mrb.FindMethod(mrb.ClassOf(self), mid); m.Defined() && m.Vis != VisPublic {
 			err = mrb.visibilityErr(self, mid, m.Vis, a[1:])
+		} else if e := mrb.vcallErr(self, mid); e != nil {
+			err = e
 		}
 		return mrb.RaiseError(err)
 	}, Aspec: ArgsAny(), Vis: VisPrivate})
@@ -423,6 +425,9 @@ func objSendVisArgs(mrb *MrbState, self Value, public bool, args []Value, kw Val
 		if mm, _ := mrb.FindMethod(mrb.ClassOf(self), mrb.sym.methodMissing); mm.Defined() && mm.rubyCode() {
 			m = Method{}
 		} else {
+			if !kw.IsNil() {
+				callArgs = append(callArgs[:len(callArgs):len(callArgs)], kw)
+			}
 			return mrb.RaiseError(mrb.visibilityErr(self, mid, m.Vis, callArgs))
 		}
 	}
@@ -544,6 +549,25 @@ func (mrb *MrbState) inspectPop() {
 	mrb.inspecting = mrb.inspecting[:len(mrb.inspecting)-1]
 }
 
+// ivarsToInspect is what the object's instance_variables_to_inspect names:
+// an Array, or nil for all its instance variables.
+func (mrb *MrbState) ivarsToInspect(self Value) (Value, error) {
+	mid := mrb.Intern("instance_variables_to_inspect")
+	m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
+	if !m.Defined() || owner == mrb.kernelModule || realOwner(owner) == mrb.kernelModule {
+		return nilValue, nil
+	}
+	v, err := mrb.FuncallArgv(self, mid, nil, nil)
+	if err != nil {
+		return nilValue, err
+	}
+	if !v.IsNil() && v.Type() != MrbTTArray {
+		return nilValue, mrb.errorf(mrb.typeError, "Expected #instance_variables_to_inspect to return an Array or nil, but it returned %s", mrb.ClassName(mrb.ObjClass(v)))
+	}
+	mrb.GCProtect(v)
+	return v, nil
+}
+
 func objInspect(mrb *MrbState, self Value) Value {
 	b := self.basic()
 	if b == nil || self.Type() != MrbTTObject || mrb.obj(self).ivLen == 0 {
@@ -557,6 +581,10 @@ func objInspect(mrb *MrbState, self Value) Value {
 		return mrb.StrNew("#<" + mrb.ClassName(mrb.ObjClass(self)) + ":0x" + hexPtr(self.Ptr()) + " ...>")
 	}
 	defer mrb.inspectPop()
+	only, err := mrb.ivarsToInspect(self)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
 	var sb strings.Builder
 	sb.WriteString("#<")
 	sb.WriteString(mrb.ClassName(mrb.ObjClass(self)))
@@ -564,12 +592,13 @@ func objInspect(mrb *MrbState, self Value) Value {
 	sb.WriteString(hexPtr(self.Ptr()))
 	o := mrb.obj(self)
 	vals := mrb.objVals(o)
+	sep := " "
 	for i, k := range shapeByID(o.shapeID).keys() {
-		if i == 0 {
-			sb.WriteByte(' ')
-		} else {
-			sb.WriteString(", ")
+		if only.Type() == MrbTTArray && !slices.Contains(only.ary().slice(), SymbolValue(k)) {
+			continue
 		}
+		sb.WriteString(sep)
+		sep = ", "
 		sb.WriteString(mrb.Name(k))
 		sb.WriteByte('=')
 		sb.WriteString(mrb.inspectString(vals[i]))

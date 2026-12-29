@@ -94,7 +94,11 @@ class Hash
           kh = kh.to_int if !kh.is_a?(Integer) && (kh.respond_to?(:to_int) rescue false)
           vh = vh.to_int if !vh.is_a?(Integer) && (vh.respond_to?(:to_int) rescue false)
         end
-        pair_h = (kh.to_i ^ (vh.to_i * 31)) & 0x3fffffff
+        ki = kh.to_i
+        vi = vh.to_i
+        ki = (ki ^ (ki >> 30)) & 0x3fffffff
+        vi = (vi ^ (vi >> 30)) & 0x3fffffff
+        pair_h = (ki ^ (vi * 31)) & 0x3fffffff
         h = (h + pair_h) & 0x3fffffff
       end
     ensure

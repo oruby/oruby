@@ -31,7 +31,7 @@ func (a RArray) Push(val MrbValue) { C.mrb_ary_push(a.mrb.p, a.v, val.Value().v)
 func (a RArray) PushString(s string) { C.mrb_ary_push(a.mrb.p, a.v, a.mrb.StrNew(s).v) }
 
 // PushInt pushes int to oruby array
-func (a RArray) PushInt(val int) { C.mrb_ary_push(a.mrb.p, a.v, MrbFixnumValue(val).v) }
+func (a RArray) PushInt(val int) { C.mrb_ary_push(a.mrb.p, a.v, a.mrb.FixnumValue(val).v) }
 
 // PushFloat64 pushes int to oruby array
 func (a RArray) PushFloat64(f float64) { C.mrb_ary_push(a.mrb.p, a.v, a.mrb.FloatValue(f).v) }

@@ -404,7 +404,7 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "rstrip", strStripImpl(false, true, false), ArgsAny())
 	mrb.DefineMethodV(sc, "rstrip!", strStripImpl(false, true, true), ArgsAny())
 	strChompBytes := func(b []byte, hasSep bool, sep []byte) ([]byte, bool) {
-		if !hasSep {
+		if !hasSep || string(sep) == "\n" { // "\n" takes any line end
 			if len(b) >= 2 && b[len(b)-2] == '\r' && b[len(b)-1] == '\n' {
 				return b[:len(b)-2], true
 			}
@@ -497,18 +497,19 @@ func (mrb *MrbState) initString() {
 		if s == "" {
 			return nil, nil
 		}
-		para := sep == "" // paragraphs: two newlines or more end one
-		if para {
-			sep = "\n\n"
-		}
+		para := sep == "" // paragraphs: two line ends or more end one
 		var out []Value
 		for len(s) > 0 {
-			idx := strings.Index(s, sep)
+			idx, end := strings.Index(s, sep), 0
+			if para {
+				idx, end = paragraphEnd(s)
+			} else {
+				end = idx + len(sep)
+			}
 			if idx < 0 {
 				out = append(out, mrb.strDerive(self, []byte(s)))
 				break
 			}
-			end := idx + len(sep)
 			line := s[:end]
 			if chomp {
 				line = s[:idx]
@@ -518,7 +519,9 @@ func (mrb *MrbState) initString() {
 			}
 			s = s[end:]
 			if para {
-				s = strings.TrimLeft(s, "\n")
+				for lineEnd(s) > 0 {
+					s = s[lineEnd(s):]
+				}
 			}
 			out = append(out, mrb.strDerive(self, []byte(line)))
 		}
@@ -3248,4 +3251,28 @@ func asciiCaseInPlace(rs *RString, upper bool) (changed, ascii bool) {
 		}
 	}
 	return true, true
+}
+
+// lineEnd is the length of the line end ("\n" or "\r\n") s begins with, or 0.
+func lineEnd(s string) int {
+	if strings.HasPrefix(s, "\n") {
+		return 1
+	}
+	if strings.HasPrefix(s, "\r\n") {
+		return 2
+	}
+	return 0
+}
+
+// paragraphEnd finds the two line ends that end the first paragraph of s:
+// where they begin and end, or -1.
+func paragraphEnd(s string) (begin, end int) {
+	for i := 0; i < len(s); i++ {
+		if n := lineEnd(s[i:]); n > 0 {
+			if m := lineEnd(s[i+n:]); m > 0 {
+				return i, i + n + m
+			}
+		}
+	}
+	return -1, 0
 }

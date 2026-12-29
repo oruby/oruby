@@ -41,7 +41,7 @@ static mrb_value
 _aot_poll_body(mrb_state *mrb, void *ud)
 {
   (void)ud;
-  if (_orb_vm_hooked(mrb)) mrb->code_fetch_hook = NULL;
+  __atomic_store_n(&((struct oruby_mrb_state*)mrb)->vm_poll_pending, 0, __ATOMIC_RELAXED);
   _orb_vm_poll(mrb);
   return mrb_nil_value();
 }
@@ -1390,7 +1390,7 @@ _aot_str_split_plain(mrb_state *mrb, mrb_value sv, mrb_value sepv)
   return _aot_protected(mrb, ary);
 }
 
-#if defined(MRB_NO_BOXING) && defined(MRB_64BIT)
+#if defined(MRB_64BIT)
 mrb_static_assert(offsetof(struct RString, as.heap.len) == 16, "RString.heap.len offset");
 mrb_static_assert(offsetof(struct RString, as.heap.aux.capa) == 24, "RString.heap.capa offset");
 mrb_static_assert(offsetof(struct RString, as.heap.ptr) == 32, "RString.heap.ptr offset");
@@ -1398,8 +1398,14 @@ mrb_static_assert(offsetof(struct RArray, as) == 16, "RArray.as offset");
 mrb_static_assert(offsetof(struct RArray, as.heap.len) == 16, "RArray.heap.len offset");
 mrb_static_assert(offsetof(struct RArray, as.heap.ptr) == 32, "RArray.heap.ptr offset");
 mrb_static_assert(offsetof(struct RObject, iv) == 16, "RObject.iv offset");
+#ifdef MRB_RANGE_EMBED
+mrb_static_assert(offsetof(struct RRange, beg) == 16, "RRange.beg offset");
+mrb_static_assert(offsetof(struct RRange, end) == 24, "RRange.end offset");
+mrb_static_assert(offsetof(struct RRange, excl) == 32, "RRange.excl offset");
+#else
 mrb_static_assert(offsetof(struct RRange, edges) == 16, "RRange.edges offset");
 mrb_static_assert(offsetof(struct RRange, excl) == 24, "RRange.excl offset");
+#endif
 mrb_static_assert(offsetof(struct RProc, body) == 16, "RProc.body offset");
 mrb_static_assert(offsetof(struct RProc, e) == 32, "RProc.e offset");
 mrb_static_assert(offsetof(struct REnv, stack) == 16, "REnv.stack offset");

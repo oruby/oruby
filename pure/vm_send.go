@@ -454,6 +454,9 @@ func (mrb *MrbState) prepareMissing(ci *CallInfo, recv Value, mid MrbSym, isSupe
 		if isSuper {
 			return Method{}, nil, mrb.noSuperErr(recv, mid, mrb.frameArgs(ci))
 		}
+		if err := mrb.vcallErr(recv, mid); err != nil {
+			return Method{}, nil, err
+		}
 		return Method{}, nil, mrb.noMethodErrArgs(recv, mid, mrb.frameArgs(ci))
 	}
 	c := mrb.c
@@ -557,16 +560,39 @@ func (mrb *MrbState) vmCallProc(ci *CallInfo, p *RProc, nargs int) int {
 }
 
 // vmSuper implements OP_SUPER.
+// superScope is the class and the name a super written in ci's code goes up
+// from (mrb_vm_super_scope): those of the method around it. A block's own
+// frame has others when instance_eval, class_exec, ... ran it (a singleton
+// class, their own name), so they are read off the envs it closes over.
+func superScope(ci *CallInfo) (*RClass, MrbSym) {
+	tc, mid := ci.tc, ci.mid
+	for p := ci.proc; p != nil && p.env != nil && p.flags&procMethodBody == 0; p = p.upper {
+		if p.isScope() && p.flags&procEvalTarget == 0 {
+			break // a method body; a block given a class is marked a scope too
+		}
+		tc = p.env.tc
+		if p.env.mid != 0 {
+			mid = p.env.mid
+		}
+	}
+	return tc, mid
+}
+
 func (mrb *MrbState) vmSuper(a int, b uint16, site *callCache) int {
 	c := mrb.c
 	ci := c.cis[c.ci]
-	tc := ci.tc
-	mid := ci.mid
+	tc, mid := superScope(ci)
 	if mid == 0 || tc == nil {
 		mrb.exc = mrb.newExc(mrb.noMethodError, "super called outside of method").basic()
 		return stRaise
 	}
 	recv := c.stack[ci.base]
+	if tc != ci.tc && !mrb.includes(mrb.ClassOf(recv), realOwner(tc)) {
+		// a block run with another object as self
+		mrb.exc = mrb.newExc(mrb.typeError, "self has wrong type to call super in this context: "+
+			mrb.ClassName(mrb.ObjClass(recv))+" (expected "+mrb.ClassName(realOwner(tc))+")").basic()
+		return stRaise
+	}
 	c.stack[ci.base+a] = recv
 	if callProfEnabled {
 		mrb.callProfCount(tc, mid) // counted under the class that calls super

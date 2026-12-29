@@ -223,6 +223,12 @@ func (mrb *MrbState) initNumeric() {
 			}
 			return v
 		}
+		if self.Type() == MrbTTBigInt || toArg.Type() == MrbTTBigInt {
+			if err := mrb.bigUpDown(self, toArg, blk, true); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		}
 		to, ok := mrb.stepLimit(self, toArg, math.Floor)
 		if !ok {
 			return nilValue
@@ -231,7 +237,7 @@ func (mrb *MrbState) initNumeric() {
 			if err := br.run(func() error {
 				arena := len(mrb.gcArena)
 				for i := self.Int(); i <= to; i++ {
-					if _, err := br.call1(IntValue(i)); err != nil {
+					if _, err := br.call1(mrb.FixnumValue(i)); err != nil {
 						return err
 					}
 					if i&255 == 255 {
@@ -254,7 +260,7 @@ func (mrb *MrbState) initNumeric() {
 		}
 		arena := len(mrb.gcArena)
 		for i := self.Int(); i <= to; i++ {
-			if _, err := mrb.Yield(blk, IntValue(i)); err != nil {
+			if _, err := mrb.Yield(blk, mrb.FixnumValue(i)); err != nil {
 				return mrb.RaiseError(err)
 			}
 			if i&255 == 255 {
@@ -281,6 +287,12 @@ func (mrb *MrbState) initNumeric() {
 			}
 			return v
 		}
+		if self.Type() == MrbTTBigInt || toArg.Type() == MrbTTBigInt {
+			if err := mrb.bigUpDown(self, toArg, blk, false); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		}
 		to, ok := mrb.stepLimit(self, toArg, math.Ceil)
 		if !ok {
 			return nilValue
@@ -289,7 +301,7 @@ func (mrb *MrbState) initNumeric() {
 			if err := br.run(func() error {
 				arena := len(mrb.gcArena)
 				for i := self.Int(); i >= to; i-- {
-					if _, err := br.call1(IntValue(i)); err != nil {
+					if _, err := br.call1(mrb.FixnumValue(i)); err != nil {
 						return err
 					}
 					if i&255 == 255 {
@@ -312,7 +324,7 @@ func (mrb *MrbState) initNumeric() {
 		}
 		arena := len(mrb.gcArena)
 		for i := self.Int(); i >= to; i-- {
-			if _, err := mrb.Yield(blk, IntValue(i)); err != nil {
+			if _, err := mrb.Yield(blk, mrb.FixnumValue(i)); err != nil {
 				return mrb.RaiseError(err)
 			}
 			if i&255 == 255 {
@@ -1295,4 +1307,29 @@ func (mrb *MrbState) floatPow(x, y float64) Value {
 		return mrb.RaiseError(err)
 	}
 	return c
+}
+
+// bigUpDown is upto (or downto) with an Integer beyond the Fixnum range at
+// either end.
+func (mrb *MrbState) bigUpDown(from, to, blk Value, up bool) error {
+	step, past := OpADD, ">"
+	if !up {
+		step, past = OpSUB, "<"
+	}
+	arena := mrb.GCArenaSave()
+	for v := from; ; {
+		done, err := mrb.Funcall(v, past, to)
+		if err != nil {
+			return err
+		}
+		if done.Truthy() {
+			return nil
+		}
+		if _, err := mrb.Yield(blk, v); err != nil {
+			return err
+		}
+		mrb.GCArenaRestore(arena)
+		v = mrb.numArith(step, v, IntValue(1))
+		mrb.GCProtect(v)
+	}
 }

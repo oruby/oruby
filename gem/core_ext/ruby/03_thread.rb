@@ -185,7 +185,6 @@ class Thread
     cause = x.remove_instance_variable(:@__oruby_cause) if has_cause
     if x.instance_variable_defined?(:@__oruby_from_raise)
       x.remove_instance_variable(:@__oruby_from_raise)
-      x = x.exception
     end
     # the backtrace is where the thread was interrupted
     if x.backtrace.nil?

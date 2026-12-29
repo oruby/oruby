@@ -83,11 +83,17 @@ module ORubyHashCodes
       key_hash_code
     C
     edit.call("  mrb_value hash_code_obj;\n", "")
-    edit.call(<<~'C'.chomp.gsub(/^/, "  "), "  default:\n    return ruby_hash_code(mrb, key);")
-      default:
-        hash_code_obj = mrb_funcall_argv(mrb, key, MRB_SYM(hash), 0, NULL);
-        hash_code = U32(tt) ^ U32(mrb_integer(hash_code_obj));
-        break;
+    edit.call(<<~'C'.chomp, "  default:\n    return ruby_hash_code(mrb, key);")
+        default:
+          ai = mrb_gc_arena_save(mrb);
+          hash_code_obj = mrb_funcall_argv(mrb, key, MRB_SYM(hash), 0, NULL);
+      #ifdef MRB_USE_BIGINT
+          if (mrb_bigint_p(hash_code_obj)) hash_code_obj = mrb_bint_hash(mrb, hash_code_obj);
+      #endif
+          hash_code = U32(tt) ^ int_hash_code(mrb_integer(hash_code_obj));
+          /* a rehash comes here for each key, and the number may be an object */
+          mrb_gc_arena_restore(mrb, ai);
+          break;
     C
     edit.call("static uint32_t\nobj_hash_code", "static uint64_t\nobj_hash_code")
     edit.call("  uint32_t hash_code = 0;", "  uint64_t hash_code = 0;")

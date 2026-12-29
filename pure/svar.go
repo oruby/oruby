@@ -24,8 +24,12 @@ type svarSlot struct {
 // uses its own frame. Code eval'd in a Binding sees the binding's frame's,
 // and so does Kernel#eval's (its caller's).
 func (mrb *MrbState) svarFrame() *CallInfo {
+	return mrb.svarFrameFrom(mrb.c.ci)
+}
+
+// svarFrameFrom is svarFrame for the code running in frame i.
+func (mrb *MrbState) svarFrameFrom(i int) *CallInfo {
 	c := mrb.c
-	i := c.ci
 	for i > 0 && (c.cis[i].proc == nil || c.cis[i].proc.irep == nil) {
 		i--
 	}
@@ -50,6 +54,9 @@ func (mrb *MrbState) svarFrame() *CallInfo {
 		}
 		i, ci = j, c.cis[j]
 		p = ci.proc
+	}
+	if ci.proc != nil && ci.proc.flags&procShareSvar != 0 && i > 0 {
+		return mrb.svarFrameFrom(i - 1) // it has none of its own: the caller's
 	}
 	return ci
 }

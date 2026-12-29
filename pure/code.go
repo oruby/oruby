@@ -493,9 +493,11 @@ func decodeIrepShared(opHooks map[Opcode]extOp, ks *knownSyms, ir *Irep) *decode
 				in.A, in.B, in.C, in.Next, in.Invalid = a, b, c, next, next < 0
 			}
 		}
-		if in.Op == OpNOP {
+		if in.Op == OpNOP && !beginsEnsure(ir, in.Next) {
 			// dropped: a jump or handler naming its offset lands on the next
-			// instruction (indexAt), which is where a NOP would have led
+			// instruction (indexAt), which is where a NOP would have led.
+			// Not the one before an ensure's range: a redo that jumps to it
+			// leaves the range, and so runs the ensure clause
 			pc = in.Next
 			continue
 		}
@@ -1078,6 +1080,16 @@ func loadiValue(d *wideInsn) (int32, bool) {
 		return int32(uint32(d.b)<<16 | uint32(d.c)), true
 	}
 	return 0, false
+}
+
+// beginsEnsure reports whether an ensure's range of ir begins at offset pc.
+func beginsEnsure(ir *Irep, pc int) bool {
+	for i := range ir.Catch {
+		if h := &ir.Catch[i]; h.Type == CatchEnsure && int(h.Begin) == pc {
+			return true
+		}
+	}
+	return false
 }
 
 // indexAt is the instruction index of byte offset b: the instruction

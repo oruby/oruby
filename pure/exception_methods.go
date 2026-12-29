@@ -73,6 +73,9 @@ func (mrb *MrbState) initException() {
 		return mrb.GetIV(self, "cause") // hidden, as MRI's id_cause
 	}, ArgsNone())
 	msg := func(mrb *MrbState, self Value) Value {
+		if m := self.exc().mesg; m.IsString() {
+			return m // the String itself, as in MRI
+		}
 		return mrb.StrNew(mrb.excMessage(self))
 	}
 	mrb.DefineMethodV(ec, "message", func(mrb *MrbState, self Value) Value {
@@ -86,9 +89,15 @@ func (mrb *MrbState) initException() {
 	mrb.DefineMethodV(ec, "detailed_message", exceptionDetailedMessage, ArgsKey(0, true))
 	mrb.DefineMethodV(ec, "inspect", func(mrb *MrbState, self Value) Value {
 		cls := mrb.ClassName(mrb.ObjClass(self))
-		m := mrb.excMessage(self)
-		if m == "" || m == cls {
+		m, err := mrb.ToS(self) // #to_s, which the class may override
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if m == "" {
 			return mrb.StrNew(cls)
+		}
+		if strings.Contains(m, "\n") {
+			return mrb.StrNew("#<" + cls + ":" + StrInspect([]byte(m)) + ">")
 		}
 		return mrb.StrNew("#<" + cls + ": " + m + ">")
 	}, ArgsNone())

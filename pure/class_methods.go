@@ -110,7 +110,7 @@ func (mrb *MrbState) initModuleAndClass() {
 		for i := len(args) - 1; i >= 0; i-- {
 			m := args[i]
 			if m.Type() != MrbTTModule {
-				return mrb.Raise(mrb.typeError, "wrong argument type (expected Module)")
+				return mrb.Raisef(mrb.typeError, "wrong argument type %s (expected Module)", mrb.typeNameForError(m))
 			}
 			if _, err := mrb.Funcall(m, "append_features", self); err != nil {
 				return mrb.RaiseError(err)
@@ -141,7 +141,7 @@ func (mrb *MrbState) initModuleAndClass() {
 		for i := len(args) - 1; i >= 0; i-- {
 			m := args[i]
 			if m.Type() != MrbTTModule {
-				return mrb.Raise(mrb.typeError, "wrong argument type (expected Module)")
+				return mrb.Raisef(mrb.typeError, "wrong argument type %s (expected Module)", mrb.typeNameForError(m))
 			}
 			if _, err := mrb.Funcall(m, "prepend_features", self); err != nil {
 				return mrb.RaiseError(err)

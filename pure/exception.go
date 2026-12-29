@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -105,7 +106,16 @@ func (mrb *MrbState) excMessage(v Value) string {
 	if m.IsNil() {
 		return mrb.ClassName(realClass(mrb.basicClass(&v.exc().RBasic)))
 	}
-	return mrb.inspectString(m)
+	if m.IsSym() {
+		return mrb.Name(m.Sym())
+	}
+	saved := mrb.exc
+	v, err := mrb.FuncallArgv(m, mrb.sym.toS, nil, nil)
+	mrb.exc = saved
+	if err != nil || !v.IsString() {
+		return mrb.inspectString(m)
+	}
+	return v.String()
 }
 
 // errorf returns a Go error carrying a new Ruby exception; it does not
@@ -494,9 +504,30 @@ func formatBacktraceLine(file string, line int, label string) string {
 	return string(b)
 }
 
+func internalFrame(f rubySourceFrame) bool { return strings.HasPrefix(f.file, "<internal:") }
+
+// hideInternalFrames shows the frames of a library's own Ruby code
+// (<internal:socket.rb>) as MRI shows a method written in C: the method
+// called, once, at the line that calls it.
+func hideInternalFrames(frames []rubySourceFrame) []rubySourceFrame {
+	if !slices.ContainsFunc(frames, internalFrame) {
+		return frames
+	}
+	out := frames[:0:0]
+	for i, f := range frames {
+		if internalFrame(f) && i+1 < len(frames) {
+			if internalFrame(frames[i+1]) {
+				continue
+			}
+			f.file, f.line = frames[i+1].file, frames[i+1].line
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
 func (mrb *MrbState) excBacktrace(e *RException) Value {
 	if e.backtrace.IsNil() && len(e.rawBT) > 0 {
-		vals := make([]Value, len(e.rawBT))
 		frames := make([]rubySourceFrame, len(e.rawBT))
 		for i, f := range e.rawBT {
 			var file, label string
@@ -513,7 +544,11 @@ func (mrb *MrbState) excBacktrace(e *RException) Value {
 				label = f.aot.label
 			}
 			frames[i] = rubySourceFrame{file: file, line: line, label: label}
-			vals[i] = mrb.StrNew(formatBacktraceLine(file, line, label))
+		}
+		frames = hideInternalFrames(frames)
+		vals := make([]Value, len(frames))
+		for i, f := range frames {
+			vals[i] = mrb.StrNew(formatBacktraceLine(f.file, f.line, f.label))
 		}
 		e.backtrace = mrb.AryNewFrom(vals)
 		e.rawBT, e.btFrames, e.locations = nil, frames, nilValue
@@ -586,6 +621,43 @@ func (mrb *MrbState) noMethodErrArgs(recv Value, mid MrbSym, args []Value) error
 	return mrb.rubyError(exc.basic())
 }
 
+// vcallErr is the NameError of the running bytecode frame's call to mid when
+// that is one written as a variable, `mid` (the code generator's OP_SSEND of
+// no arguments; `mid()` is an OP_SSEND0), and otherwise nil.
+func (mrb *MrbState) vcallErr(recv Value, mid MrbSym) error {
+	c := mrb.c
+	i := c.ci - 1
+	// `super` in a Ruby method_missing: the call it stands for
+	for i > 0 && c.cis[i].mid == mrb.sym.methodMissing {
+		i--
+	}
+	if i < 0 {
+		return nil
+	}
+	ci := c.cis[i]
+	if ci.proc == nil || ci.proc.irep == nil || !c.stack[ci.base].Identical(recv) {
+		return nil
+	}
+	ir := ci.proc.irep
+	cd := mrb.irepCode(ir)
+	if cd == nil || ci.pc < 1 {
+		return nil
+	}
+	in := Decode(ir.Iseq, cd.byteAddr(ci.pc-1))
+	if in.Invalid || in.Op != OpSSEND || in.C != 0 || int(in.B) >= len(ir.Syms) || ir.Syms[in.B] != mid {
+		return nil
+	}
+	return mrb.undefinedLocalErr(recv, mid)
+}
+
+// undefinedLocalErr is the NameError of a variable-like call of mid.
+func (mrb *MrbState) undefinedLocalErr(recv Value, mid MrbSym) error {
+	exc := mrb.newExc(mrb.nameError, "undefined local variable or method '"+mrb.Name(mid)+"' for "+mrb.describeForError(recv))
+	_ = mrb.IVSet(exc, mrb.Intern("@name"), SymbolValue(mid))
+	_ = mrb.IVSet(exc, mrb.Intern("@receiver"), recv)
+	return mrb.rubyError(exc.basic())
+}
+
 // noSuperErr is the NoMethodError of a super in mid that finds no method.
 func (mrb *MrbState) noSuperErr(recv Value, mid MrbSym, args []Value) error {
 	err := mrb.noMethodErrArgs(recv, mid, args)
@@ -623,7 +695,7 @@ func (mrb *MrbState) describeForError(v Value) string {
 		return "main"
 	}
 	if v.Identical(mrb.topSelf) {
-		return "main:Object"
+		return "main"
 	}
 	return "an instance of " + mrb.ClassName(mrb.ObjClass(v))
 }

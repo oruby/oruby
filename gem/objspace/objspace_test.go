@@ -32,7 +32,7 @@ func TestObjSpace(t *testing.T) {
 		raise "big_str memsize" unless ObjectSpace.memsize_of(big_str) > ObjectSpace.memsize_of(small_str) + 900
 
 		ary = Array.new(50, "a")
-		raise "ary memsize" unless ObjectSpace.memsize_of(ary) >= 50 * 16
+		raise "ary memsize" unless ObjectSpace.memsize_of(ary) >= 50 * 8
 
 		h = { "a" => 1, "b" => 2 }
 		raise "hash memsize" unless ObjectSpace.memsize_of(h) > 48
@@ -124,7 +124,7 @@ func TestObjSpaceCDataMemsizeHook(t *testing.T) {
 	_, err := mrb.Eval(`
 		require "objspace"
 		sz = ObjectSpace.memsize_of($sized)
-		raise "expected memsize >= 4096, got #{sz}" unless sz >= 4096 + 48
+		raise "expected memsize >= 4096, got #{sz}" unless sz >= 4096 + 40
 	`)
 	if err != nil {
 		t.Fatalf("CData Memsize hook test failed: %v", err)

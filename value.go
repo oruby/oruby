@@ -5,15 +5,106 @@ package oruby
 // #include "go-mrb.h"
 import "C"
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"reflect"
 	"runtime"
 	"strconv"
 	"unsafe"
 )
+
+// 64-bit MRB_WORD_BOXING layout (see mruby/include/mruby/boxing_word.h & internal.h).
+const (
+	wbNil          uintptr = 0
+	wbFalse        uintptr = 4
+	wbTrue         uintptr = 12
+	wbUndef        uintptr = 20
+	wbFixnumShift  uint    = 1
+	wbFixnumFlag   uintptr = 1
+	wbFixnumMask   uintptr = 1
+	wbFixnumMin    int64   = -(1 << 62)
+	wbFixnumMax    int64   = (1 << 62) - 1
+	wbFloatFlag    uintptr = 2
+	wbFloatMask    uintptr = 3
+	wbFloatPZero   uintptr = 0x02
+	wbFloatNZero   uintptr = 0x06
+	wbFloatPInf    uintptr = 0x0a
+	wbFloatNInf    uintptr = 0x0e
+	wbFloatSentMax uintptr = 0x0e
+	wbFloatExpMin  uint64  = 768
+	wbFloatExpMax  uint64  = 1279
+	wbFloatAddend  uint64  = 0xf000000000000000
+	wbSymbolShift  uint    = 32
+	wbSymbolFlag   uintptr = 0x1c
+	wbSymbolMask   uintptr = 0x1f
+	wbImmMask      uintptr = 0x07
+)
+
+func (v Value) isImmediate() bool {
+	w := uintptr(v.v.w)
+	return (w&wbImmMask) != 0 || w == wbNil
+}
+
+func (v Value) isHeapObj() bool {
+	w := uintptr(v.v.w)
+	return w != wbNil && (w&wbImmMask) == 0
+}
+
+func (v Value) isFixnum() bool { return (uintptr(v.v.w) & wbFixnumMask) == wbFixnumFlag }
+func (v Value) isUndef() bool  { return uintptr(v.v.w) == wbUndef }
+func wbPtr(w uintptr) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&w))
+}
+
+func (v Value) heapType() Type { return Type(*(*uint8)(unsafe.Add(wbPtr(uintptr(v.v.w)), 8))) }
+
+func wbDecodeFloat(w uintptr) float64 {
+	if w > wbFloatSentMax {
+		return math.Float64frombits(bits.RotateLeft64(uint64(w), 61) + wbFloatAddend)
+	}
+	switch w {
+	case wbFloatPZero:
+		return 0.0
+	case wbFloatNZero:
+		return math.Copysign(0.0, -1.0)
+	case wbFloatPInf:
+		return math.Inf(1)
+	default:
+		return math.Inf(-1)
+	}
+}
+
+func wbEncodeFloatInline(f float64) (uintptr, bool) {
+	b := math.Float64bits(f)
+	exp := (b >> 52) & 0x7ff
+	if exp == 0 {
+		if b == 0 {
+			return wbFloatPZero, true
+		}
+		if b == 0x8000000000000000 {
+			return wbFloatNZero, true
+		}
+		return 0, false
+	}
+	if exp == 0x7ff {
+		if b == 0x7ff0000000000000 {
+			return wbFloatPInf, true
+		}
+		if b == 0xfff0000000000000 {
+			return wbFloatNInf, true
+		}
+		return 0, false
+	}
+	if exp >= wbFloatExpMin && exp <= wbFloatExpMax {
+		w := uintptr(bits.RotateLeft64(b-wbFloatAddend, 3))
+		if w > wbFloatSentMax {
+			return w, true
+		}
+	}
+	return 0, false
+}
 
 type Type uint32
 
@@ -61,7 +152,7 @@ const MrbTTHasBasic = MrbTTFree
 
 // HasBasic returns true if value is RBasic object
 func (v Value) HasBasic() bool {
-	return !MrbImmediateP(v)
+	return v.isHeapObj()
 }
 
 func checkType(valueType, mustBeType Type) {
@@ -73,34 +164,32 @@ func checkType(valueType, mustBeType Type) {
 // Int returns direct integer from value.
 // Suported types are Fixnum, Symbol, Bool as 0 or 1 and Float truncated
 func (v Value) Int() int {
+	return int(v.Int64())
+}
+
+// Int64 returns int64 from value
+func (v Value) Int64() int64 {
+	if v.isFixnum() {
+		return int64(uintptr(v.v.w)) >> wbFixnumShift
+	}
 	switch v.Type() {
 	case MrbTTInteger:
-		return int(int64(binary.NativeEndian.Uint64(v.v.value[:])))
+		return int64(C._mrb_integer(v.v))
 	case MrbTTSymbol:
-		return int(v.Symbol())
+		return int64(v.Symbol())
 	case MrbTTFalse:
 		return 0
 	case MrbTTTrue:
 		return 1
 	case MrbTTFloat:
-		return int(C._mrb_float(v.v))
+		return int64(C._mrb_float(v.v))
 	default:
 		panic("value can't be convertend directly to int, try using oruby state functions like to_i")
 	}
 }
 
-// Int64 returns int64 from value
-func (v Value) Int64() int64 {
-	return int64(v.Int())
-}
-
 func (v Value) unsafePtr() unsafe.Pointer {
-	var u struct {
-		_ [0]uintptr
-		b [8]byte
-	}
-	u.b = v.v.value
-	return *(*unsafe.Pointer)(unsafe.Pointer(&u.b))
+	return wbPtr(uintptr(v.v.w))
 }
 
 // RStringMem returns the raw byte pointer and length of a Ruby String value without CGO calls.
@@ -174,13 +263,20 @@ func (v Value) Bool() bool { return v.Type() != C.MRB_TT_FALSE }
 // Uintptr returns uintptr from value
 func (v Value) Uintptr() uintptr { return uintptr(C._mrb_cptr(v.Value().v)) }
 
-// Float64 returns int from value
+// Float64 returns float64 from value
 func (v Value) Float64() float64 {
+	w := uintptr(v.v.w)
+	if (w & wbFloatMask) == wbFloatFlag {
+		return wbDecodeFloat(w)
+	}
+	if v.isFixnum() {
+		return float64(int64(w) >> wbFixnumShift)
+	}
 	switch v.Type() {
 	case MrbTTFloat:
-		return math.Float64frombits(binary.NativeEndian.Uint64(v.v.value[:]))
+		return float64(C._mrb_float(v.v))
 	case MrbTTInteger:
-		return float64(int64(binary.NativeEndian.Uint64(v.v.value[:])))
+		return float64(C._mrb_integer(v.v))
 	case MrbTTFalse:
 		return 0.0
 	case MrbTTTrue:
@@ -193,7 +289,7 @@ func (v Value) Float64() float64 {
 // Symbol returns symbol from value
 func (v Value) Symbol() MrbSym {
 	checkType(v.Type(), MrbTTSymbol)
-	return MrbSym(binary.NativeEndian.Uint32(v.v.value[:4]))
+	return MrbSym(uintptr(v.v.w) >> wbSymbolShift)
 }
 
 // Freeze sets value as frozen
@@ -229,7 +325,7 @@ func MrbType(v MrbValue) Type { return v.Type() }
 
 // Pointer returns direct pointer from value without CGO overhead
 func (v Value) Pointer() uintptr {
-	return uintptr(binary.NativeEndian.Uint64(v.v.value[:]))
+	return uintptr(v.v.w)
 }
 
 // MrbPtr return pointer in oruby value without CGO overhead
@@ -242,7 +338,7 @@ func MrbFloat(v MrbValue) float64 { return float64(C._mrb_float(v.Value().v)) }
 func MrbDouble(v MrbValue) float64 { return float64(C._mrb_float(v.Value().v)) }
 
 // MrbFixnum return integer from value
-func MrbFixnum(v MrbValue) int { return int(C._mrb_fixnum(v.Value().v)) }
+func MrbFixnum(v MrbValue) int { return int(C._mrb_integer(v.Value().v)) }
 
 // MrbSymbol returns symbol from value
 func MrbSymbol(v MrbValue) MrbSym { return MrbSym(C._mrb_symbol(v.Value().v)) }
@@ -296,7 +392,7 @@ func MrbTest(v MrbValue) bool { return v.Type() != C.MRB_TT_FALSE }
 
 // MrbImmediateP checks Immediate value
 func MrbImmediateP(x MrbValue) bool {
-	return MrbType(x) <= C.MRB_TT_CPTR
+	return x.Value().isImmediate()
 }
 
 // FixnumP checks if value is Fixnum
@@ -340,13 +436,10 @@ func (mrb *MrbState) Test(v MrbValue) bool { return v.Type() != C.MRB_TT_FALSE }
 
 // FloatValue float to oruby value
 func (mrb *MrbState) FloatValue(f float64) Value {
-	if f != f {
-		return Value{C.mrb_float_value(mrb.p, C.mrb_float(f))}
+	if w, ok := wbEncodeFloatInline(f); ok {
+		return Value{C.mrb_value{w: C.uintptr_t(w)}}
 	}
-	var cv C.mrb_value
-	cv.tt = C.MRB_TT_FLOAT
-	binary.NativeEndian.PutUint64(cv.value[:], math.Float64bits(f))
-	return Value{cv}
+	return Value{C.mrb_float_value(mrb.p, C.mrb_float(f))}
 }
 
 // StringValue float to oruby value
@@ -373,50 +466,35 @@ func (mrb *MrbState) FloatPool(f float64) Value { return mrb.FloatValue(f) }
 
 // FixnumValue converts int to Value without CGO overhead
 func (mrb *MrbState) FixnumValue(n int) Value {
-	var cv C.mrb_value
-	cv.tt = C.MRB_TT_INTEGER
-	binary.NativeEndian.PutUint64(cv.value[:], uint64(int64(n)))
-	return Value{cv}
+	if int64(n) >= wbFixnumMin && int64(n) <= wbFixnumMax {
+		return Value{C.mrb_value{w: C.uintptr_t((uintptr(n) << wbFixnumShift) | wbFixnumFlag)}}
+	}
+	return Value{C.mrb_int_value(mrb.p, C.mrb_int(n))}
 }
 
 // MrbFixnumValue fixnum value without CGO overhead
 func MrbFixnumValue(i int) Value {
-	var cv C.mrb_value
-	cv.tt = C.MRB_TT_INTEGER
-	binary.NativeEndian.PutUint64(cv.value[:], uint64(int64(i)))
-	return Value{cv}
+	return Value{C.mrb_value{w: C.uintptr_t((uintptr(i) << wbFixnumShift) | wbFixnumFlag)}}
 }
 
 // WrapSpecialObject wraps a lightweight Go object pool slot ID into a Value without CGO overhead
 func WrapSpecialObject(id uintptr) Value {
-	var cv C.mrb_value
-	cv.tt = C.MRB_TT_OBJECT
-	binary.NativeEndian.PutUint64(cv.value[:], uint64(id))
-	return Value{cv}
+	return Value{C.mrb_value{w: C.uintptr_t(id)}}
 }
 
 // WrapSpecialHash wraps a lightweight Go hash pool slot ID into a Value without CGO overhead
 func WrapSpecialHash(id uintptr) Value {
-	var cv C.mrb_value
-	cv.tt = C.MRB_TT_HASH
-	binary.NativeEndian.PutUint64(cv.value[:], uint64(id))
-	return Value{cv}
+	return Value{C.mrb_value{w: C.uintptr_t(id)}}
 }
 
 // MrbSymbolValue MigrateTo from symbol without CGO overhead
 func MrbSymbolValue(i MrbSym) Value {
-	var cv C.mrb_value
-	cv.tt = C.MRB_TT_SYMBOL
-	binary.NativeEndian.PutUint32(cv.value[:4], uint32(i))
-	return Value{cv}
+	return Value{C.mrb_value{w: C.uintptr_t((uintptr(i) << wbSymbolShift) | wbSymbolFlag)}}
 }
 
 // SymbolValue converts MrbSym to Value without CGO overhead
 func (mrb *MrbState) SymbolValue(sym MrbSym) Value {
-	var cv C.mrb_value
-	cv.tt = C.MRB_TT_SYMBOL
-	binary.NativeEndian.PutUint32(cv.value[:4], uint32(sym))
-	return Value{cv}
+	return Value{C.mrb_value{w: C.uintptr_t((uintptr(sym) << wbSymbolShift) | wbSymbolFlag)}}
 }
 
 // mrbObjValue converts a C object pointer to a Ruby value.
@@ -424,16 +502,7 @@ func mrbObjValue(p unsafe.Pointer) Value {
 	if p == nil {
 		return nilValue
 	}
-	var u struct {
-		_ [0]uintptr
-		p unsafe.Pointer
-	}
-	u.p = p
-	// MRB_OBJECT_HEADER stores the type in the low byte after the class pointer.
-	var value C.mrb_value
-	value.tt = C.enum_mrb_vtype(*(*uint8)(unsafe.Add(p, unsafe.Sizeof(p))))
-	value.value = *(*[8]byte)(unsafe.Pointer(&u.p))
-	return Value{value}
+	return Value{C.mrb_value{w: C.uintptr_t(uintptr(p))}}
 }
 
 // MrbObjValue value form oruby object. In Go object must provide MrbValue interface,
@@ -441,6 +510,9 @@ func mrbObjValue(p unsafe.Pointer) Value {
 func MrbObjValue(p interface{}) (Value, error) {
 	switch v := p.(type) {
 	case int:
+		if int64(v) < wbFixnumMin || int64(v) > wbFixnumMax {
+			return nilValue, ERangeError("integer %d too big for a Fixnum; use mrb.Int64Value", v)
+		}
 		return MrbFixnumValue(v), nil
 	case int8:
 		return MrbFixnumValue(int(v)), nil
@@ -449,6 +521,9 @@ func MrbObjValue(p interface{}) (Value, error) {
 	case int32:
 		return MrbFixnumValue(int(v)), nil
 	case int64:
+		if v < wbFixnumMin || v > wbFixnumMax {
+			return nilValue, ERangeError("integer %d too big for a Fixnum; use mrb.Int64Value", v)
+		}
 		return MrbFixnumValue(int(v)), nil
 	case uint8:
 		return MrbFixnumValue(int(v)), nil
@@ -459,7 +534,7 @@ func MrbObjValue(p interface{}) (Value, error) {
 	case uint, uint64:
 		// no state to make a Bignum in: fixnum range only
 		u := reflect.ValueOf(v).Uint()
-		if u > math.MaxInt64 {
+		if u > uint64(wbFixnumMax) {
 			return nilValue, ERangeError("integer %d too big for a Fixnum; use mrb.Uint64Value", u)
 		}
 		return MrbFixnumValue(int(u)), nil
@@ -507,14 +582,10 @@ func Int64(i int64) Value {
 
 // BoolValue from boolean without CGO overhead
 func (mrb *MrbState) BoolValue(b bool) Value {
-	var cv C.mrb_value
 	if b {
-		cv.tt = C.MRB_TT_TRUE
-	} else {
-		cv.tt = C.MRB_TT_FALSE
+		return Value{C.mrb_value{w: C.uintptr_t(wbTrue)}}
 	}
-	binary.NativeEndian.PutUint64(cv.value[:], 1)
-	return Value{cv}
+	return Value{C.mrb_value{w: C.uintptr_t(wbFalse)}}
 }
 
 // Predefined helper values

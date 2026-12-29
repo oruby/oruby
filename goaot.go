@@ -11,7 +11,6 @@ package oruby
 import "C"
 import (
 	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -200,11 +199,6 @@ type aotIntrinsicSlot struct {
 	flag   bool             // optional per-intrinsic runtime flag (e.g. EscapeUtils.html_secure)
 	way0   uint32           // index of the first of the two method cache entries of (cls, mid), fixed for the slot
 }
-
-var (
-	aotFixnumTemplate = Value{C.mrb_fixnum_value(0)}
-	aotFloatTemplate  = Value{C.mrb_float_value(nil, 0)}
-)
 
 type aotState struct {
 	breakClass        RClass
@@ -544,6 +538,17 @@ func aotMethodCacheWay0(cls *C.struct_RClass, mid C.mrb_sym) uint32 {
 	return group + 2*(hash&(C.ORUBY_MC_GROUP_SIZE/2-1))
 }
 
+// aotMCMethod reconstructs mrb_method_t from the packed mrb_cache_entry layout
+// (mruby fbcaf682b).
+func aotMCMethod(mc *C.struct_mrb_cache_entry) C.mrb_method_t {
+	return C.mrb_method_t{flags: mc.flags, as: mc.as}
+}
+
+// aotMCEquals compares a packed mrb_cache_entry against an mrb_method_t.
+func aotMCEquals(mc *C.struct_mrb_cache_entry, expected C.mrb_method_t) bool {
+	return mc.flags == expected.flags && mc.as == expected.as
+}
+
 // AotIntrinsicOK checks in pure Go (zero cgo calls) that calling the registered
 // intrinsic slot on recv will resolve to the exact original extension method
 // with no monkey-patching, singleton override, subclass, prepend, or refinement.
@@ -583,11 +588,11 @@ func (mrb *MrbState) AotIntrinsicOK(id AotIntrinsicID, recv Value) bool {
 	way0 := aotMethodCacheWay0(s.cls, s.mid)
 	mc0 := &mrb.p.cache[way0]
 	if mc0.c == s.cls && mc0.mid == s.mid {
-		return mc0.m == s.method
+		return aotMCEquals(mc0, s.method)
 	}
 	mc1 := &mrb.p.cache[way0+1]
 	if mc1.c == s.cls && mc1.mid == s.mid {
-		return mc1.m == s.method
+		return aotMCEquals(mc1, s.method)
 	}
 	return false
 }
@@ -622,32 +627,47 @@ func (mrb *MrbState) AotStringBytes(v Value) ([]byte, bool) {
 	return unsafe.Slice(p, n), true
 }
 
-// AotInt extracts a Fixnum Value's int64 payload in pure Go without cgo.
+// AotInt extracts an Integer Value's int64 payload (Fixnum in pure Go,
+// heap RInteger via C).
 func AotInt(v Value) int64 {
-	return int64(binary.NativeEndian.Uint64(v.v.value[:]))
+	if v.isFixnum() {
+		return int64(uintptr(v.v.w)) >> wbFixnumShift
+	}
+	return int64(C._mrb_integer(v.v))
 }
 
-// AotFixnum builds a Fixnum Value in pure Go without cgo.
+// AotFixnum builds a Fixnum Value in pure Go without cgo (caller guarantees
+// n is within [wbFixnumMin, wbFixnumMax]).
 func AotFixnum(n int64) Value {
-	v := aotFixnumTemplate
-	binary.NativeEndian.PutUint64(v.v.value[:], uint64(n))
-	return v
+	return Value{C.mrb_value{w: C.uintptr_t((uintptr(n) << wbFixnumShift) | wbFixnumFlag)}}
+}
+
+// AotIntValue builds an Integer Value, using inline Fixnum when in range and
+// allocating a heap RInteger otherwise.
+func (mrb *MrbState) AotIntValue(n int64) Value {
+	if n >= wbFixnumMin && n <= wbFixnumMax {
+		return AotFixnum(n)
+	}
+	return Value{C.mrb_int_value(mrb.p, C.mrb_int(n))}
 }
 
 // AotFloat extracts a Float Value's float64 payload in pure Go without cgo.
 func AotFloat(v Value) float64 {
-	return math.Float64frombits(binary.NativeEndian.Uint64(v.v.value[:]))
+	w := uintptr(v.v.w)
+	if (w & wbFloatMask) == wbFloatFlag {
+		return wbDecodeFloat(w)
+	}
+	return float64(C._mrb_float(v.v))
 }
 
-// AotFloatValue builds a Float Value in pure Go without cgo for finite/Inf
-// values; NaN delegates to mrb.FloatValue so mruby assigns its NaN serial.
+// AotFloatValue builds a Float Value in pure Go without cgo for inline-range
+// floats, +0/-0, and +/-Inf; NaN, subnormals, and out-of-range exponents
+// delegate to mrb.FloatValue (heap RFloat).
 func (mrb *MrbState) AotFloatValue(f float64) Value {
-	if math.IsNaN(f) {
-		return mrb.FloatValue(f)
+	if w, ok := wbEncodeFloatInline(f); ok {
+		return Value{C.mrb_value{w: C.uintptr_t(w)}}
 	}
-	v := aotFloatTemplate
-	binary.NativeEndian.PutUint64(v.v.value[:], math.Float64bits(f))
-	return v
+	return mrb.FloatValue(f)
 }
 
 // AotFloatCanRun reports whether float-specialized Go code may run (no Float
@@ -792,11 +812,11 @@ func (mrb *MrbState) AotCompiledMethodOK(recv Value, mid MrbSym, slot int) bool 
 	way0 := aotMethodCacheWay0(oc, cmid)
 	mc0 := &mrb.p.cache[way0]
 	if mc0.c == oc && mc0.mid == cmid {
-		return mc0.m == expected
+		return aotMCEquals(mc0, expected)
 	}
 	mc1 := &mrb.p.cache[way0+1]
 	if mc1.c == oc && mc1.mid == cmid {
-		return mc1.m == expected
+		return aotMCEquals(mc1, expected)
 	}
 	// Cold cache: warm mruby's method cache once so subsequent calls stay 0-cgo, 0-alloc.
 	return mrb.aotCacheMatchSlow(oc, cmid, expected)
@@ -1049,10 +1069,7 @@ func (mrb *MrbState) aotDispatch(mode int, recv Value, mid MrbSym, tc unsafe.Poi
 	if tc == nil {
 		argv = append(argv, nilValue)
 	} else {
-		var ptr C.mrb_value
-		ptr.tt = C.MRB_TT_CPTR
-		*(*unsafe.Pointer)(unsafe.Pointer(&ptr)) = tc
-		argv = append(argv, Value{ptr})
+		argv = append(argv, Value{C.mrb_cptr_value(mrb.p, tc)})
 	}
 	argv = append(argv, args...)
 	v := Value{C._aot_funcall(mrb.p, recv.v, C.mrb_sym(mrb.aot.symDispatch), C.mrb_int(len(argv)), valuesPtr(argv), blk.v)}
@@ -1223,6 +1240,7 @@ func (mrb *MrbState) aotConstGetSlow(cref *AotCref, sym MrbSym, canCache bool, k
 				cc.irep = key
 				cc.sym = C.mrb_sym(sym)
 				cc.value = v.v
+				cc.scope = nil
 			}
 			return mrb.aotProtect(v)
 		}
@@ -1242,6 +1260,7 @@ func (mrb *MrbState) aotConstGetSlow(cref *AotCref, sym MrbSym, canCache bool, k
 			cc.irep = key
 			cc.sym = C.mrb_sym(sym)
 			cc.value = v.v
+			cc.scope = nil
 		}
 		return v
 	}
@@ -1268,7 +1287,7 @@ func (mrb *MrbState) AotConstGet(cx *AotCtx, sym MrbSym) Value {
 		key = (*C.struct_mrb_irep)(unsafe.Pointer(baseCls))
 		h = aotConstHash(uintptr(unsafe.Pointer(key)), uintptr(sym))
 		cc := &mrb.p.const_cache[h]
-		if cc.irep == key && cc.sym == C.mrb_sym(sym) {
+		if cc.irep == key && cc.sym == C.mrb_sym(sym) && cc.scope == nil {
 			return mrb.aotProtect(Value{cc.value})
 		}
 	}
@@ -1312,23 +1331,28 @@ func (mrb *MrbState) AotNewEnv(n int, up *AotEnv) *AotEnv {
 	return &AotEnv{R: unsafe.Slice((*Value)(unsafe.Pointer(ptr)), n), Ary: ary, Up: up, Root: unsafe.Pointer(mrb.p.root_c)}
 }
 
+// aotPollNeeded reports whether a signal/timeout/thread poll or trace hook is active.
+func (mrb *MrbState) aotPollNeeded() bool {
+	return (*C.struct_oruby_mrb_state)(unsafe.Pointer(mrb.p)).vm_poll_pending != 0 || mrb.p.code_fetch_hook != nil
+}
+
 // AotHasHook reports whether an asynchronous VM hook (thread preemption,
 // Thread#raise, Thread#kill, Timeout, or OS signal) is armed.
 func (mrb *MrbState) AotHasHook() bool {
-	return mrb.p.code_fetch_hook != nil
+	return mrb.aotPollNeeded()
 }
 
 // AotNeedBackEdge reports whether a loop back-edge needs to trim the GC
 // arena or service an armed VM hook.
 func (mrb *MrbState) AotNeedBackEdge(ai int32) bool {
-	return int32(mrb.p.gc.arena_idx) > ai+64 || mrb.p.code_fetch_hook != nil
+	return int32(mrb.p.gc.arena_idx) > ai+64 || mrb.aotPollNeeded()
 }
 
 // AotHookPending reports whether a hook is armed: a signal, a Timeout deadline
 // or a thread switch waits for the next instruction. A typed integer loop
 // (compiler/intloop.go) leaves for the generic loop, which services it.
 func (mrb *MrbState) AotHookPending() bool {
-	return mrb.p.code_fetch_hook != nil
+	return mrb.aotPollNeeded()
 }
 
 // AotIntCanRun reports whether integer-specialized code may run on the
@@ -1358,7 +1382,7 @@ func (mrb *MrbState) AotBackEdge(ai int32, env *AotEnv) bool {
 	if int32(mrb.p.gc.arena_idx) > ai+64 {
 		C._aot_arena_reset(mrb.p, C.int(ai), env.Ary.v)
 	}
-	if mrb.p.code_fetch_hook != nil {
+	if mrb.aotPollNeeded() {
 		C._aot_poll(mrb.p)
 		return mrb.p.exc != nil
 	}
@@ -1384,7 +1408,7 @@ func (mrb *MrbState) AotWB(env *AotEnv) {
 // AotWBVal runs GC write barrier for env register file only when v is a heap
 // object and env.Ary is black. Immediate values skip the check entirely.
 func (mrb *MrbState) AotWBVal(env *AotEnv, v Value) {
-	if v.v.tt <= C.MRB_TT_CPTR || env == nil || env.Ary.Pointer() <= 65536 {
+	if v.isImmediate() || env == nil || env.Ary.Pointer() <= 65536 {
 		return
 	}
 	up := aotObjPtr(env.Ary)
@@ -1401,7 +1425,7 @@ func (mrb *MrbState) AotProtectRegs(ai int32, r []Value) bool {
 	for _, v := range r {
 		mrb.aotProtect(v)
 	}
-	if mrb.p.code_fetch_hook != nil {
+	if mrb.aotPollNeeded() {
 		C._aot_poll(mrb.p)
 		return mrb.p.exc != nil
 	}
@@ -1617,7 +1641,7 @@ func (mrb *MrbState) aotDirect(recv Value, mid MrbSym, args []Value, blk Value, 
 	if st == nil || st.depth >= aotMaxDirectDepth || mrb.hasFastArgs {
 		return nilValue, nil, false
 	}
-	if blk.v.tt != C.MRB_TT_FALSE && blk.v.tt != C.MRB_TT_PROC {
+	if !blk.IsNil() && !blk.IsProc() {
 		return nilValue, nil, false // needs to_proc conversion
 	}
 	idx, owner, fastVal, _, _, hit := mrb.aotMethodIdxFromCache(recv, mid, fcall)
@@ -1661,7 +1685,7 @@ func (mrb *MrbState) aotDirect(recv Value, mid MrbSym, args []Value, blk Value, 
 			args, kw = args[:len(args)-1], false
 		}
 	}
-	if mrb.p.code_fetch_hook != nil {
+	if mrb.aotPollNeeded() {
 		C._aot_poll(mrb.p)
 		if mrb.p.exc != nil {
 			return nilValue, mrb.aotExc(), true
@@ -1711,7 +1735,7 @@ func (mrb *MrbState) aotDirect(recv Value, mid MrbSym, args []Value, blk Value, 
 // aotBlockOf is the block data of a compiled block Proc, or nil.
 func (mrb *MrbState) aotBlockOf(blk Value) *aotBlockData {
 	st := mrb.aot
-	if blk.v.tt == C.MRB_TT_PROC && blk.Pointer() > 65536 {
+	if blk.IsProc() && blk.Pointer() > 65536 {
 		p := uintptr(aotObjPtr(blk))
 		if e := &st.procCache[aotProcSlot(p)]; e.p == p {
 			return e.bd
@@ -1734,7 +1758,7 @@ func (mrb *MrbState) aotYieldDirect(blk Value, args []Value) (res Value, err err
 	if bd == nil {
 		return nilValue, nil, false
 	}
-	if mrb.p.code_fetch_hook != nil {
+	if mrb.aotPollNeeded() {
 		C._aot_poll(mrb.p)
 		if mrb.p.exc != nil {
 			return nilValue, mrb.aotExc(), true
@@ -2011,7 +2035,7 @@ func (mrb *MrbState) AotHashGet(hash, key Value) Value {
 	if aotSimpleHashKey(key) && hash.Type() == MrbTTHash && hash.Pointer() > 65536 {
 		// a larger table: look up directly (nothing here can raise); a missing
 		// key of a hash with a default goes the long way
-		if v := (Value{C._aot_hash_fetch_raw(mrb.p, hash.v, key.v)}); v.v.tt != C.MRB_TT_UNDEF {
+		if v := (Value{C._aot_hash_fetch_raw(mrb.p, hash.v, key.v)}); !v.isUndef() {
 			return mrb.aotProtect(v)
 		}
 		flags := *(*uint32)(unsafe.Add(aotObjPtr(hash), 8)) >> 12
@@ -2279,9 +2303,9 @@ func (mrb *MrbState) AotChillString(s Value) {
 	C.aot_chill_string(s.v)
 }
 
-// AotIsNil is nil check without C call (MRB_NO_BOXING layout)
+// AotIsNil is nil check without C call (MRB_WORD_BOXING layout)
 func (v Value) AotIsNil() bool {
-	return v.v.tt == C.MRB_TT_FALSE && binary.NativeEndian.Uint64(v.v.value[:]) == 0
+	return uintptr(v.v.w) == wbNil
 }
 
 // AotProtect protects heap value in GC arena in pure Go (zero cgo unless
@@ -2292,12 +2316,12 @@ func (mrb *MrbState) AotProtect(v Value) {
 
 // AotIsPlainArray returns true if v is an instance of Array (not subclass)
 func (mrb *MrbState) AotIsPlainArray(v Value) bool {
-	return v.v.tt == C.MRB_TT_ARRAY && (*C.struct_RBasic)(v.unsafePtr()).c == mrb.p.array_class
+	return v.isHeapObj() && v.heapType() == MrbTTArray && (*C.struct_RBasic)(v.unsafePtr()).c == mrb.p.array_class
 }
 
 // AotIsPlainHash returns true if v is an instance of Hash (not subclass)
 func (mrb *MrbState) AotIsPlainHash(v Value) bool {
-	return v.v.tt == C.MRB_TT_HASH && (*C.struct_RBasic)(v.unsafePtr()).c == mrb.p.hash_class
+	return v.isHeapObj() && v.heapType() == MrbTTHash && (*C.struct_RBasic)(v.unsafePtr()).c == mrb.p.hash_class
 }
 
 // AotF64 converts IEEE754 bits to float64 (exact float literals)
@@ -2305,7 +2329,7 @@ func AotF64(bits uint64) float64 { return math.Float64frombits(bits) }
 
 // AotKeyP implements OP_KEY_P
 func (mrb *MrbState) AotKeyP(kdict Value, sym MrbSym) Value {
-	if kdict.v.tt != C.MRB_TT_HASH {
+	if !kdict.IsHash() {
 		return False
 	}
 	key := MrbSymbolValue(sym)

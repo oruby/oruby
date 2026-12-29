@@ -131,12 +131,12 @@ static mrb_value d_int_zero_p(mrb_state *mrb, mrb_value self) { return mrb_bool_
 static mrb_value d_int_pred(mrb_state *mrb, mrb_value self) {
   mrb_int v = mrb_integer(self);
   if (v == MRB_INT_MIN) return mrb_funcall_id(mrb, self, MRB_OPSYM(sub), 1, mrb_fixnum_value(1));
-  return mrb_fixnum_value(v - 1);
+  return mrb_int_value(mrb, v - 1);
 }
 static mrb_value d_int_uminus(mrb_state *mrb, mrb_value self) {
   mrb_int v = mrb_integer(self);
   if (v == MRB_INT_MIN) return mrb_funcall_id(mrb, mrb_fixnum_value(0), MRB_OPSYM(sub), 1, self);
-  return mrb_fixnum_value(-v);
+  return mrb_int_value(mrb, -v);
 }
 static mrb_bool p_flo_self(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
   return argc == 0 && mrb_nil_p(blk) && mrb_float_p(self);
@@ -417,7 +417,7 @@ static mrb_bool eiter_step(mrb_state *mrb, eiter *it) {
     return eiter_hash_step(mrb, it);
   case EK_RANGE:
     if (it->done) return FALSE;
-    it->val = mrb_fixnum_value(it->cur);
+    it->val = mrb_int_value(mrb, it->cur);
     it->has_val = TRUE;
     if (it->cur == it->last) it->done = TRUE;
     else it->cur++;
@@ -786,7 +786,7 @@ static mrb_value d_int_times(mrb_state *mrb, mrb_value self) {
   mrb_int n = mrb_integer(self);
   int ai = mrb_gc_arena_save(mrb);
   for (mrb_int i = 0; i < n; i++) {
-    mrb_yield(mrb, blk, mrb_fixnum_value(i));
+    mrb_yield(mrb, blk, mrb_int_value(mrb, i));
     if ((i & 63) == 63) mrb_gc_arena_restore(mrb, ai);
   }
   return self;
@@ -801,7 +801,7 @@ static mrb_value d_int_upto(mrb_state *mrb, mrb_value self) {
   mrb_int lim = mrb_integer(mrb_get_argv(mrb)[0]);
   int ai = mrb_gc_arena_save(mrb);
   for (mrb_int i = beg; i <= lim; i++) {
-    mrb_yield(mrb, blk, mrb_fixnum_value(i));
+    mrb_yield(mrb, blk, mrb_int_value(mrb, i));
     if ((i & 63) == 63) mrb_gc_arena_restore(mrb, ai);
     if (i == lim) break;
   }
@@ -813,7 +813,7 @@ static mrb_value d_int_downto(mrb_state *mrb, mrb_value self) {
   mrb_int lim = mrb_integer(mrb_get_argv(mrb)[0]);
   int ai = mrb_gc_arena_save(mrb);
   for (mrb_int i = beg; i >= lim; i--) {
-    mrb_yield(mrb, blk, mrb_fixnum_value(i));
+    mrb_yield(mrb, blk, mrb_int_value(mrb, i));
     if ((i & 63) == 63) mrb_gc_arena_restore(mrb, ai);
     if (i == lim) break;
   }
@@ -917,7 +917,7 @@ static mrb_value d_ary_tally(mrb_state *mrb, mrb_value self) {
   for (mrb_int i = 0; i < RARRAY_LEN(self); i++) {
     mrb_value e = RARRAY_PTR(self)[i];
     mrb_value c = mrb_hash_fetch(mrb, h, e, mrb_fixnum_value(0));
-    mrb_hash_set(mrb, h, e, mrb_integer_p(c) ? mrb_fixnum_value(mrb_integer(c) + 1)
+    mrb_hash_set(mrb, h, e, mrb_integer_p(c) ? mrb_int_value(mrb, mrb_integer(c) + 1)
                                              : mrb_funcall_id(mrb, c, MRB_OPSYM(add), 1, mrb_fixnum_value(1)));
   }
   return h;
@@ -974,7 +974,7 @@ static mrb_value d_ary_inject(mrb_state *mrb, mrb_value self) {
              !(mrb->bop_redefined & (1u << MRB_BOP_ADD))) {
       mrb_int r;
       if (mrb_int_add_overflow(mrb_integer(memo), mrb_integer(e), &r)) memo = mrb_funcall_id(mrb, memo, op, 1, e);
-      else memo = mrb_fixnum_value(r);
+      else memo = mrb_int_value(mrb, r);
     }
     else {
       memo = mrb_funcall_argv(mrb, memo, op, 1, &e);
@@ -1026,7 +1026,7 @@ static mrb_value enum_sum(mrb_state *mrb, mrb_value self, int kind) {
       n = r;
       if ((++n_it & 63) == 0) mrb_gc_arena_restore(mrb, ai);
     }
-    v = mrb_fixnum_value(n);
+    v = mrb_int_value(mrb, n);
   }
   /* Floats (and the Integers among them) */
   if (!have_e) have_e = sum_next(mrb, &it, blk, sym, &e);
@@ -1631,16 +1631,17 @@ static int64_t elem_hash(mrb_state *mrb, mrb_value e) {
   if (mrb_symbol_p(h)) return -1; /* :cycle */
   if (!mrb_integer_p(h)) {
     if (!mrb_bigint_p(h) && mrb_respond_to(mrb, h, MRB_SYM(to_int))) h = mrb_funcall_id(mrb, h, MRB_SYM(to_int), 0);
-    if (!mrb_integer_p(h)) h = mrb_funcall_id(mrb, h, MRB_OPSYM(and), 1, mrb_fixnum_value((mrb_int)HASH_MASK));
+    if (!mrb_integer_p(h)) h = mrb_funcall_id(mrb, h, MRB_OPSYM(and), 1, mrb_int_value(mrb, (mrb_int)HASH_MASK));
     if (!mrb_integer_p(h)) return 0;
   }
-  return (int64_t)((uint64_t)mrb_integer(h) & HASH_MASK);
+  uint64_t u = (uint64_t)mrb_integer(h);
+  return (int64_t)((u ^ (u >> 30)) & HASH_MASK);
 }
 
 static mrb_value hash_result(mrb_state *mrb, hash_stack *st, uint64_t h, mrb_bool cycle) {
   st->depth--;
   if (cycle) return st->depth > 0 ? mrb_symbol_value(MRB_SYM(cycle)) : mrb_fixnum_value(0);
-  return mrb_fixnum_value((mrb_int)h);
+  return mrb_int_value(mrb, (mrb_int)h);
 }
 
 /* h for a sequence of values: core_ext's Array#hash */
@@ -1746,7 +1747,7 @@ static mrb_value struct_new_c(mrb_state *mrb, mrb_value klass) {
   mrb_value obj = mrb_funcall_id(mrb, klass, MRB_SYM(allocate), 0);
   mrb_value n = mrb_iv_get(mrb, klass, MRB_SYM(__oruby_nmembers));
   if (mrb_integer_p(n) && mrb_integer(n) > 0) {
-    mrb_value av[2] = {mrb_fixnum_value(mrb_integer(n) - 1), mrb_nil_value()};
+    mrb_value av[2] = {mrb_int_value(mrb, mrb_integer(n) - 1), mrb_nil_value()};
     mrb_funcall_argv(mrb, obj, MRB_OPSYM(aset), 2, av);
   }
   mrb_funcall_with_block(mrb, obj, MRB_SYM(initialize), RARRAY_LEN(args), RARRAY_PTR(args), blk);

@@ -1538,8 +1538,8 @@ func aotMathLog10(x float64) (float64, bool) { if x < 0 { return 0, false }; ret
 
 func aotInt(v oruby.Value) int64 { return oruby.AotInt(v) }
 
-func aotSetInt(v oruby.Value, i int64) oruby.Value {
-	return oruby.AotFixnum(i)
+func aotSetInt(mrb *oruby.MrbState, i int64) oruby.Value {
+	return mrb.AotIntValue(i)
 }
 
 func aotAddII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
@@ -1551,7 +1551,7 @@ func aotAddII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
 	if (x^z)&(y^z) < 0 {
 		return a, false
 	}
-	return aotSetInt(a, z), true
+	return mrb.AotIntValue(z), true
 }
 
 func aotSubII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
@@ -1563,7 +1563,7 @@ func aotSubII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
 	if (x^y)&(x^z) < 0 {
 		return a, false
 	}
-	return aotSetInt(a, z), true
+	return mrb.AotIntValue(z), true
 }
 
 func aotMulII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
@@ -1572,13 +1572,13 @@ func aotMulII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
 	}
 	x, y := aotInt(a), aotInt(b)
 	if x == 0 || y == 0 {
-		return aotSetInt(a, 0), true
+		return aotSetInt(mrb, 0), true
 	}
 	z := x * y
 	if z/y != x || (x == -1 && y == aotMinInt) || (y == -1 && x == aotMinInt) {
 		return a, false
 	}
-	return aotSetInt(a, z), true
+	return mrb.AotIntValue(z), true
 }
 
 func aotDivII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
@@ -1593,7 +1593,7 @@ func aotDivII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
 	if x%y != 0 && (x < 0) != (y < 0) {
 		q--
 	}
-	return aotSetInt(a, q), true
+	return mrb.AotIntValue(q), true
 }
 
 func aotModII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
@@ -1608,7 +1608,7 @@ func aotModII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
 	if m != 0 && (m < 0) != (y < 0) {
 		m += y
 	}
-	return aotSetInt(a, m), true
+	return mrb.AotIntValue(m), true
 }
 
 // Integer bit operations: both operands Integer, the core methods (the
@@ -1617,19 +1617,19 @@ func aotAndII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
 	if a.Type() != oruby.MrbTTInteger || b.Type() != oruby.MrbTTInteger || mrb.AotIntBitOpsRedefined() {
 		return a, false
 	}
-	return aotSetInt(a, aotInt(a)&aotInt(b)), true
+	return mrb.AotIntValue(aotInt(a) & aotInt(b)), true
 }
 func aotOrII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
 	if a.Type() != oruby.MrbTTInteger || b.Type() != oruby.MrbTTInteger || mrb.AotIntBitOpsRedefined() {
 		return a, false
 	}
-	return aotSetInt(a, aotInt(a)|aotInt(b)), true
+	return mrb.AotIntValue(aotInt(a) | aotInt(b)), true
 }
 func aotXorII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
 	if a.Type() != oruby.MrbTTInteger || b.Type() != oruby.MrbTTInteger || mrb.AotIntBitOpsRedefined() {
 		return a, false
 	}
-	return aotSetInt(a, aotInt(a)^aotInt(b)), true
+	return aotSetInt(mrb, aotInt(a)^aotInt(b)), true
 }
 func aotShlII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
 	if a.Type() != oruby.MrbTTInteger || b.Type() != oruby.MrbTTInteger || mrb.AotIntBitOpsRedefined() {
@@ -1640,7 +1640,7 @@ func aotShlII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
 		return a, false
 	}
 	if z := x << uint(y); z>>uint(y) == x {
-		return aotSetInt(a, z), true
+		return aotSetInt(mrb, z), true
 	}
 	return a, false
 }
@@ -1652,7 +1652,7 @@ func aotShrII(mrb *oruby.MrbState, a, b oruby.Value) (oruby.Value, bool) {
 	if y < 0 || y > 63 {
 		return a, false
 	}
-	return aotSetInt(a, aotInt(a)>>uint(y)), true
+	return aotSetInt(mrb, aotInt(a)>>uint(y)), true
 }
 func aotCmpII(mrb *oruby.MrbState, a, b oruby.Value) (int64, int64, bool) {
 	if mrb.AotIntOpsRedefined() || a.Type() != oruby.MrbTTInteger || b.Type() != oruby.MrbTTInteger {
@@ -1861,7 +1861,7 @@ func aotOpLength(mrb *oruby.MrbState, self, recv oruby.Value, sym oruby.MrbSym, 
 	}
 	if mrb.AotCoreOK(strSlot, recv) {
 		if n, ok := mrb.AotStrLen(recv); ok {
-			return oruby.AotFixnum(n), nil
+			return mrb.AotIntValue(n), nil
 		}
 	} else if mrb.AotCoreOK(arySlot, recv) {
 		return oruby.AotFixnum(int64(mrb.AotAryLen(recv))), nil
@@ -1940,7 +1940,7 @@ func aotOpGetbyte(mrb *oruby.MrbState, self, recv, idx oruby.Value, sym oruby.Mr
 	if idx.Type() == oruby.MrbTTInteger && mrb.AotCoreOK(oruby.AotCoreStrGetbyte, recv) {
 		if bv, isInt, ok := mrb.AotStrGetbyte(recv, aotInt(idx)); ok {
 			if isInt {
-				return oruby.AotFixnum(bv), nil
+				return mrb.AotIntValue(bv), nil
 			}
 			return mrb.NilValue(), nil
 		}
@@ -1951,7 +1951,7 @@ func aotOpGetbyte(mrb *oruby.MrbState, self, recv, idx oruby.Value, sym oruby.Mr
 func aotOpOrd(mrb *oruby.MrbState, self, recv oruby.Value, sym oruby.MrbSym) (oruby.Value, error) {
 	if mrb.AotCoreOK(oruby.AotCoreStrOrd, recv) {
 		if cv, ok := mrb.AotStrOrd(recv); ok {
-			return oruby.AotFixnum(cv), nil
+			return mrb.AotIntValue(cv), nil
 		}
 	}
 	return mrb.AotCall0(self, recv, sym, false)
@@ -3658,7 +3658,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 
 	emitTypedFlush := func(tb *typedBlockLoop, prefix string) {
 		for _, u := range tb.writtenUpvars {
-			e.w("\t\t\tenv.R[%d] = oruby.AotFixnum(%s%d)\n", u, prefix, u)
+			e.w("\t\t\tenv.R[%d] = mrb.AotIntValue(%s%d)\n", u, prefix, u)
 		}
 	}
 
@@ -3751,7 +3751,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 					e.w("\t\tfor _i := _ti; ; _i++ {\n")
 					e.w("\t\t\tif _excl { if _i >= _end { break } } else { if _i > _end { break } }\n")
 					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
-					e.w("\t\t\t_y0 := oruby.AotFixnum(_i)\n")
+					e.w("\t\t\t_y0 := mrb.AotIntValue(_i)\n")
 					e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "", loopLabel, nl, hb)
 					e.w("\t\t\tif !_excl && _i == _end { break }\n\t\t}\n")
 				})
@@ -3764,7 +3764,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 					e.w("\t\tfor _i := _beg; ; _i++ {\n")
 					e.w("\t\t\tif _excl { if _i >= _end { break } } else { if _i > _end { break } }\n")
 					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
-					e.w("\t\t\t_y0 := oruby.AotFixnum(_i)\n")
+					e.w("\t\t\t_y0 := mrb.AotIntValue(_i)\n")
 					e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "", loopLabel, nl, hb)
 					e.w("\t\t\tif !_excl && _i == _end { break }\n\t\t}\n")
 				})
@@ -3777,7 +3777,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 			e.w("\t\tvar _ea [1]oruby.Value\n\t\tfor _i := _beg; ; _i++ {\n")
 			e.w("\t\t\tif _excl { if _i >= _end { break } } else { if _i > _end { break } }\n")
 			e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
-			e.w("\t\t\t_ea[0] = oruby.AotFixnum(_i)\n")
+			e.w("\t\t\t_ea[0] = mrb.AotIntValue(_i)\n")
 			e.w("\t\t\tif _, err = %s(mrb, self, _ea[:], mrb.NilValue(), cx, env); err != nil {\n\t\t\t\tbreak\n\t\t\t}\n", child)
 			e.w("\t\t\tif !_excl && _i == _end { break }\n\t\t}\n")
 			finishFallback("nil", false)
@@ -3815,7 +3815,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 					e.w("\t\t\t\t_snap%d = _uv%d\n", u, u)
 				}
 				e.emitTypedBlockBody(tb, site, []string{"aotInt(_src[_i])"}, "_bvI", deoptLbl)
-				e.w("\t\t\t\t_dst[_i] = oruby.AotFixnum(_bvI)\n\t\t\t}\n")
+				e.w("\t\t\t\t_dst[_i] = mrb.AotIntValue(_bvI)\n\t\t\t}\n")
 				e.w("\t\t\tmrb.AotArySetLen(_res, len(_src))\n")
 				emitTypedFlush(tb, "_uv")
 				e.w("\t\t\t_typedDone = true\n")
@@ -3988,15 +3988,15 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 				}
 				e.emitTypedBlockBody(tb, site, []string{"aotInt(_src[_i])"}, "_bvI", deoptLbl)
 				e.w("\t\t\t\tif _zI, _zok := aotIntAdd64(_accI, _bvI); _zok { _accI = _zI } else {\n")
-				e.w("\t\t\t\t\t_acc = fastAdd(mrb, oruby.AotFixnum(_accI), oruby.AotFixnum(_bvI))\n")
+				e.w("\t\t\t\t\t_acc = fastAdd(mrb, mrb.AotIntValue(_accI), mrb.AotIntValue(_bvI))\n")
 				emitTypedFlush(tb, "_uv")
 				e.w("\t\t\t\t\tif mrb.HasExc() { err = mrb.AotErr(); _typedDone = true } else { _ti = _i + 1 }\n")
 				e.w("\t\t\t\t\tgoto %s_skip_snap\n\t\t\t\t}\n", deoptLbl)
 				e.w("\t\t\t}\n")
-				e.w("\t\t\t_acc = oruby.AotFixnum(_accI)\n")
+				e.w("\t\t\t_acc = mrb.AotIntValue(_accI)\n")
 				emitTypedFlush(tb, "_uv")
 				e.w("\t\t\t_typedDone = true\n")
-				e.w("\t\t%s:\n\t\t\tif !_typedDone {\n\t\t\t\t_acc = oruby.AotFixnum(_accI)\n", deoptLbl)
+				e.w("\t\t%s:\n\t\t\tif !_typedDone {\n\t\t\t\t_acc = mrb.AotIntValue(_accI)\n", deoptLbl)
 				emitTypedFlush(tb, "_snap")
 				e.w("\t\t\t}\n\t\t%s_skip_snap:\n\t\t}\n", deoptLbl)
 				e.w("\t\tif !_typedDone {\n")
@@ -4069,10 +4069,10 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 				}
 				e.emitTypedBlockBody(tb, site, []string{"_accI", "aotInt(_src[_i])"}, "_accI", deoptLbl)
 				e.w("\t\t\t}\n")
-				e.w("\t\t\t_acc = oruby.AotFixnum(_accI)\n")
+				e.w("\t\t\t_acc = mrb.AotIntValue(_accI)\n")
 				emitTypedFlush(tb, "_uv")
 				e.w("\t\t\t_typedDone = true\n")
-				e.w("\t\t%s:\n\t\t\tif !_typedDone {\n\t\t\t\t_acc = oruby.AotFixnum(_accI)\n", deoptLbl)
+				e.w("\t\t%s:\n\t\t\tif !_typedDone {\n\t\t\t\t_acc = mrb.AotIntValue(_accI)\n", deoptLbl)
 				emitTypedFlush(tb, "_snap")
 				e.w("\t\t\t}\n\t\t}\n")
 				e.w("\t\tif !_typedDone {\n")
@@ -4199,7 +4199,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 					e.w("\t\tfor _i := _ti; _i < _n; _i++ {\n")
 					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
 					if m1 > 0 {
-						e.w("\t\t\t_y0 := oruby.AotFixnum(_i)\n")
+						e.w("\t\t\t_y0 := mrb.AotIntValue(_i)\n")
 						e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "", loopLabel, nl, hb)
 					} else {
 						e.emitInlinedBlock(site, childUnit, 0, hasEnter, nil, "", loopLabel, nl, hb)
@@ -4215,7 +4215,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 					e.w("\t\tfor _i := int64(0); _i < _n; _i++ {\n")
 					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
 					if m1 > 0 {
-						e.w("\t\t\t_y0 := oruby.AotFixnum(_i)\n")
+						e.w("\t\t\t_y0 := mrb.AotIntValue(_i)\n")
 						e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "", loopLabel, nl, hb)
 					} else {
 						e.emitInlinedBlock(site, childUnit, 0, hasEnter, nil, "", loopLabel, nl, hb)
@@ -4230,7 +4230,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 		} else {
 			e.w("\t\tvar _ea [1]oruby.Value\n\t\tfor _i := int64(0); _i < _n; _i++ {\n")
 			e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
-			e.w("\t\t\t_ea[0] = oruby.AotFixnum(_i)\n")
+			e.w("\t\t\t_ea[0] = mrb.AotIntValue(_i)\n")
 			e.w("\t\t\tif _, err = %s(mrb, self, _ea[:], mrb.NilValue(), cx, env); err != nil {\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n", child)
 			finishFallback("nil", false)
 		}
@@ -4286,7 +4286,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 					e.w("\t\tfor _i := _ti; _i %s _lim; %s {\n", cmp, inc)
 					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
 					if m1 > 0 {
-						e.w("\t\t\t_y0 := oruby.AotFixnum(_i)\n")
+						e.w("\t\t\t_y0 := mrb.AotIntValue(_i)\n")
 						e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "", loopLabel, nl, hb)
 					} else {
 						e.emitInlinedBlock(site, childUnit, 0, hasEnter, nil, "", loopLabel, nl, hb)
@@ -4302,7 +4302,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 					e.w("\t\tfor _i := _beg; _i %s _lim; %s {\n", cmp, inc)
 					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
 					if m1 > 0 {
-						e.w("\t\t\t_y0 := oruby.AotFixnum(_i)\n")
+						e.w("\t\t\t_y0 := mrb.AotIntValue(_i)\n")
 						e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "", loopLabel, nl, hb)
 					} else {
 						e.emitInlinedBlock(site, childUnit, 0, hasEnter, nil, "", loopLabel, nl, hb)
@@ -4317,7 +4317,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 		} else {
 			e.w("\t\tvar _ea [1]oruby.Value\n\t\tfor _i := _beg; _i %s _lim; %s {\n", cmp, inc)
 			e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
-			e.w("\t\t\t_ea[0] = oruby.AotFixnum(_i)\n")
+			e.w("\t\t\t_ea[0] = mrb.AotIntValue(_i)\n")
 			e.w("\t\t\tif _, err = %s(mrb, self, _ea[:], mrb.NilValue(), cx, env); err != nil {\n\t\t\t\tbreak\n\t\t\t}\n", child)
 			e.w("\t\t\tif _i == _lim { break }\n\t\t}\n")
 			finishFallback(fmt.Sprintf("[]oruby.Value{r[%d]}", nx.A+1), false)
@@ -4342,7 +4342,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 				e.w("\t\t\tfor _i := _beg; _i <= _lim; {\n")
 				e.w("\t\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
 				if m1 > 0 {
-					e.w("\t\t\t\t_y0 := oruby.AotFixnum(_i)\n")
+					e.w("\t\t\t\t_y0 := mrb.AotIntValue(_i)\n")
 					e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "", loopLabel, nl, hb)
 				} else {
 					e.emitInlinedBlock(site, childUnit, 0, hasEnter, nil, "", loopLabel, nl, hb)
@@ -4357,7 +4357,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 				e.w("\t\t\tfor _i := _beg; _i >= _lim; {\n")
 				e.w("\t\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
 				if m1 > 0 {
-					e.w("\t\t\t\t_y0 := oruby.AotFixnum(_i)\n")
+					e.w("\t\t\t\t_y0 := mrb.AotIntValue(_i)\n")
 					e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "", loopLabel, nl, hb)
 				} else {
 					e.emitInlinedBlock(site, childUnit, 0, hasEnter, nil, "", loopLabel, nl, hb)
@@ -4376,12 +4376,12 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 		} else {
 			e.w("\t\tvar _ea [1]oruby.Value\n\t\tif _step > 0 {\n\t\t\tfor _i := _beg; _i <= _lim; {\n")
 			e.w("\t\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
-			e.w("\t\t\t\t_ea[0] = oruby.AotFixnum(_i)\n")
+			e.w("\t\t\t\t_ea[0] = mrb.AotIntValue(_i)\n")
 			e.w("\t\t\t\tif _, err = %s(mrb, self, _ea[:], mrb.NilValue(), cx, env); err != nil {\n\t\t\t\t\tbreak\n\t\t\t\t}\n", child)
 			e.w("\t\t\t\tif _i > (1<<63-1)-_step { break }\n\t\t\t\t_i += _step\n\t\t\t}\n")
 			e.w("\t\t} else {\n\t\t\tfor _i := _beg; _i >= _lim; {\n")
 			e.w("\t\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
-			e.w("\t\t\t\t_ea[0] = oruby.AotFixnum(_i)\n")
+			e.w("\t\t\t\t_ea[0] = mrb.AotIntValue(_i)\n")
 			e.w("\t\t\t\tif _, err = %s(mrb, self, _ea[:], mrb.NilValue(), cx, env); err != nil {\n\t\t\t\t\tbreak\n\t\t\t\t}\n", child)
 			e.w("\t\t\t\tif _i < (-1<<63)-_step { break }\n\t\t\t\t_i += _step\n\t\t\t}\n\t\t}\n")
 			if argc == 1 {
@@ -4632,8 +4632,8 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 			// Integer operands and no overflow in the open (aotCmpII, the 64-bit op and
 			// aotSetInt are all small enough to be inlined); everything else, bignums
 			// and other types included, is the generic helper
-			e.w("	{\n\t\t_done := false\n\t\tif _x, _y, _ok := aotCmpII(mrb, r[%d], r[%d]); _ok {\n\t\t\tif _z, _o := %s(_x, _y); _o {\n\t\t\t\tr[%d] = aotSetInt(r[%d], _z)\n\t\t\t\t_done = true\n\t\t\t}\n\t\t}\n\t\tif !_done {\n\t\t\tr[%d] = %s(mrb, r[%d], r[%d])\n\t\t\t%s\n\t\t}\n\t}\n",
-				a, a+1, op64, a, a, a, slow, a, a+1, e.chk(idx))
+			e.w("	{\n\t\t_done := false\n\t\tif _x, _y, _ok := aotCmpII(mrb, r[%d], r[%d]); _ok {\n\t\t\tif _z, _o := %s(_x, _y); _o {\n\t\t\t\tr[%d] = aotSetInt(mrb, _z)\n\t\t\t\t_done = true\n\t\t\t}\n\t\t}\n\t\tif !_done {\n\t\t\tr[%d] = %s(mrb, r[%d], r[%d])\n\t\t\t%s\n\t\t}\n\t}\n",
+				a, a+1, op64, a, a, slow, a, a+1, e.chk(idx))
 			break
 		}
 		e.w("\tif _z, _ok := %s(mrb, r[%d], r[%d]); _ok {\n\t\tr[%d] = _z\n\t} else {\n\t\tr[%d] = %s(mrb, r[%d], r[%d])\n\t\t%s\n\t}\n",
@@ -4648,7 +4648,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		if ins.Op == OpSUBI || ins.Op == OpSUBILV {
 			op64, slow = "aotIntSub64", "fastSub"
 		}
-		e.w("\t{\n\t\t_done := false\n\t\tif _x := r[%d]; _x.Type() == oruby.MrbTTInteger && !mrb.AotIntOpsRedefined() {\n\t\t\tif _z, _o := %s(aotInt(_x), %d); _o {\n\t\t\t\tr[%d] = aotSetInt(_x, _z)\n\t\t\t\t_done = true\n\t\t\t}\n\t\t}\n\t\tif !_done {\n\t\t\tr[%d] = %s(mrb, r[%d], mrb.FixnumValue(%d))\n\t\t\t%s\n\t\t}\n\t}\n",
+		e.w("\t{\n\t\t_done := false\n\t\tif _x := r[%d]; _x.Type() == oruby.MrbTTInteger && !mrb.AotIntOpsRedefined() {\n\t\t\tif _z, _o := %s(aotInt(_x), %d); _o {\n\t\t\t\tr[%d] = aotSetInt(mrb, _z)\n\t\t\t\t_done = true\n\t\t\t}\n\t\t}\n\t\tif !_done {\n\t\t\tr[%d] = %s(mrb, r[%d], mrb.FixnumValue(%d))\n\t\t\t%s\n\t\t}\n\t}\n",
 			a, op64, imm, a, a, slow, a, imm, e.chk(idx))
 
 	case OpEQ, OpLT, OpLE, OpGT, OpGE:
@@ -4743,7 +4743,13 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpARGARY:
 		stack := e.argaryRegisters(ins.B)
 		kd := (ins.B >> 4) & 1
-		if kd == 1 {
+		if g.pure() {
+			third := "_"
+			if kd == 1 {
+				third = fmt.Sprintf("r[%d]", a+2)
+			}
+			e.w("\tr[%d], r[%d], %s, err = mrb.AotArgAry(%s, %d)\n\t%s\n", a, a+1, third, stack, ins.B, e.errChk(idx))
+		} else if kd == 1 {
 			e.w("\tr[%d], r[%d], r[%d] = mrb.AotArgAry(%s, %d)\n", a, a+1, a+2, stack, ins.B)
 		} else {
 			e.w("\tr[%d], r[%d], _ = mrb.AotArgAry(%s, %d)\n", a, a+1, stack, ins.B)

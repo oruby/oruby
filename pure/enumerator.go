@@ -198,6 +198,10 @@ func (mrb *MrbState) initEnumerator() {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
+			// (mruby's Array#combination and the like answer nil: MRI counts)
+			if v.IsNil() && combinations[d.mid] != 0 && d.obj.Type() == MrbTTArray && len(d.args) > 0 && d.args[0].IsInt() {
+				return mrb.IntValueBig(combinationCount(combinations[d.mid], int64(len(d.obj.ary().slice())), d.args[0].Int()))
+			}
 			return v
 		case d.mid == mrb.Intern("times") && d.obj.IsInteger():
 			if d.obj.Int() < 0 {

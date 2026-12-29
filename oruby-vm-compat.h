@@ -55,6 +55,10 @@ oruby_chilled_mutation(mrb_state *mrb, struct RBasic *obj)
 
 /* A method-table entry that changes the visibility of an inherited method. */
 #define ORUBY_METHOD_VISIBILITY_ONLY (1u << 27)
+/* Method table alloc flags (mrb_mt_tbl.alloc bits 28 and 27; bits 30..29 are
+   MRB_MT_READONLY_BIT and MRB_MT_FROZEN_BIT). */
+#define ORUBY_MT_SORTED_BIT    (1 << 28)
+#define ORUBY_MT_OWNED_ROM_BIT (1 << 27)
 void oruby_set_inherited_visibility(mrb_state *, struct RClass *, mrb_sym, uint32_t);
 struct RClass *oruby_visibility_owner(mrb_state *, struct RClass *, struct RClass *, mrb_sym);
 mrb_value mrb_mod_eqq(mrb_state *, mrb_value);
@@ -93,6 +97,8 @@ struct oruby_mrb_state {
   struct orb_aot_frame_state *aot_frames;
   const struct RProc *aot_original_call_proc;
   mrb_bool bt_atexit;
+  volatile uint8_t vm_poll_pending;
+  void (*vm_poll_fn)(mrb_state *mrb);
 };
 mrb_value oruby_gc_heap_stats(mrb_state *, mrb_value);
 mrb_value oruby_gc_total_allocated_objects(mrb_state *, mrb_value);

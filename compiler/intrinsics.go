@@ -138,14 +138,14 @@ func (g *CodeGen) emitGoExtIntrinsic(e *unitEmitter, idx int, a uint32, recv, sy
 		if n == 1 {
 			e.w("\tif _b, _ok := mrb.AotStringBytes(%s); _ok && mrb.AotIntrinsicOK(oruby.AotIntrinsicXXH64, %s) {\n", list[0], recv)
 			e.w("\t\t_h := goextxxhash.XXH64(_b, 0)\n")
-			e.w("\t\tif _h <= 1<<63-1 {\n\t\t\tr[%d] = oruby.AotFixnum(int64(_h))\n\t\t} else {\n\t\t\tr[%d] = mrb.Uint64Value(_h)\n\t\t}\n", a, a)
+			e.w("\t\tif _h <= 1<<62-1 {\n\t\t\tr[%d] = oruby.AotFixnum(int64(_h))\n\t\t} else {\n\t\t\tr[%d] = mrb.Uint64Value(_h)\n\t\t}\n", a, a)
 			e.w("\t} else {\n")
 			e.w("\t\tr[%d], err = mrb.AotCall1(self, %s, %s, %s, false)\n\t\t%s\n", a, recv, symVar, list[0], e.errChk(idx))
 			e.w("\t}\n")
 		} else {
 			e.w("\tif _b, _ok := mrb.AotStringBytes(%s); _ok && %s.Type() == oruby.MrbTTInteger && mrb.AotIntrinsicOK(oruby.AotIntrinsicXXH64, %s) {\n", list[0], list[1], recv)
 			e.w("\t\t_h := goextxxhash.XXH64(_b, uint64(aotInt(%s)))\n", list[1])
-			e.w("\t\tif _h <= 1<<63-1 {\n\t\t\tr[%d] = oruby.AotFixnum(int64(_h))\n\t\t} else {\n\t\t\tr[%d] = mrb.Uint64Value(_h)\n\t\t}\n", a, a)
+			e.w("\t\tif _h <= 1<<62-1 {\n\t\t\tr[%d] = oruby.AotFixnum(int64(_h))\n\t\t} else {\n\t\t\tr[%d] = mrb.Uint64Value(_h)\n\t\t}\n", a, a)
 			e.w("\t} else {\n")
 			e.w("\t\tr[%d], err = mrb.AotCall(self, %s, %s, []oruby.Value{%s, %s}, mrb.NilValue(), false, false)\n\t\t%s\n", a, recv, symVar, list[0], list[1], e.errChk(idx))
 			e.w("\t}\n")

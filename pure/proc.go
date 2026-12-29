@@ -25,6 +25,8 @@ const (
 	// procNesting marks a proc that opens a lexical class/module nesting entry
 	// (class/module/class<<obj via OpEXEC, or class_eval/instance_eval with a string).
 	procNesting = 1 << 23
+	// procShareSvar: a method that uses its caller's $~ (__share_svar)
+	procShareSvar = 1 << 24
 	// procInPE marks an RProc embedded in a procEnv (recycled with its REnv
 	// as a pair into freePE rather than freeProcs).
 	procInPE = 1 << 21

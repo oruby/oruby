@@ -220,7 +220,7 @@ func (mrb *MrbState) initRange() {
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			if err := br.run(func() error {
 				for i := r.beg.Int(); r.end.IsNil() || i <= end; i++ {
-					if _, err := br.call1(IntValue(i)); err != nil {
+					if _, err := br.call1(mrb.FixnumValue(i)); err != nil {
 						return err
 					}
 				}
@@ -231,7 +231,7 @@ func (mrb *MrbState) initRange() {
 			return self
 		}
 		for i := r.beg.Int(); r.end.IsNil() || i <= end; i++ {
-			if _, ok := mrb.yieldOrRaise(blk, IntValue(i)); !ok {
+			if _, ok := mrb.yieldOrRaise(blk, mrb.FixnumValue(i)); !ok {
 				return nilValue
 			}
 		}

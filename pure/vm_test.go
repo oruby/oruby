@@ -6307,6 +6307,486 @@ r << [3, 4].each_slice(1).map { |a,| a }
 p r
 `, `[[1, 2], [3, 4], [1, 2], 5, 6, [5, 0, nil], [6, 1, nil], [:k, 1], [:k, 1], [0, nil], [1, nil], [[1, 2]], ArgumentError, [8], [[8, 9]], 3, [3, 4]]
 `},
+	// super in a block goes up from the method it is written in, whatever self and
+	// class instance_eval, instance_exec or define_method run the block with
+	{"super-in-instance-eval", `
+class A; def m(*x) = [:A, *x]; def n(*x)=[:An,*x]; end
+class B < A
+  def m(*x) = instance_eval { super(*x) }
+  define_method(:n) { |*x| [1].map { |y| instance_exec(y) { |z| super(*x, z) } } }
+end
+class C < A
+  def m(x) = instance_exec { [1].each { return super }; 0 }
+  def n(*r); r = 1..3; super; end
+end
+class D < A
+  define_method(:m) { |x| instance_eval { [self.class, super(x)] } }
+  def n(x) = [2].map { |y| tap { break super(y) } }
+end
+class E < B; alias q m; def m(*x) = [:E, instance_eval { q(*x) }]; end
+p B.new.m(1), B.new.n(2), C.new.m(3), C.new.n(9), D.new.m(4), D.new.n(5), E.new.m(6)
+class G < A; def m(*r); r = nil; super; end; def n(a, *r, b); r = [7]; a = 0; super; end; end
+p G.new.m(1), G.new.n(1, 2, 3)
+class H < A; def self.x = instance_exec { define_method(:m) { |*a| super(*a) } }; x; end
+p H.new.m(1)
+module M; def m(*x) = instance_eval { [:M, super(*x)] }; end
+class I < A; prepend M; def m(*x) = [:I, *instance_eval { super(*x) }]; end
+p I.new.m(1)
+S = Class.new(A) { def m(*x) = [1, 2].each_with_object([]) { |i, acc| instance_exec { acc << super(*x) } } }
+p S.new.m(0)
+o = A.new; def o.m(*x) = instance_eval { super(*x) } ; p o.m(1)
+`, `[:A, 1]
+[[:An, 2, 1]]
+[:A, 3]
+[:An, 1, 2, 3]
+[D, [:A, 4]]
+[[:An, 2]]
+[:E, [:A, 6]]
+[:A]
+[:An, 0, 7, 3]
+[:A, 1]
+[:M, [:I, :A, 1]]
+[[:A, 0], [:A, 0]]
+[:A, 1]
+`},
+	// what the code generator of mruby d64ef91 needs: Hash#__empty?, the NOP a redo
+	// jumps to, *rest assigned something else before a bare super, |a=1, *b|
+	{"bytecode-of-mruby-d64ef91", `
+def t(name)
+  r = begin; yield.inspect; rescue Exception => e; "#{e.class}: #{e.message}"; end
+  puts "#{name} => #{r}"
+end
+class A; def m(*x) = [:A, *x]; end
+class B < A
+  def m(*x) = instance_eval { super(*x) }
+end
+class B2 < A
+  def m(x) = instance_exec { super }
+end
+class B3 < A
+  def m(*r); r = 1..3; super; end
+end
+def rk(h) = (return 1, **h)
+def blk1 = yield([1, 2])
+def rd; n=0; r=[]; [1].each { begin; n+=1; redo if n<3; r<<n; ensure; r<<:e; end }; r; end
+t("super instance_eval") { B.new.m(1) }
+t("zsuper instance_exec") { B2.new.m(1) }
+t("zsuper reassigned rest") { B3.new.m(9) }
+t("empty dsplat") { rk({}) }
+t("dsplat") { [1, **{a: 1}] }
+t("blk opt+rest") { blk1 { |a=1, *b| [a,b] } }
+t("redo ensure") { rd }
+
+n=0;r=[]
+[1].each { begin; n+=1; redo if n<3; r<<n; ensure; r<<:e; end }
+p r
+`, `super instance_eval => [:A, 1]
+zsuper instance_exec => [:A, 1]
+zsuper reassigned rest => [:A, 1, 2, 3]
+empty dsplat => [1]
+dsplat => [1, {a: 1}]
+blk opt+rest => [[1, 2], []]
+redo ensure => [:e, :e, 3, :e]
+[:e, :e, 3, :e]
+`},
+	// an #each that yields several values: MRI packs them for most methods
+	{"enum-yield-values", `
+class P2; include Enumerable; def each; yield 3,1; yield 1,2; self; end; end
+%i[group_by sort_by min_by max_by partition minmax_by map flat_map select filter reject find detect find_index sum uniq to_h filter_map take_while drop_while count any? all? none? one?].each do |m|
+  next if m.end_with?("0") || %i[to_set sort min max].include?(m)
+  got = []
+  {l1: ->(x){got << [x]; x}, l2: ->(x,y){got << [x,y]; y}, lo: ->(x,y=9){got << [x,y];y}, ls: ->(*x){got << x;x}, lr: ->(x,*y){got << [x,y];x}, p1: proc{|x|got << [x]; x}, p2: proc{|x,y| got << [x,y]; y}, ps: proc{|*x|got << x; x}, p1c: proc{|x,|got << [x]; x}}.each do |n,b|
+    got.clear
+    begin; P2.new.send(m,&b); rescue Exception => e; got << e.class; end
+    puts "#{m} #{n} #{got.inspect}"
+  end
+end
+`, `group_by l1 [[[3, 1]], [[1, 2]]]
+group_by l2 [[3, 1], [1, 2]]
+group_by lo [[3, 1], [1, 2]]
+group_by ls [[[3, 1]], [[1, 2]]]
+group_by lr [[3, [1]], [1, [2]]]
+group_by p1 [[[3, 1]], [[1, 2]]]
+group_by p2 [[3, 1], [1, 2]]
+group_by ps [[[3, 1]], [[1, 2]]]
+group_by p1c [[3], [1]]
+sort_by l1 [[[3, 1]], [[1, 2]]]
+sort_by l2 [[3, 1], [1, 2]]
+sort_by lo [[3, 1], [1, 2]]
+sort_by ls [[[3, 1]], [[1, 2]]]
+sort_by lr [[3, [1]], [1, [2]]]
+sort_by p1 [[[3, 1]], [[1, 2]]]
+sort_by p2 [[3, 1], [1, 2]]
+sort_by ps [[[3, 1]], [[1, 2]]]
+sort_by p1c [[3], [1]]
+min_by l1 [[[3, 1]], [[1, 2]]]
+min_by l2 [[3, 1], [1, 2]]
+min_by lo [[3, 1], [1, 2]]
+min_by ls [[[3, 1]], [[1, 2]]]
+min_by lr [[3, [1]], [1, [2]]]
+min_by p1 [[[3, 1]], [[1, 2]]]
+min_by p2 [[3, 1], [1, 2]]
+min_by ps [[[3, 1]], [[1, 2]]]
+min_by p1c [[3], [1]]
+max_by l1 [[[3, 1]], [[1, 2]]]
+max_by l2 [[3, 1], [1, 2]]
+max_by lo [[3, 1], [1, 2]]
+max_by ls [[[3, 1]], [[1, 2]]]
+max_by lr [[3, [1]], [1, [2]]]
+max_by p1 [[[3, 1]], [[1, 2]]]
+max_by p2 [[3, 1], [1, 2]]
+max_by ps [[[3, 1]], [[1, 2]]]
+max_by p1c [[3], [1]]
+partition l1 [[[3, 1]], [[1, 2]]]
+partition l2 [[3, 1], [1, 2]]
+partition lo [[3, 1], [1, 2]]
+partition ls [[[3, 1]], [[1, 2]]]
+partition lr [[3, [1]], [1, [2]]]
+partition p1 [[[3, 1]], [[1, 2]]]
+partition p2 [[3, 1], [1, 2]]
+partition ps [[[3, 1]], [[1, 2]]]
+partition p1c [[3], [1]]
+minmax_by l1 [[[3, 1]], [[1, 2]]]
+minmax_by l2 [[3, 1], [1, 2]]
+minmax_by lo [[3, 1], [1, 2]]
+minmax_by ls [[[3, 1]], [[1, 2]]]
+minmax_by lr [[3, [1]], [1, [2]]]
+minmax_by p1 [[[3, 1]], [[1, 2]]]
+minmax_by p2 [[3, 1], [1, 2]]
+minmax_by ps [[[3, 1]], [[1, 2]]]
+minmax_by p1c [[3], [1]]
+map l1 [ArgumentError]
+map l2 [[3, 1], [1, 2]]
+map lo [[3, 1], [1, 2]]
+map ls [[3, 1], [1, 2]]
+map lr [[3, [1]], [1, [2]]]
+map p1 [[3], [1]]
+map p2 [[3, 1], [1, 2]]
+map ps [[3, 1], [1, 2]]
+map p1c [[3], [1]]
+flat_map l1 [ArgumentError]
+flat_map l2 [[3, 1], [1, 2]]
+flat_map lo [[3, 1], [1, 2]]
+flat_map ls [[3, 1], [1, 2]]
+flat_map lr [[3, [1]], [1, [2]]]
+flat_map p1 [[3], [1]]
+flat_map p2 [[3, 1], [1, 2]]
+flat_map ps [[3, 1], [1, 2]]
+flat_map p1c [[3], [1]]
+select l1 [[[3, 1]], [[1, 2]]]
+select l2 [[3, 1], [1, 2]]
+select lo [[3, 1], [1, 2]]
+select ls [[[3, 1]], [[1, 2]]]
+select lr [[3, [1]], [1, [2]]]
+select p1 [[[3, 1]], [[1, 2]]]
+select p2 [[3, 1], [1, 2]]
+select ps [[[3, 1]], [[1, 2]]]
+select p1c [[3], [1]]
+filter l1 [[[3, 1]], [[1, 2]]]
+filter l2 [[3, 1], [1, 2]]
+filter lo [[3, 1], [1, 2]]
+filter ls [[[3, 1]], [[1, 2]]]
+filter lr [[3, [1]], [1, [2]]]
+filter p1 [[[3, 1]], [[1, 2]]]
+filter p2 [[3, 1], [1, 2]]
+filter ps [[[3, 1]], [[1, 2]]]
+filter p1c [[3], [1]]
+reject l1 [[[3, 1]], [[1, 2]]]
+reject l2 [[3, 1], [1, 2]]
+reject lo [[3, 1], [1, 2]]
+reject ls [[[3, 1]], [[1, 2]]]
+reject lr [[3, [1]], [1, [2]]]
+reject p1 [[[3, 1]], [[1, 2]]]
+reject p2 [[3, 1], [1, 2]]
+reject ps [[[3, 1]], [[1, 2]]]
+reject p1c [[3], [1]]
+find l1 [[[3, 1]]]
+find l2 [[3, 1]]
+find lo [[3, 1]]
+find ls [[[3, 1]]]
+find lr [[3, [1]]]
+find p1 [[[3, 1]]]
+find p2 [[3, 1]]
+find ps [[[3, 1]]]
+find p1c [[3]]
+detect l1 [[[3, 1]]]
+detect l2 [[3, 1]]
+detect lo [[3, 1]]
+detect ls [[[3, 1]]]
+detect lr [[3, [1]]]
+detect p1 [[[3, 1]]]
+detect p2 [[3, 1]]
+detect ps [[[3, 1]]]
+detect p1c [[3]]
+find_index l1 [ArgumentError]
+find_index l2 [[3, 1]]
+find_index lo [[3, 1]]
+find_index ls [[3, 1]]
+find_index lr [[3, [1]]]
+find_index p1 [[3]]
+find_index p2 [[3, 1]]
+find_index ps [[3, 1]]
+find_index p1c [[3]]
+sum l1 [[[3, 1]], TypeError]
+sum l2 [ArgumentError]
+sum lo [[[3, 1], 9], [[1, 2], 9]]
+sum ls [[[3, 1]], TypeError]
+sum lr [[[3, 1], []], TypeError]
+sum p1 [[[3, 1]], TypeError]
+sum p2 [[3, 1], [1, 2]]
+sum ps [[[3, 1]], TypeError]
+sum p1c [[3], [1]]
+uniq l1 [ArgumentError]
+uniq l2 [[3, 1], [1, 2]]
+uniq lo [[3, 1], [1, 2]]
+uniq ls [[3, 1], [1, 2]]
+uniq lr [[3, [1]], [1, [2]]]
+uniq p1 [[3], [1]]
+uniq p2 [[3, 1], [1, 2]]
+uniq ps [[3, 1], [1, 2]]
+uniq p1c [[3], [1]]
+to_h l1 [ArgumentError]
+to_h l2 [[3, 1], TypeError]
+to_h lo [[3, 1], TypeError]
+to_h ls [[3, 1], [1, 2]]
+to_h lr [[3, [1]], TypeError]
+to_h p1 [[3], TypeError]
+to_h p2 [[3, 1], TypeError]
+to_h ps [[3, 1], [1, 2]]
+to_h p1c [[3], TypeError]
+filter_map l1 [ArgumentError]
+filter_map l2 [[3, 1], [1, 2]]
+filter_map lo [[3, 1], [1, 2]]
+filter_map ls [[3, 1], [1, 2]]
+filter_map lr [[3, [1]], [1, [2]]]
+filter_map p1 [[3], [1]]
+filter_map p2 [[3, 1], [1, 2]]
+filter_map ps [[3, 1], [1, 2]]
+filter_map p1c [[3], [1]]
+take_while l1 [ArgumentError]
+take_while l2 [[3, 1], [1, 2]]
+take_while lo [[3, 1], [1, 2]]
+take_while ls [[3, 1], [1, 2]]
+take_while lr [[3, [1]], [1, [2]]]
+take_while p1 [[3], [1]]
+take_while p2 [[3, 1], [1, 2]]
+take_while ps [[3, 1], [1, 2]]
+take_while p1c [[3], [1]]
+drop_while l1 [[[3, 1]], [[1, 2]]]
+drop_while l2 [[3, 1], [1, 2]]
+drop_while lo [[3, 1], [1, 2]]
+drop_while ls [[[3, 1]], [[1, 2]]]
+drop_while lr [[3, [1]], [1, [2]]]
+drop_while p1 [[[3, 1]], [[1, 2]]]
+drop_while p2 [[3, 1], [1, 2]]
+drop_while ps [[[3, 1]], [[1, 2]]]
+drop_while p1c [[3], [1]]
+count l1 [ArgumentError]
+count l2 [[3, 1], [1, 2]]
+count lo [[3, 1], [1, 2]]
+count ls [[3, 1], [1, 2]]
+count lr [[3, [1]], [1, [2]]]
+count p1 [[3], [1]]
+count p2 [[3, 1], [1, 2]]
+count ps [[3, 1], [1, 2]]
+count p1c [[3], [1]]
+any? l1 [ArgumentError]
+any? l2 [[3, 1]]
+any? lo [[3, 1]]
+any? ls [[3, 1]]
+any? lr [[3, [1]]]
+any? p1 [[3]]
+any? p2 [[3, 1]]
+any? ps [[3, 1]]
+any? p1c [[3]]
+all? l1 [ArgumentError]
+all? l2 [[3, 1], [1, 2]]
+all? lo [[3, 1], [1, 2]]
+all? ls [[3, 1], [1, 2]]
+all? lr [[3, [1]], [1, [2]]]
+all? p1 [[3], [1]]
+all? p2 [[3, 1], [1, 2]]
+all? ps [[3, 1], [1, 2]]
+all? p1c [[3], [1]]
+none? l1 [ArgumentError]
+none? l2 [[3, 1]]
+none? lo [[3, 1]]
+none? ls [[3, 1]]
+none? lr [[3, [1]]]
+none? p1 [[3]]
+none? p2 [[3, 1]]
+none? ps [[3, 1]]
+none? p1c [[3]]
+one? l1 [ArgumentError]
+one? l2 [[3, 1], [1, 2]]
+one? lo [[3, 1], [1, 2]]
+one? ls [[3, 1], [1, 2]]
+one? lr [[3, [1]], [1, [2]]]
+one? p1 [[3], [1]]
+one? p2 [[3, 1], [1, 2]]
+one? ps [[3, 1], [1, 2]]
+one? p1c [[3], [1]]
+`},
+	{"mri-differences-2026-12", `
+def t(n); r = begin; yield.inspect; rescue Exception => e; "#{e.class}: #{e.message}"; end; puts "#{n}: #{r}"; end
+class PE; include Enumerable; def each; yield 3,1; yield 1,2; self; end; def pm(x)=1; private :pm; end
+t(:group_by){PE.new.group_by{|x|x}}
+t(:group_by2){PE.new.group_by{|x,y|y}}
+t(:sort_by){PE.new.sort_by{|x|x}}
+t(:sort_by2){PE.new.sort_by{|x,y|y}}
+t(:min_by){PE.new.min_by{|x|x}}
+t(:max_by){PE.new.max_by{|x|x}}
+t(:minmax_by){PE.new.minmax_by{|x|x}}
+t(:partition){PE.new.partition{|x|x==3}}
+t(:hgroup){ {a: 1}.group_by{|x|x}}
+t(:hmin){ {a: 2,b: 1}.min_by{|k,v|v}}
+t(:inject){[1,2].inject(:puts)}
+t(:inject2){[1,2].inject(:nope)}
+t(:chomp){"a\r\n".chomp("\n")}
+t(:chomp2){["a\r".chomp("\n"),"a\n\r".chomp("\n"),"a\n\n".chomp(""),"a\r\n\r\n".chomp(""),"a\n\r\n".chomp(""),"ab".chomp("b")]}
+t(:para){"a\r\n\r\nb\n\n\nc".each_line("").to_a}
+t(:para2){"a\r\n\r\nb\n\n\nc".each_line("",chomp: true).to_a}
+t(:excnil){RuntimeError.new(nil)}
+t(:excempty){RuntimeError.new("")}
+t(:excnl){RuntimeError.new("a\nb")}
+t(:excnone){RuntimeError.new}
+t(:excsame){RuntimeError.new("RuntimeError")}
+t(:excsym){[RuntimeError.new(:a).message, RuntimeError.new(:a), RuntimeError.new(4).message, RuntimeError.new([1]).inspect]}
+t(:hash){ {"+": 4, "a": 1, "a b": 2, "a?": 1, "a=": 2, "[]": 3, "@a": 1, "A": 2, "nil": 3, "!": 1} }
+t(:incl){Class.new{include 1}}
+t(:ext){Object.new.extend(1)}
+t(:prep){Class.new{prepend 1}}
+t(:step3){[1.0.step(by: 0.3, to: 2.2).to_a, (0.0..1.0).step(0.1).to_a, (0.0...1.0).step(0.1).to_a.size]}
+t(:cycle){[[1].cycle.size, [].cycle.size, [1,2].cycle(3).size, [1].cycle(-1).size]}
+t(:upto){(2**62-2).upto(2**62+1).to_a}
+t(:upto2){a=[];(2**62-2).upto(2**62+1){|x|a<<x};a}
+t(:upto3){a=[];(2**62).upto(2**62+1){|x|a<<x};a}
+t(:upto4){a=[];(2**62-2).upto(2**62-1){|x|a<<x};a}
+t(:upto5){a=[];(2**62-2).upto(Float::INFINITY){|x|a<<x; break if a.size>3};a}
+t(:upto6){a=[];(2**63-2).upto(2**63+1){|x|a<<x};a}
+t(:upto7){a=[];(2**63).upto(1){|x|a<<x};a}
+t(:downto){a=[];(-2**62+1).downto(-2**62-2){|x|a<<x};a}
+t(:downto2){a=[];(-2**62+1).downto(-2**62){|x|a<<x};a}
+t(:range){a=[];(2**62-2..).each{|x|a<<x; break if a.size>3};a}
+t(:range2){a=[];(2**62-2..2**62+1).each{|x|a<<x};a}
+class IV; def initialize; @a=1;@b=2;@c=3;end; private def instance_variables_to_inspect = [:@b,:@zz,:@a]; end
+t(:iv){IV.new.inspect.partition(' ')[2]}
+class IV2; def initialize; @a=1;end; private def instance_variables_to_inspect = []; end
+t(:iv2){IV2.new.inspect.partition(' ')[2]}
+class IV3; def initialize; @a=1;end; private def instance_variables_to_inspect = nil; end
+t(:iv3){IV3.new.inspect.partition(' ')[2]}
+class IV4; def initialize; @a=1;end; private def instance_variables_to_inspect = 3; end
+t(:iv4){IV4.new.inspect.partition(' ')[2]}
+class AL; def a;end; alias b a; end
+t(:orig){[AL.instance_method(:b).original_name, AL.new.method(:b).original_name, AL.instance_method(:a).original_name, AL.instance_method(:b).name]}
+class Pb; private def z(*)=1; end
+t(:ps){begin; Pb.new.public_send(:z,1,a: 2); rescue NoMethodError=>e; [e.args,e.name]; end}
+t(:empty){h={}; [1,**h]}
+t(:empty2){h={a: 1}; [1,**h]}
+t(:blk){[proc{|a=1,*b|[a,b]}.call([5,6]), proc{|a=1,b=2,*c|[a,b,c]}.call([5,6]), proc{|a,*b|[a,b]}.call([5,6]), proc{|*a,b|[a,b]}.call([5,6]), proc{|a=1,*b,c|[a,b,c]}.call([5,6]), proc{|a=1,*b,k: 2|[a,b,k]}.call([5,6])]}
+`, `group_by: {[3, 1] => [[3, 1]], [1, 2] => [[1, 2]]}
+group_by2: {1 => [[3, 1]], 2 => [[1, 2]]}
+sort_by: [[1, 2], [3, 1]]
+sort_by2: [[3, 1], [1, 2]]
+min_by: [1, 2]
+max_by: [3, 1]
+minmax_by: [[1, 2], [3, 1]]
+partition: [[], [[3, 1], [1, 2]]]
+hgroup: {[:a, 1] => [[:a, 1]]}
+hmin: [:b, 1]
+inject: NoMethodError: private method 'puts' called for an instance of Integer
+inject2: NoMethodError: undefined method 'nope' for an instance of Integer
+chomp: "a"
+chomp2: ["a", "a\n", "a", "a", "a", "a"]
+para: ["a\r\n\r\n", "b\n\n", "c"]
+para2: ["a", "b", "c"]
+excnil: #<RuntimeError: RuntimeError>
+excempty: RuntimeError
+excnl: #<RuntimeError:"a\nb">
+excnone: #<RuntimeError: RuntimeError>
+excsame: #<RuntimeError: RuntimeError>
+excsym: ["a", #<RuntimeError: a>, "4", "#<RuntimeError: [1]>"]
+hash: {"+": 4, a: 1, "a b": 2, a?: 1, "a=": 2, "[]": 3, "@a": 1, A: 2, nil: 3, "!": 1}
+incl: TypeError: wrong argument type Integer (expected Module)
+ext: TypeError: wrong argument type Integer (expected Module)
+prep: TypeError: wrong argument type Integer (expected Module)
+step3: [[1.0, 1.3, 1.6, 1.9, 2.2], [0.0, 0.1, 0.2, 0.30000000000000004, 0.4, 0.5, 0.6000000000000001, 0.7000000000000001, 0.8, 0.9, 1.0], 10]
+cycle: [Infinity, 0, 6, 0]
+upto: [4611686018427387902, 4611686018427387903, 4611686018427387904, 4611686018427387905]
+upto2: [4611686018427387902, 4611686018427387903, 4611686018427387904, 4611686018427387905]
+upto3: [4611686018427387904, 4611686018427387905]
+upto4: [4611686018427387902, 4611686018427387903]
+upto5: [4611686018427387902, 4611686018427387903, 4611686018427387904, 4611686018427387905]
+upto6: [9223372036854775806, 9223372036854775807, 9223372036854775808, 9223372036854775809]
+upto7: []
+downto: [-4611686018427387903, -4611686018427387904, -4611686018427387905, -4611686018427387906]
+downto2: [-4611686018427387903, -4611686018427387904]
+range: [4611686018427387902, 4611686018427387903, 4611686018427387904, 4611686018427387905]
+range2: [4611686018427387902, 4611686018427387903, 4611686018427387904, 4611686018427387905]
+iv: "@a=1, @b=2>"
+iv2: ""
+iv3: "@a=1>"
+iv4: TypeError: Expected #instance_variables_to_inspect to return an Array or nil, but it returned Integer
+orig: [:a, :a, :a, :b]
+ps: [[1, {a: 2}], :z]
+empty: [1]
+empty2: [1, {a: 1}]
+blk: [[[5, 6], []], [5, 6, []], [5, [6]], [[5], 6], [5, [], 6], [[5, 6], [], 2]]
+`},
+	{"paragraphs-and-messages", `
+["a\r\n\r\n\r\nb", "a\n\r\nb\r\n\nc", "\n\na\n\n", "\r\n\r\na", "a\n\n\n", "a\r\n", "a\r\n\r\n\n\nb\n", "\n", "a\n\n\r\n\nb"].each { |s| p [s.each_line("").to_a, s.each_line("", chomp: true).to_a] }
+e = RuntimeError.new(m = "x"); p e.message.equal?(m)
+class E2 < StandardError; def to_s = "tt\n"; end
+class E3 < StandardError; def to_s = ""; end
+p E2.new, E3.new
+p({"+": 1, "@a": 1, "$a": 1, "a=": 1, "a?": 1, A: 1, "[]": 1, "": 1})
+`, `[["a\r\n\r\n", "b"], ["a", "b"]]
+[["a\n\r\n", "b\r\n\n", "c"], ["a", "b", "c"]]
+[["\n\n", "a\n\n"], ["", "a"]]
+[["\r\n\r\n", "a"], ["", "a"]]
+[["a\n\n"], ["a"]]
+[["a\r\n"], ["a\r\n"]]
+[["a\r\n\r\n", "b\n"], ["a", "b\n"]]
+[["\n"], ["\n"]]
+[["a\n\n", "b"], ["a", "b"]]
+true
+#<E2:"tt\n">
+E3
+{"+": 1, "@a": 1, "$a": 1, "a=": 1, a?: 1, A: 1, "[]": 1, "": 1}
+`},
+	// the __helpers mrblib calls (mrblib_helpers.go)
+	{"mrblib-c-helpers", `
+s = [0.1, 0.2, 0.3]
+p s.sum, s.each.sum, s.each_slice(1).sum { |a,| a }, [1, 2**62, 0.5].each.sum, [3, 0.1r].each.sum
+p (0.0..1.0).step(0.25).to_a, (0.0...1.0).step(0.25).to_a, (1.0..).step(0.5).first(3), (1.0..2.0).step(Float::INFINITY).to_a
+p 1.0.step(3.0, 0.5).to_a, 3.0.step(1.0, -0.5).to_a, 1.0.step(by: 0.5).first(3), 1.0.step(2.0, Float::INFINITY).to_a
+a = [1, 2, 3, 4, 5, 6]; a.keep_if(&:even?); p a
+a = [1, 2, 3, 4]; begin; a.delete_if { |x| raise "x" if x == 3; true }; rescue => e; end; p a
+p({a: 1, b: [2]}.hash == {b: [2], a: 1}.hash, {a: 1}.hash == {a: 2}.hash)
+p "aéb".each_char.to_a, "a,b,,c".each_line(",").to_a, [1, 2].cycle.size, [].cycle.size, [1].cycle(3).size
+`, `0.6
+0.6
+0.6
+4.611686018427388e+18
+(31/10)
+[0.0, 0.25, 0.5, 0.75, 1.0]
+[0.0, 0.25, 0.5, 0.75]
+[1.0, 1.5, 2.0]
+[1.0]
+[1.0, 1.5, 2.0, 2.5, 3.0]
+[3.0, 2.5, 2.0, 1.5, 1.0]
+[1.0, 1.5, 2.0]
+[1.0]
+[2, 4, 6]
+[3, 4]
+true
+false
+["a", "é", "b"]
+["a,", "b,", ",", "c"]
+Infinity
+0
+3
+`},
 }
 
 func TestRunPrograms(t *testing.T) {

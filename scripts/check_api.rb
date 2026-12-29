@@ -5,7 +5,7 @@
 oruby_root        = File.join __dir__, '..'
 mruby_include_dir = File.join __dir__, '../mruby/include'
 files             = Dir["#{mruby_include_dir}/*.h", "#{mruby_include_dir}/mruby/*.h"].sort
-# value boxing variants other than the MRB_NO_BOXING oruby builds with
+# value boxing variants other than the MRB_WORD_BOXING oruby builds with
 files.reject! { |f| %w[boxing_nan.h boxing_no.h boxing_word.h].include?(File.basename(f)) }
 
 if files.empty?
@@ -23,7 +23,7 @@ IGNORED = {
   'mrb_utf8_from_locale' => 'Windows only', 'mrb_locale_from_utf8' => 'Windows only',
   # mruby internals, or plumbing a Go host does not have
   'mrb_basic_alloc_func' => 'allocator hook',
-  'mrb_nan_serial_next' => 'NaN boxing only; oruby uses MRB_NO_BOXING',
+  'mrb_nan_serial_next' => 'NaN boxing only; oruby uses MRB_WORD_BOXING',
   'mrb_read_int' => 'C string parsing; Go strconv', 'mrb_int_read' => 'C string parsing; Go strconv',
   'mrb_read_float' => 'C string parsing; Go strconv', 'mrb_int_to_cstr' => 'C buffer formatting',
   'mrb_stream_is_unreadable' => 'takes a C FILE*',
@@ -50,6 +50,13 @@ IGNORED = {
   'mrb_block_given_p' => 'GetArgsBlock',
   'mrb_define_module_function' => 'DefineModuleFunction goes through go-mrb.h proc trampolines',
   'mrb_define_private_method_id' => 'go-mrb.c defines private methods by name',
+  'mrb_define_module' => 'DefineModule uses mrb_define_module_id',
+  'mrb_define_class_under' => 'DefineClassUnder uses mrb_define_class_under_id',
+  'mrb_define_module_under' => 'DefineModuleUnder uses mrb_define_module_under_id',
+  'mrb_gem_init_by_name' => 'lazy mrbgem init; oruby manages Go gems via gems.go',
+  'mrb_exc_exit_status' => 'oruby handles SystemExit status in Go',
+  'mrb_gc_adjust_memory_usage' => 'external memory pressure accounting',
+  'mrb_str_initialize' => 'String#initialize handled by core_ext/mruby',
 }.freeze
 
 used = Dir["#{oruby_root}/*.go"].map { |f| File.read(f, encoding: "UTF-8").scan(/\bC\.(\w+)\(/) }.flatten

@@ -1,7 +1,7 @@
 # mspec configuration for oruby, loaded by scripts/spec_run.rb (mspec-run -B).
 # mspec's helpers/numeric.rb knows the Fixnum range only for the engines it
 # lists and defines raising fixnum_max/fixnum_min on Object for any other
-# RUBY_ENGINE. oruby's (mruby with MRB_INT64 and MRB_NO_BOXING) is the whole
+# RUBY_ENGINE. oruby's (mruby with MRB_INT64 and MRB_WORD_BOXING) is the whole
 # int64 range: 2**63-1 is still immediate, 2**63 is the first Bignum.
 # A spec file loads the helpers (its spec_helper) after this file, so the
 # real ones are defined before the first example, in place of mspec's (no

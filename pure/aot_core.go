@@ -39,6 +39,9 @@ func AotF64(bits uint64) float64 { return math.Float64frombits(bits) }
 // AotFloatValue makes a Float.
 func (mrb *MrbState) AotFloatValue(f float64) Value { return mrb.FloatValue(f) }
 
+// AotIntValue makes an Integer.
+func (mrb *MrbState) AotIntValue(n int64) Value { return AotFixnum(n) }
+
 // AotIsNil reports nil.
 func (v Value) AotIsNil() bool { return v == 0 }
 

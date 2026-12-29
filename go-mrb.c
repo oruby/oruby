@@ -315,27 +315,10 @@ static void set_own_visibility(mrb_state *mrb, struct RClass *c, mrb_sym mid, un
   mrb_define_method_raw(mrb, c, mid, m);
 }
 
-/* module_function names: the module's copy is a singleton method in MRI, so
-   singleton_method_added runs for it (mruby's copies them hook-free); the
-   instance method only turning private calls no method_added */
+/* module_function names: upstream mrb_mod_module_function calls
+   mrb_method_added(mrb, sc, mid) itself; keep vis_call for array/name handling */
 static mrb_value vis_module_function(mrb_state *mrb, mrb_value self) {
-  mrb_int argc = mrb_get_argc(mrb);
-  const mrb_value *argv = mrb_get_argv(mrb);
-  mrb_value names = mrb_ary_new(mrb);
-  for (mrb_int i = 0; i < argc; i++) {
-    if (mrb_array_p(argv[i])) mrb_ary_concat(mrb, names, argv[i]);
-    else mrb_ary_push(mrb, names, argv[i]);
-  }
-  mrb_value r = vis_call(mrb, self, 3);
-  if (mrb_type(self) != MRB_TT_MODULE) return r;
-  struct RClass *sc = mrb_class_ptr(self)->c;
-  if (!sc || sc->tt != MRB_TT_SCLASS) return r;
-  for (mrb_int i = 0; i < RARRAY_LEN(names); i++) {
-    mrb_value n = RARRAY_PTR(names)[i];
-    if (mrb_symbol_p(n)) mrb_method_added(mrb, sc, mrb_symbol(n));
-    else if (mrb_string_p(n)) mrb_method_added(mrb, sc, mrb_intern_str(mrb, n));
-  }
-  return r;
+  return vis_call(mrb, self, 3);
 }
 
 // Strings carry mruby's own UTF-8/binary tag; any other encoding (core_ext's
@@ -657,7 +640,7 @@ static mrb_value raise_call(mrb_state *mrb, mrb_value self, int which) {
           exc = mrb_obj_value(E_RUNTIME_ERROR);
         }
         else {
-          mesg = mrb_nil_value();
+          mesg = mrb_undef_value();
         }
       }
       exc = mrb_make_exception(mrb, exc, mesg);

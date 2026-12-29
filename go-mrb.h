@@ -209,6 +209,7 @@ static void _mrb_value_set_flags(mrb_value o, uint32_t flags) {
 
 static mrb_bool _mrb_nil_p(mrb_value o)     { return mrb_nil_p(o); }
 static mrb_int  _mrb_fixnum(mrb_value o)    { return mrb_fixnum(o); }
+static mrb_int  _mrb_integer(mrb_value o)   { return mrb_integer(o); }
 static double   _mrb_float(mrb_value o)     { return (double)mrb_float(o); }
 static void*    _mrb_ptr(mrb_value o)       { return mrb_ptr(o); }
 static void*    _mrb_cptr(mrb_value o)      { return mrb_cptr(o); }

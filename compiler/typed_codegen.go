@@ -180,7 +180,7 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			var valExpr string
 			switch ivType {
 			case TypeInt64:
-				valExpr = fmt.Sprintf("oruby.AotFixnum(%s)", ivarLocal[iv])
+				valExpr = fmt.Sprintf("mrb.AotIntValue(%s)", ivarLocal[iv])
 			case TypeFloat64:
 				valExpr = fmt.Sprintf("mrb.AotFloatValue(%s)", ivarLocal[iv])
 			case TypeBool:
@@ -405,7 +405,7 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 				switch ivType {
 				case TypeInt64:
 					useI = true
-					fmt.Fprintf(&body, "\tif !mrb.AotIVSetImmediate(self, %s, oruby.AotFixnum(ri[%d])) { %s }\n", symVar, ins.A, bail)
+					fmt.Fprintf(&body, "\tif !mrb.AotIVSetImmediate(self, %s, mrb.AotIntValue(ri[%d])) { %s }\n", symVar, ins.A, bail)
 				case TypeFloat64:
 					useF = true
 					fmt.Fprintf(&body, "\tif !mrb.AotIVSetImmediate(self, %s, mrb.AotFloatValue(rf[%d])) { %s }\n", symVar, ins.A, bail)
@@ -503,7 +503,7 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 				fmt.Fprintf(&body, "\t{ _s, _sok := mrb.AotArySliceMutable(rv[%d]); if !_sok { %s }; _ai := int(ri[%d]); if _ai < 0 { _ai += len(_s) }; if _ai < 0 || _ai >= len(_s) { %s }; ", ins.A, bail, ins.A+1, bail)
 			}
 			if ta == TypeArrayInt64 {
-				fmt.Fprintf(&body, "_v := ri[%d]; _s[_ai] = oruby.AotFixnum(_v); ri[%d] = _v }\n", ins.A+2, ins.A)
+				fmt.Fprintf(&body, "_v := ri[%d]; _s[_ai] = mrb.AotIntValue(_v); ri[%d] = _v }\n", ins.A+2, ins.A)
 			} else {
 				useF = true
 				fmt.Fprintf(&body, "_v := rf[%d]; _s[_ai] = mrb.AotFloatValue(_v); rf[%d] = _v }\n", ins.A+2, ins.A)
@@ -1099,7 +1099,7 @@ func (g *CodeGen) emitTypedEntryGuard(out *bytes.Buffer, plan *TypedPlan) {
 			callArgs = append(callArgs, a)
 		}
 	}
-	retExpr := "oruby.AotFixnum(_v)"
+	retExpr := "mrb.AotIntValue(_v)"
 	switch plan.Return {
 	case TypeArrayInt64, TypeArrayFloat64, TypeArrayBool, TypeArrayStr, TypeLocalStr, TypeLocalHash:
 		retExpr = "_v" // already an mruby Array (plan.ReturnsLArr)

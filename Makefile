@@ -30,7 +30,7 @@ all : libmruby.a bin
 # (RbConfig LIBRUBYARG), the Ruby C API (gem/capi) and libmruby as static
 # libraries; extensions themselves are compiled into an oruby binary by
 # `oruby build` (cmd/orubyc).
-CAPI_CFLAGS = -Igem/capi/include -I. -Imruby/include -Imruby/build/host/include -DMRB_INT64 -DMRB_HIGH_PROFILE -DMRB_NO_BOXING -DMRB_SYMBOL_MAX=0 -DMRB_USE_DEBUG_HOOK -DHAVE_MRUBY_ENCODING_GEM -DMRB_UTF8_STRING -DMRB_USE_RATIONAL -DMRB_USE_SET -DMRB_USE_COERCE -DMRB_USE_BIGINT -DMRB_USE_COMPLEX -DMRB_USE_REFINEMENTS -DMRB_USE_GC_WEAK
+CAPI_CFLAGS = -Igem/capi/include -I. -Imruby/include -Imruby/build/host/include -DMRB_INT64 -DMRB_HIGH_PROFILE -DMRB_WORD_BOXING -DMRB_CONST_CACHE_SIZE=1024 -DMRB_IV_CACHE_SIZE=1024 -DMRB_SYMBOL_MAX=0 -DMRB_USE_DEBUG_HOOK -DHAVE_MRUBY_ENCODING_GEM -DMRB_UTF8_STRING -DMRB_USE_RATIONAL -DMRB_USE_SET -DMRB_USE_COERCE -DMRB_USE_BIGINT -DMRB_USE_COMPLEX -DMRB_USE_REFINEMENTS -DMRB_USE_GC_WEAK
 
 capi-lib : libmruby.a
 	cc -O2 -c $(CAPI_CFLAGS) -o mruby/build/host/oruby-capi.o gem/capi/capi.c

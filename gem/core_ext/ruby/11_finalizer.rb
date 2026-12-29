@@ -68,53 +68,24 @@ module Kernel
   private :__orig_dup__
   def dup
     copy = __orig_dup__
-    # mruby's dup calls initialize_copy; MRI calls initialize_dup, which
-    # calls it: a custom one runs now, its super not copying twice
-    if Kernel.__oruby_own_hook?(copy, :initialize_dup)
-      Kernel.__oruby_copied[copy.__id__] = true
-      begin
-        copy.__send__(:initialize_dup, self)
-      ensure
-        Kernel.__oruby_copied.delete(copy.__id__)
-      end
-    end
-    fins = ObjectSpace._finalizers[object_id]
-    if fins
+    if !equal?(copy) && (fins = ObjectSpace._finalizers[object_id])
       fins.each { |f| ObjectSpace.define_finalizer(copy, f) }
     end
     copy
   end
 
-  # MRI's rb_obj_clone2: freeze: nil keeps the frozen state, true freezes
-  # the copy, false leaves it mutable; with true or false a custom
-  # initialize_clone gets freeze: as a keyword. Numerics and immediates are
-  # their own clones.
   alias __orig_clone__ clone
   private :__orig_clone__
   def clone(freeze: nil)
-    unless freeze.nil? || true.equal?(freeze) || false.equal?(freeze)
-      raise ArgumentError, "unexpected value for freeze: #{Kernel.__cname(freeze)}"
-    end
-    if Numeric === self || nil.equal?(self) || true.equal?(self) || false.equal?(self) || Symbol === self
+    if Numeric === self
+      unless freeze.nil? || true.equal?(freeze) || false.equal?(freeze)
+        raise ArgumentError, "unexpected value for freeze: #{Kernel.__cname(freeze)}"
+      end
       raise ArgumentError, "can't unfreeze #{Kernel.__cname(self)}" if false.equal?(freeze)
       return self
     end
-    copy = __orig_clone__
-    custom = Kernel.__oruby_own_hook?(copy, :initialize_clone)
-    # the hook may still change the copy: it is frozen after it
-    frozen = freeze.nil? ? copy.frozen? : freeze
-    copy.__send__(:__oruby_clone_unfreeze) if copy.frozen? && (custom || !frozen)
-    if custom
-      Kernel.__oruby_copied[copy.__id__] = true
-      begin
-        freeze.nil? ? copy.__send__(:initialize_clone, self) : copy.__send__(:initialize_clone, self, freeze: freeze)
-      ensure
-        Kernel.__oruby_copied.delete(copy.__id__)
-      end
-    end
-    copy.__send__(:__oruby_clone_freeze) if frozen
-    fins = ObjectSpace._finalizers[object_id]
-    if fins
+    copy = freeze.nil? ? __orig_clone__ : __orig_clone__(freeze: freeze)
+    if !equal?(copy) && (fins = ObjectSpace._finalizers[object_id])
       fins.each { |f| ObjectSpace.define_finalizer(copy, f) }
     end
     copy

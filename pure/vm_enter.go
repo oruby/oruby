@@ -48,7 +48,7 @@ func (mrb *MrbState) vmArgary(ci *CallInfo, regs []Value, a int, b uint16) error
 	m2 := int(b>>5) & 0x1f
 	kd := int(b>>4) & 1
 	lv := int(b) & 0xf
-	if ci.mid == 0 || ci.tc == nil {
+	if tc, mid := superScope(ci); mid == 0 || tc == nil {
 		return mrb.errorf(mrb.noMethodError, "super called outside of method")
 	}
 	var e *REnv
@@ -66,14 +66,33 @@ func (mrb *MrbState) vmArgary(ci *CallInfo, regs []Value, a int, b uint16) error
 	}
 	// the arguments in one slice of the exact size (AryNewFrom keeps it)
 	var rest []Value
+	var front []Value
 	if r != 0 {
-		if v := get(m1); v.Type() == MrbTTArray {
-			rest = v.ary().slice()
+		v := get(m1)
+		if v.Type() != MrbTTArray {
+			// the method assigned another value to *rest. Its to_a is Ruby
+			// code, which may move the stack and assign to the parameters:
+			// the ones in front are read before it, as MRI does
+			for i := 0; i < m1; i++ {
+				front = append(front, get(i))
+				mrb.GCProtect(front[i])
+			}
+			var err error
+			if v, err = mrb.splat(v); err != nil {
+				return err
+			}
+			mrb.GCProtect(v)
+			regs = mrb.c.stack[ci.base:]
 		}
+		rest = v.ary().slice()
 	}
 	out := make([]Value, 0, m1+len(rest)+m2)
-	for i := 0; i < m1; i++ {
-		out = append(out, get(i))
+	if front != nil {
+		out = append(out, front...)
+	} else {
+		for i := 0; i < m1; i++ {
+			out = append(out, get(i))
+		}
 	}
 	out = append(out, rest...)
 	for i := 0; i < m2; i++ {
@@ -236,7 +255,8 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 			}
 			return mrb.argnumError(argc, m1+m2)
 		}
-	} else if ln > 1 && argc == 1 && argv[0].Type() == MrbTTArray && !(ci.kw && kd == 1) {
+	} else if ln > 1 && (m1+m2 > 0 || o > 1) && argc == 1 && // not |a=1, *b|
+		argv[0].Type() == MrbTTArray && !(ci.kw && kd == 1) {
 		argv = argv[0].ary().slice()
 		argc = len(argv)
 		packed = true

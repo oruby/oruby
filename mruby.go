@@ -5,7 +5,7 @@ package oruby
 // #cgo CFLAGS: -I${SRCDIR}/mruby/include -I${SRCDIR}/mruby/build/host/include
 // #cgo LDFLAGS: -L${SRCDIR}/mruby/build/host/lib
 // // Must match MRUBY_CFLAGS in mruby/build/host/lib/libmruby.flags.mak (build_config_*.rb defines + defines added by gems)
-// #cgo CFLAGS: -DMRB_INT64 -DMRB_HIGH_PROFILE -DMRB_NO_BOXING -DMRB_SYMBOL_MAX=0 -DMRB_USE_DEBUG_HOOK -DHAVE_MRUBY_ENCODING_GEM -DMRB_UTF8_STRING -DMRB_USE_RATIONAL -DMRB_USE_SET -DMRB_USE_COERCE -DMRB_USE_BIGINT -DMRB_USE_COMPLEX -DMRB_USE_REFINEMENTS -DMRB_USE_GC_WEAK
+// #cgo CFLAGS: -DMRB_INT64 -DMRB_HIGH_PROFILE -DMRB_WORD_BOXING -DMRB_CONST_CACHE_SIZE=1024 -DMRB_IV_CACHE_SIZE=1024 -DMRB_SYMBOL_MAX=0 -DMRB_USE_DEBUG_HOOK -DHAVE_MRUBY_ENCODING_GEM -DMRB_UTF8_STRING -DMRB_USE_RATIONAL -DMRB_USE_SET -DMRB_USE_COERCE -DMRB_USE_BIGINT -DMRB_USE_COMPLEX -DMRB_USE_REFINEMENTS -DMRB_USE_GC_WEAK
 // #cgo linux   LDFLAGS: -lmruby -lm -lreadline -lncurses
 // #cgo darwin  LDFLAGS: -lmruby -lm -lreadline -lncurses
 // #cgo windows LDFLAGS: -lmruby -lm -Wl,-Bstatic -lpthread -Wl,-Bdynamic
@@ -16,7 +16,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"math"
 	"math/big"
 	"os"
 	"reflect"
@@ -335,51 +334,79 @@ type Value struct{ v C.mrb_value }
 func (v Value) Value() Value { return v }
 
 // Type returns oruby TT type of value
-func (v Value) Type() Type { return Type(v.v.tt) }
+func (v Value) Type() Type {
+	w := uintptr(v.v.w)
+	if w == wbNil {
+		return MrbTTFalse
+	}
+	switch w & 3 {
+	case 1, 3:
+		return MrbTTInteger
+	case 2:
+		return MrbTTFloat
+	}
+	if (w & 4) != 0 {
+		switch (w >> 3) & 3 {
+		case 0:
+			return MrbTTFalse
+		case 1:
+			return MrbTTTrue
+		case 2:
+			return MrbTTUndef
+		default:
+			return MrbTTSymbol
+		}
+	}
+	return Type(*(*uint8)(unsafe.Add(wbPtr(w), 8)))
+}
 
 // IsNil Checks if oruby value is nil value
-func (v Value) IsNil() bool { return v.v.tt == C.MRB_TT_FALSE && v.Pointer() == 0 }
+func (v Value) IsNil() bool { return uintptr(v.v.w) == wbNil }
 
 // IsHash Checks if oruby value is hash value
-func (v Value) IsHash() bool { return Type(v.v.tt) == MrbTTHash }
+func (v Value) IsHash() bool { return v.isHeapObj() && v.heapType() == MrbTTHash }
 
 // IsArray Checks if oruby value is array value
-func (v Value) IsArray() bool { return Type(v.v.tt) == MrbTTArray }
+func (v Value) IsArray() bool { return v.isHeapObj() && v.heapType() == MrbTTArray }
 
 // IsInteger checks if oruby value is integer value
-func (v Value) IsInteger() bool { return Type(v.v.tt) == MrbTTInteger }
+func (v Value) IsInteger() bool {
+	return v.isFixnum() || (v.isHeapObj() && v.heapType() == MrbTTInteger)
+}
 
 // IsInt Checks if oruby value is Int (Fixnum) value
-func (v Value) IsInt() bool { return Type(v.v.tt) == MrbTTInteger }
+func (v Value) IsInt() bool { return v.IsInteger() }
 
 // IsFloat Checks if oruby value is float value
-func (v Value) IsFloat() bool { return Type(v.v.tt) == MrbTTFloat }
+func (v Value) IsFloat() bool {
+	return (uintptr(v.v.w)&3) == wbFloatFlag || (v.isHeapObj() && v.heapType() == MrbTTFloat)
+}
 
 // IsSymbol checks if oruby value is Symbol value
-func (v Value) IsSymbol() bool { return Type(v.v.tt) == MrbTTSymbol }
+func (v Value) IsSymbol() bool { return (uintptr(v.v.w) & wbSymbolMask) == wbSymbolFlag }
 
-// IsString checks if oruby value is Symbol value
-func (v Value) IsString() bool { return Type(v.v.tt) == MrbTTString }
+// IsString checks if oruby value is String value
+func (v Value) IsString() bool { return v.isHeapObj() && v.heapType() == MrbTTString }
 
 // IsData checks if oruby value is RData value
-func (v Value) IsData() bool { return Type(v.v.tt) == MrbTTCData }
+func (v Value) IsData() bool { return v.isHeapObj() && v.heapType() == MrbTTCData }
 
 // IsProc checks if oruby value is oruby RProc value
-func (v Value) IsProc() bool { return Type(v.v.tt) == MrbTTProc }
+func (v Value) IsProc() bool { return v.isHeapObj() && v.heapType() == MrbTTProc }
 
 // IsClass Checks if oruby value is class value
-func (v Value) IsClass() bool { return Type(v.v.tt) == MrbTTClass }
+func (v Value) IsClass() bool { return v.isHeapObj() && v.heapType() == MrbTTClass }
 
 // IsSingletonClass checks if oruby value is singleton class
-func (v Value) IsSingletonClass() bool { return Type(v.v.tt) == MrbTTSClass }
+func (v Value) IsSingletonClass() bool { return v.isHeapObj() && v.heapType() == MrbTTSClass }
 
 // IsModule Checks if oruby value is module value
-func (v Value) IsModule() bool { return Type(v.v.tt) == MrbTTModule }
+func (v Value) IsModule() bool { return v.isHeapObj() && v.heapType() == MrbTTModule }
 
 // IsBool checks if oruby value is bool value
 func (v Value) IsBool() bool {
-	t := v.Type()
-	return t == MrbTTTrue || (t == MrbTTFalse && C._mrb_nil_p(v.v) == false)
+	w := uintptr(v.v.w)
+	return w == wbTrue || w == wbFalse
 }
 
 // Flags returns object flags or 0 for simple values
@@ -669,12 +696,12 @@ func (mrb *MrbState) Value(o interface{}) Value {
 	case bool:
 		return Bool(v)
 	case int:
-		return MrbFixnumValue(v)
+		return mrb.Int64Value(int64(v))
 	case *int:
 		if v == nil {
 			return nilValue
 		}
-		return MrbFixnumValue(*v)
+		return mrb.Int64Value(int64(*v))
 	case int32:
 		return MrbFixnumValue(int(v))
 	case int8:
@@ -682,16 +709,13 @@ func (mrb *MrbState) Value(o interface{}) Value {
 	case int16:
 		return MrbFixnumValue(int(v))
 	case int64:
-		return MrbFixnumValue(int(v))
+		return mrb.Int64Value(v)
 	case uint:
 		return mrb.Value(uint64(v))
 	case uint32:
 		return MrbFixnumValue(int(v))
 	case uint64:
-		if v > math.MaxInt64 {
-			return mrb.BigIntValue(new(big.Int).SetUint64(v))
-		}
-		return MrbFixnumValue(int(v))
+		return mrb.Uint64Value(v)
 	case *big.Int:
 		if v == nil {
 			return nilValue
@@ -779,7 +803,9 @@ func (mrb *MrbState) valueValue(v reflect.Value) Value {
 	switch v.Kind() {
 	case reflect.Invalid:
 		return Value{C.mrb_nil_value()}
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32:
+	case reflect.Int:
+		return mrb.Int64Value(v.Int())
+	case reflect.Int8, reflect.Int16, reflect.Int32:
 		return Value{C.mrb_fixnum_value(C.mrb_int(v.Int()))}
 	case reflect.Uint8, reflect.Uint16, reflect.Uint32:
 		return Value{C.mrb_fixnum_value(C.mrb_int(v.Uint()))}
@@ -904,7 +930,7 @@ func (mrb *MrbState) Intf(o MrbValue) interface{} {
 	case C.MRB_TT_FLOAT:
 		return float64(C._mrb_float(o.Value().v))
 	case C.MRB_TT_FIXNUM:
-		return int(C._mrb_fixnum(o.Value().v))
+		return int(C._mrb_integer(o.Value().v))
 	case C.MRB_TT_BIGINT:
 		z, _ := mrb.BigInt(o)
 		return z

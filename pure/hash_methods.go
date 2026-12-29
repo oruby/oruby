@@ -496,6 +496,8 @@ func (mrb *MrbState) initHash() {
 	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(self.hash().size())) }
 	mrb.DefineMethodRaw(hc, mrb.Intern("size"), Method{Func: size, Aspec: ArgsNone(), special: methodHashSize})
 	mrb.DefineMethodRaw(hc, mrb.Intern("length"), Method{Func: size, Aspec: ArgsNone(), special: methodHashSize})
+	// what the compiler calls for `[1, **h]`: no hash in it when h is empty
+	mrb.DefineMethodRaw(hc, mrb.Intern("__empty?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(self.hash().size() == 0) }, Aspec: ArgsNone()})
 	mrb.DefineMethodRaw(hc, mrb.Intern("empty?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(self.hash().size() == 0) }, Aspec: ArgsNone(), special: methodHashEmptyP})
 	mrb.DefineMethodV(hc, "compare_by_identity", func(mrb *MrbState, self Value) Value {
 		if err := mrb.CheckFrozen(self); err != nil {
@@ -897,7 +899,7 @@ func (mrb *MrbState) initHash() {
 				sb.WriteString(", ")
 			}
 			first = false
-			if k.IsSym() && symbolSimple(mrb.Name(k.Sym())) && !strings.HasSuffix(mrb.Name(k.Sym()), "=") {
+			if k.IsSym() && symbolLabel(mrb.Name(k.Sym())) {
 				sb.WriteString(mrb.Name(k.Sym()) + ": ")
 			} else if k.IsSym() {
 				sb.WriteString(StrInspect([]byte(mrb.Name(k.Sym()))) + ": ")
@@ -1015,33 +1017,43 @@ func hashToH(mrb *MrbState, self Value) Value {
 }
 
 // hashLambdaSpreadsPair reports whether Hash#map and #find give lambda blk
-// a [key, value] pair as two values: one taking two or more parameters
-// (MRI's rb_yield_force_blockarg). Other methods pass a lambda the pair.
+// a [key, value] pair as two values: one requiring two or more (MRI's
+// rb_block_call2 with min_argc). Other methods pass a lambda the pair.
 func hashLambdaSpreadsPair(blk Value) bool {
+	a, ok := lambdaAspec(blk)
+	return ok && a.req()+a.post() >= 2
+}
+
+// lambdaAspec is the parameters of blk; false when it is no lambda, or its
+// parameters are not known.
+func lambdaAspec(blk Value) (MrbAspec, bool) {
 	if blk.Type() != MrbTTProc {
-		return false
+		return 0, false
 	}
 	p := blk.proc()
 	if !p.strict() {
-		return false
+		return 0, false
 	}
-	var a MrbAspec
 	switch {
 	case p.aot != nil:
-		if !p.aot.sig.Known {
-			return false
-		}
-		a = MrbAspec(p.aot.sig.Aspec)
+		return MrbAspec(p.aot.sig.Aspec), p.aot.sig.Known
 	case p.irep != nil && len(p.irep.Iseq) >= 4:
 		enter := Decode(p.irep.Iseq, 0)
-		if enter.Invalid || enter.Op != OpENTER {
-			return false
-		}
-		a = MrbAspec(enter.A)
-	default:
-		return false
+		return MrbAspec(enter.A), !enter.Invalid && enter.Op == OpENTER
 	}
-	return a.req()+a.opt()+a.post() >= 2
+	return 0, false
+}
+
+// enumYield passes blk the values ea of one #each step as MRI's enum_yield
+// does: several make one Array, which a lambda of more than one parameter
+// gets spread (rb_yield_force_blockarg).
+func (mrb *MrbState) enumYield(blk Value, ea []Value) (Value, error) {
+	if len(ea) > 1 && !hashBlockDestructuresPair(blk) {
+		if !takesValues(blk) {
+			return mrb.Yield(blk, mrb.enumSvalue(ea))
+		}
+	}
+	return mrb.Yield(blk, ea...)
 }
 
 func hashBlockDestructuresPair(blk Value) bool {

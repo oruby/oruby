@@ -25,6 +25,7 @@
 #include <pthread.h>
 #endif
 #include "go-mrb.h"
+#include "oruby-vm-compat.h"
 
 // one bit per signal number; signals are process-wide, so is the set
 static _Atomic uint64_t orb_sig_pending;
@@ -42,16 +43,20 @@ extern _Atomic int orb_threads_active;
 extern int go_thread_safepoint(mrb_int idx);
 
 static void orb_vm_hook(mrb_state *mrb, const struct mrb_irep *irep, const mrb_code *pc, mrb_value *regs);
+void _orb_vm_poll(mrb_state *mrb);
 
-// _orb_vm_arm makes mrb poll at its next instruction
+// _orb_vm_arm makes mrb poll at its next send/jump (or hook if active).
+// Using vm_poll_pending instead of code_fetch_hook keeps the VM on its
+// unhooked direct-threaded fast loop when no debugger/TracePoint is attached.
 void _orb_vm_arm(mrb_state *mrb) {
-  if (mrb->code_fetch_hook == NULL) mrb->code_fetch_hook = orb_vm_hook;
+  ((struct oruby_mrb_state*)mrb)->vm_poll_fn = _orb_vm_poll;
+  __atomic_store_n(&((struct oruby_mrb_state*)mrb)->vm_poll_pending, 1, __ATOMIC_RELEASE);
 }
 
-// _orb_vm_hooked: the poll hook is what the state has (the injector may
-// take its place)
+// _orb_vm_hooked: async polling no longer occupies code_fetch_hook.
 int _orb_vm_hooked(mrb_state *mrb) {
-  return mrb->code_fetch_hook == orb_vm_hook;
+  (void)mrb;
+  return 0;
 }
 
 // next pending signal, cleared from the set; 0 when none is pending
@@ -181,11 +186,13 @@ static void orb_vm_poll(mrb_state *mrb) {
   }
 }
 
+// keep orb_vm_hook declared only if needed; silence unused warnings
+#if 0
 static void orb_vm_hook(mrb_state *mrb, const struct mrb_irep *irep, const mrb_code *pc, mrb_value *regs) {
-  // disarm first: a request posted from now on arms the hook again
-  if (mrb->code_fetch_hook == orb_vm_hook) mrb->code_fetch_hook = NULL;
+  (void)irep; (void)pc; (void)regs;
   _orb_vm_poll(mrb);
 }
+#endif
 
 // Set signo to the OS default action. Go's signal.Reset gives Go's own
 // default (a SIGUSR1 nobody waits for is dropped, SIGPIPE only ends the

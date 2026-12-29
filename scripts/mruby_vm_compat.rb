@@ -104,6 +104,15 @@ module ORubyVMCompat
       if (MRB_METHOD_CFUNC_P(m)) {
         mrb->exc = NULL;
         ci->stack[0] = self;
+        if (ci->kw) {
+          /* one that takes no keywords would not notice them */
+          if (MRB_METHOD_FUNC_P(m)) {
+            check_argument_count(mrb, ci, MRB_MT_ASPEC(m.flags));
+          }
+          else {
+            cfunc_proc_check_args(mrb, ci, MRB_METHOD_PROC(m));
+          }
+        }
         val = MRB_METHOD_CFUNC(m)(mrb, self);
     C
       const struct RProc *proc = MRB_METHOD_PROC_P(m) ? MRB_METHOD_PROC(m) : NULL;
@@ -113,6 +122,15 @@ module ORubyVMCompat
       if (MRB_METHOD_FUNC_P(m) || (proc && MRB_PROC_CFUNC_P(proc))) {
         mrb->exc = NULL;
         ci->stack[0] = self;
+        if (ci->kw) {
+          /* one that takes no keywords would not notice them */
+          if (MRB_METHOD_FUNC_P(m)) {
+            check_argument_count(mrb, ci, MRB_MT_ASPEC(m.flags));
+          }
+          else {
+            cfunc_proc_check_args(mrb, ci, proc);
+          }
+        }
         mrb_func_t func = proc ? MRB_PROC_CFUNC(proc) : MRB_METHOD_FUNC(m);
         val = func(mrb, self);
     C
@@ -196,14 +214,14 @@ module ORubyVMCompat
     # turns it into a CINFO_DIRECT one until mrb_vm_exec starts)
     replace(source, "  if (cci == CINFO_SKIP) c->ci->cci = CINFO_DIRECT;\n  c_stack_check(mrb);\n  if (stack_keep > nregs)",
       "  if (cci == CINFO_SKIP) c->ci->cci = CINFO_DIRECT;\n  if (stack_keep > nregs)")
-    replace(source, '    cipush(mrb, 0, CINFO_SKIP, mrb->object_class, NULL, NULL, 0, 0);', <<~'C'.chomp.gsub(/^/, "    "))
+    replace(source, '    cipush(mrb, mrb_ci_nregs(mrb->c->ci), CINFO_SKIP, mrb->object_class, NULL, NULL, 0, 0);', <<~'C'.chomp.gsub(/^/, "    "))
       /* A loaded file starts its own visibility scope, like the main file. */
       mrb_bool file_scope = !MRB_PROC_CFUNC_P(proc) && MRB_PROC_CREF_P(proc);
       struct RClass *target = file_scope ? MRB_PROC_TARGET_CLASS(proc) : mrb->object_class;
-      mrb_callinfo *ci = cipush(mrb, 0, CINFO_SKIP, target, NULL, NULL, 0, 0);
+      mrb_callinfo *ci = cipush(mrb, mrb_ci_nregs(mrb->c->ci), CINFO_SKIP, target, NULL, NULL, 0, 0);
       if (file_scope) MRB_CI_SET_VISIBILITY(ci, MRB_METHOD_PRIVATE_FL >> 25);
     C
-    missing_dispatch(source)
+    # missing_dispatch is superseded upstream (3a70c718b + 1e7109451)
     replace(source, "static int\nvm_op_enter(", <<~'C'.chomp)
       static mrb_bool
       oruby_irep_uses_block(const mrb_irep *irep)
@@ -309,33 +327,10 @@ module ORubyVMCompat
     replace(source, 'argc < 15 && MRB_PROC_STRICT_P(ci->proc)) {',
       'argc < 15 && !ci->kw && MRB_PROC_STRICT_P(ci->proc)) {')
     replace(source, 'argc+ci->kw != m1)) { /* count kdict too */', 'argc != m1)) {')
-    replace(source, <<~'C'.chomp.gsub(/^(?=.)/, "    "), <<~'C'.chomp.gsub(/^(?=.)/, "    "))
-      if (mrb_array_p(stack[m1])) {
-        struct RArray *ary = mrb_ary_ptr(stack[m1]);
-
-        pp = ARY_PTR(ary);
-        len = ARY_LEN(ary);
-      }
-    C
-      mrb_value rest_value = stack[m1];
-      if (!mrb_array_p(rest_value) && !mrb_nil_p(rest_value)) {
-        rest_value = mrb_ary_splat(mrb, rest_value);
-        ci = mrb->c->ci;
-        stack = lv == 0 ? regs + 1 : uvenv(mrb, lv-1)->stack + 1;
-      }
-      if (mrb_array_p(rest_value)) {
-        pp = RARRAY_PTR(rest_value);
-        len = RARRAY_LEN(rest_value);
-      }
-    C
+    # rest_value splat in OP_ARGARY is superseded upstream (116c80a38)
     replace(source, '      if (vm_op_argary(mrb, a, b) == VM_RAISE) goto L_RAISE;',
       "      if (vm_op_argary(mrb, a, b) == VM_RAISE) goto L_RAISE;\n      ci = mrb->c->ci;")
-    replace(source, "uint32_t h = mrb_int_hash_func(mrb, ((intptr_t)irep) ^ sym) & (MRB_CONST_CACHE_SIZE-1);",
-      "/* One irep can be closed over different lexical class scopes. */\n" \
-      "      const mrb_irep *scope_key = (const mrb_irep*)ci->proc;\n" \
-      "      uint32_t h = mrb_int_hash_func(mrb, ((intptr_t)scope_key) ^ sym) & (MRB_CONST_CACHE_SIZE-1);")
-    replace(source, "cc->irep == irep && cc->sym == sym", "cc->irep == scope_key && cc->sym == sym")
-    replace(source, "cc->irep = irep;", "cc->irep = scope_key;")
+    # const_cache scoping is superseded upstream (7a4417255)
 
     replace(source, <<~'C'.chomp.gsub(/^/, "      "), <<~'C'.chomp.gsub(/^/, "      "))
       c = mrb_vm_define_class(mrb, base, super, id);
@@ -446,6 +441,92 @@ module ORubyVMCompat
     C
     svar_scope_frame(source)
     strcat_encoding_check(source)
+    split_vm_exec(source)
+  end
+
+  # Decouple async polling (signals/timeouts/threads) from CODE_FETCH_HOOK
+  # (so it runs at CHECK_VM_INTERRUPT sites: sends & jumps), and split
+  # mrb_vm_exec into a clean unhooked direct-threaded loop + a hooked cold loop
+  # used only when code_fetch_hook != NULL (TracePoint, line debugger, Inject).
+  # In the hot loop, an inline asm barrier on `insn` stops Clang/LLVM from
+  # tail-merging all ~115 opcode NEXTs into a single shared indirect branch.
+  def self.split_vm_exec(source)
+    replace(source, <<~'C'.chomp, <<~'C'.chomp)
+      #define CHECK_VM_INTERRUPT(mrb) do { \
+        if (mrb_unlikely((mrb)->vm_interrupt)) { \
+          (mrb)->vm_interrupt = FALSE; \
+          mrb_exc_set(mrb, mrb_exc_new_lit(mrb, E_RUNTIME_ERROR, "interrupted")); \
+          goto L_RAISE; \
+        } \
+      } while (0)
+    C
+      #define CHECK_VM_INTERRUPT(mrb) do { \
+        if (mrb_unlikely((mrb)->vm_interrupt)) { \
+          (mrb)->vm_interrupt = FALSE; \
+          mrb_exc_set(mrb, mrb_exc_new_lit(mrb, E_RUNTIME_ERROR, "interrupted")); \
+          goto L_RAISE; \
+        } \
+        if (mrb_unlikely(__atomic_load_n(&((struct oruby_mrb_state*)(mrb))->vm_poll_pending, __ATOMIC_ACQUIRE))) { \
+          __atomic_store_n(&((struct oruby_mrb_state*)(mrb))->vm_poll_pending, 0, __ATOMIC_RELAXED); \
+          if (((struct oruby_mrb_state*)(mrb))->vm_poll_fn) { \
+            ((struct oruby_mrb_state*)(mrb))->vm_poll_fn(mrb); \
+            ci = (mrb)->c->ci; \
+          } \
+        } \
+        ORB_CHECK_HOOK_HANDOFF(mrb); \
+      } while (0)
+    C
+
+    sig = "MRB_FLATTEN MRB_API mrb_value\nmrb_vm_exec(mrb_state *mrb, const struct RProc *begin_proc, const mrb_code *iseq)\n"
+    start_idx = source.index(sig)
+    raise "ORubyVMCompat.split_vm_exec: cannot find mrb_vm_exec start" unless start_idx
+    end_marker = "  MRB_END_EXC(&c_jmp);\n  /* not reached */\n  return mrb_nil_value();\n}\n"
+    end_idx = source.index(end_marker, start_idx)
+    raise "ORubyVMCompat.split_vm_exec: cannot find mrb_vm_exec end" unless end_idx
+    end_pos = end_idx + end_marker.bytesize
+
+    fn_text = source[start_idx...end_pos]
+    hooked_fn = fn_text.sub(sig, "static mrb_value\nmrb_vm_exec_hooked(mrb_state *mrb, const struct RProc *begin_proc, const mrb_code *iseq)\n")
+
+    hot_fn = fn_text.sub(
+      "  const mrb_irep *irep = begin_proc->body.irep;\n",
+      "  if (mrb_unlikely(mrb->code_fetch_hook != NULL)) {\n" \
+      "    return mrb_vm_exec_hooked(mrb, begin_proc, iseq);\n" \
+      "  }\n" \
+      "  const mrb_irep *irep = begin_proc->body.irep;\n"
+    )
+    replace(hot_fn, "      ci = cipop(mrb);\n      RETURN_IF_TASK_STOPPED(mrb);\n      JUMP;",
+      "      ci = cipop(mrb);\n" \
+      "      ORB_CHECK_HOOK_HANDOFF(mrb);\n" \
+      "      RETURN_IF_TASK_STOPPED(mrb);\n      JUMP;")
+
+    replacement = <<~C
+      #define ORB_CHECK_HOOK_HANDOFF(mrb) do { } while (0)
+      #{hooked_fn}
+      #undef ORB_CHECK_HOOK_HANDOFF
+      #define ORB_CHECK_HOOK_HANDOFF(mrb) do { \\
+        if (mrb_unlikely((mrb)->code_fetch_hook != NULL && (ci)->proc && !MRB_PROC_CFUNC_P((ci)->proc) && (ci)->pc)) { \\
+          (mrb)->jmp = prev_jmp; \\
+          mrb_value orb_hr_ = mrb_vm_exec_hooked((mrb), (ci)->proc, (ci)->pc); \\
+          mrb_gc_arena_restore((mrb), ai); \\
+          mrb_gc_protect((mrb), orb_hr_); \\
+          return orb_hr_; \\
+        } \\
+      } while (0)
+      #ifdef MRB_USE_DEBUG_HOOK
+      #undef CODE_FETCH_HOOK
+      #define CODE_FETCH_HOOK(mrb, irep, pc, regs) ((void)0)
+      #endif
+      #if !defined(MRB_USE_VM_SWITCH_DISPATCH) && (defined(__clang__) || defined(__GNUC__))
+      #undef NEXT
+      #define NEXT do { CALL_CODE_HOOKS(); __asm__ volatile("" : "+r"(insn)); goto *optable[insn]; } while (0)
+      #endif
+      #define regs (ci->stack)
+      #{hot_fn}
+      #undef ORB_CHECK_HOOK_HANDOFF
+      #define ORB_CHECK_HOOK_HANDOFF(mrb) do { } while (0)
+    C
+    source[start_idx...end_pos] = replacement
   end
 
   # "#{a}#{b}": a BINARY and a UTF-8 string, both with other than ASCII, do
@@ -516,20 +597,13 @@ module ORubyVMCompat
     C
   end
 
-  # Hash#shift, #first and every other walk start behind the entries deleted
-  # at the front: the first entry, once deleted, keeps how many (its key is
-  # undef, whose payload nothing reads; entry_delete writes 0 there). Walking
-  # over them each time makes `h.shift while` cost the square of the size.
+  # Every walk over a Hash starts behind the entries deleted at the front.
+  # mruby's ht_shift keeps their number in the first slot, once deleted, for
+  # itself (f5ae98766; entry_delete writes 0 there); H_EACH uses and updates
+  # it too, or `h.delete(k)` with `h.first` in a loop (an LRU cache) costs the
+  # square of the size.
   def self.hash_front(source)
-    replace(source, "#define EA_EACH_USED(ea, n_used, entry_var)", <<~'C'.chomp)
-      static hash_entry *oruby_ea_front(hash_entry *ea, uint32_t capa);
-
-      #define EA_EACH_USED(ea, n_used, entry_var)
-    C
-    replace(source, "    for (hash_entry *entry_var = (ea),                                        \\\n" \
-                    "                    *ea_end__ = (entry_var) + (ea_capa);                      \\\n",
-      "    for (hash_entry *entry_var = oruby_ea_front((ea), (ea_capa)),             \\\n" \
-      "                    *ea_end__ = (ea) + (ea_capa);                             \\\n")
+    replace(source, "#define H_EACH(h, entry_var) ", "static hash_entry *oruby_ea_front(hash_entry *ea, uint32_t capa);\n\n#define H_EACH(h, entry_var) ")
     replace(source, "    for (hash_entry *entry_var = (h_ar_p(h) ? ar_ea(h) : ht_ea(h)),           \\\n" \
                     "                    *ea_end__ = entry_var +                                   \\\n",
       "    for (hash_entry *entry_var = oruby_ea_front((h_ar_p(h) ? ar_ea(h) : ht_ea(h)), \\\n" \
@@ -540,10 +614,9 @@ module ORubyVMCompat
       oruby_ea_front(hash_entry *ea, uint32_t capa)
       {
         if (!entry_deleted_p(ea)) return ea;
-        mrb_int n = ea->key.value.i;
-        if (n < 0 || n > (mrb_int)capa) n = 0;
+        uint32_t n = U32(mrb_fixnum(ea->val));
         hash_entry *e = entry_skip_deleted_bounded(ea + n, ea + capa);
-        ea->key.value.i = (mrb_int)(e - ea);
+        if (e < ea + capa && U32(e - ea) != n) ea->val = mrb_fixnum_value((mrb_int)(e - ea));
         return e;
       }
 
@@ -567,45 +640,10 @@ module ORubyVMCompat
     C
   end
 
-  # An Array used as a queue. Array#shift leaves the buffer shared with one
-  # owner and a gap in front; a push then copied all of it, and unshift moved
-  # all of it, each time. Both now use the owner's buffer: push the room
-  # behind the elements (moving them down over the gap when that is large,
-  # else doubling), unshift the gap, or one it makes of half the length.
+  # Push-after-shift into shared buffer is superseded upstream (19ebe99da + 76c433098).
+  # Keep unshift gap-allocation for queues.
   def self.array_queue(source)
-    replace(source, "  struct RArray *a = mrb_ary_ptr(ary);\n  mrb_int len = ARY_LEN(a);\n\n  ary_modify(mrb, a);\n  if (len == ARY_CAPA(a))\n", <<~'C')
-        struct RArray *a = mrb_ary_ptr(ary);
-        mrb_int len = ARY_LEN(a);
-
-        if (ARY_SHARED_P(a) && len > ARY_SHIFT_SHARED_MIN && a->as.heap.aux.shared->refcnt == 1) {
-          mrb_shared_array *shared = a->as.heap.aux.shared;
-          mrb_int gap = a->as.heap.ptr - shared->ptr;
-          ary_modify_check(mrb, a);
-          if (gap + len >= shared->len) {
-            if (gap >= len / 2 + 1) {
-              value_move(shared->ptr, a->as.heap.ptr, len);
-              a->as.heap.ptr = shared->ptr;
-            }
-            else {
-              mrb_int capa = gap + len * 2;
-              if (len > ARY_MAX_SIZE / 4) goto plain;
-              shared->ptr = (mrb_value*)mrb_realloc(mrb, shared->ptr, sizeof(mrb_value)*capa);
-              shared->len = capa;
-              a->as.heap.ptr = shared->ptr + gap;
-            }
-          }
-          a->as.heap.ptr[len] = elem;
-          a->as.heap.len = len + 1;
-          mrb_field_write_barrier_value(mrb, (struct RBasic*)a, elem);
-          return;
-        }
-      plain:
-        ary_modify(mrb, a);
-        if (len == ARY_CAPA(a))
-    C
-    replace(source, "#define ARY_SHIFT_SHARED_MIN 10\n", "")
-    replace(source, "/* Converts array to shared representation", "#define ARY_SHIFT_SHARED_MIN 10\n\n/* Converts array to shared representation")
-    replace(source, "    ptr = a->as.heap.ptr;\n  }\n  else {\n    mrb_bool same = argv == ARY_PTR(a);\n", <<~'C')
+    replace(source, "    ptr = a->as.heap.ptr;\n  }\n  else {\n    /* more elements than `a` has are those of another array, which shares the\n       buffer and keeps it */\n    mrb_bool same = argv == ARY_PTR(a) && argc <= len;\n", <<~'C')
           ptr = a->as.heap.ptr;
         }
         else if (len >= 32 && len < ARY_MAX_SIZE / 4 && argc < ARY_MAX_SIZE / 4) {
@@ -636,7 +674,9 @@ module ORubyVMCompat
           return self;
         }
         else {
-          mrb_bool same = argv == ARY_PTR(a);
+          /* more elements than `a` has are those of another array, which shares the
+             buffer and keeps it */
+          mrb_bool same = argv == ARY_PTR(a) && argc <= len;
     C
   end
 
@@ -758,10 +798,10 @@ module ORubyVMCompat
   # A block that takes keywords spreads no Array when the call passed some
   # (OP_ENTER clears ci->kw for a block without keywords); see hash_splat.
   def self.keyword_splats(source)
-    replace(source, "  else if (len > 1 && argc == 1 && mrb_array_p(argv[0])) {",
-      "  else if (len > 1 && argc == 1 && !ci->kw && mrb_array_p(argv[0])) {")
-    replace(source, "      mrb_hash_merge(mrb, hash, regs[a+1]);\n      ci = mrb->c->ci;",
-      "      oruby_hash_splat(mrb, hash, regs[a+1]);\n      ci = mrb->c->ci;")
+    replace(source, "  else if (len > 1 && (m1 + m2 > 0 || o > 1) && argc == 1 && mrb_array_p(argv[0]) &&",
+      "  else if (len > 1 && (m1 + m2 > 0 || o > 1) && argc == 1 && !ci->kw && mrb_array_p(argv[0]) &&")
+    replace(source, "        mrb_hash_merge(mrb, hash, regs[a+1]);\n        ci = mrb->c->ci;",
+      "        oruby_hash_splat(mrb, hash, regs[a+1]);\n        ci = mrb->c->ci;")
     replace(source, "      mrb_ensure_hash_type(mrb, hash);\n      for (int i=a+1; i<lim; i+=2) {", <<~'C'.chomp.gsub(/^/, "      "))
       mrb_ensure_hash_type(mrb, hash);
       if (mrb_unlikely(mrb_hash_ptr(hash)->flags & (MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT))) {
@@ -935,8 +975,324 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     C
   end
 
+  # Sort method tables with more than 16 entries and probe with binary search.
+  # Small tables stay unsorted and use linear scan.
+  def self.mt_binary_search(source)
+    replace(source,
+      "#define MRB_MT_FLAG_BITS (MRB_MT_READONLY_BIT | MRB_MT_FROZEN_BIT)",
+      "#define MRB_MT_FLAG_BITS (MRB_MT_READONLY_BIT | MRB_MT_FROZEN_BIT | ORUBY_MT_SORTED_BIT | ORUBY_MT_OWNED_ROM_BIT)\n" \
+      "#define ORUBY_MT_SORT_THRESHOLD 16\n" \
+      "static inline int\n" \
+      "mt_bsearch_idx(const mrb_mt_entry *entries, int n, mrb_sym sym)\n" \
+      "{\n" \
+      "  int lo = 0, hi = n;\n" \
+      "  while (lo < hi) {\n" \
+      "    int mid = lo + ((hi - lo) >> 1);\n" \
+      "    if (entries[mid].key < sym) lo = mid + 1;\n" \
+      "    else hi = mid;\n" \
+      "  }\n" \
+      "  return lo;\n" \
+      "}\n" \
+      "static void\n" \
+      "mt_sort_entries(mrb_mt_entry *entries, int n)\n" \
+      "{\n" \
+      "  for (int gap = n >> 1; gap > 0; gap >>= 1) {\n" \
+      "    for (int i = gap; i < n; i++) {\n" \
+      "      mrb_mt_entry tmp = entries[i];\n" \
+      "      int j = i;\n" \
+      "      while (j >= gap && entries[j - gap].key > tmp.key) {\n" \
+      "        entries[j] = entries[j - gap];\n" \
+      "        j -= gap;\n" \
+      "      }\n" \
+      "      entries[j] = tmp;\n" \
+      "    }\n" \
+      "  }\n" \
+      "}")
+    replace(source, <<~'C'.chomp.b, <<~'C'.chomp.b)
+      static void
+      mt_put(mrb_state *mrb, mrb_mt_tbl *t, mrb_sym sym, uint32_t flags, union mrb_mt_ptr ptrval)
+      {
+        mrb_mt_entry *entries = t->ptr;
+
+        /* Linear scan for existing key */
+        for (int i = 0; i < t->size; i++) {
+          if (entries[i].key == sym) {
+            entries[i].flags = flags;
+            entries[i].val = ptrval;
+            return;
+          }
+        }
+
+        /* Not found — append to end */
+        if (MT_ALLOC(t) == 0) {
+          mt_grow(mrb, t, 8);
+        }
+        else if (t->size == MT_ALLOC(t)) {
+          mt_grow(mrb, t, MT_ALLOC(t) * 2);
+        }
+        entries = t->ptr;
+        entries[t->size].key = sym;
+        entries[t->size].flags = flags;
+        entries[t->size].val = ptrval;
+        t->size++;
+      }
+    C
+      static void
+      mt_put(mrb_state *mrb, mrb_mt_tbl *t, mrb_sym sym, uint32_t flags, union mrb_mt_ptr ptrval)
+      {
+        mrb_mt_entry *entries = t->ptr;
+
+        if (t->alloc & ORUBY_MT_SORTED_BIT) {
+          int i = mt_bsearch_idx(entries, t->size, sym);
+          if (i < t->size && entries[i].key == sym) {
+            entries[i].flags = flags;
+            entries[i].val = ptrval;
+            return;
+          }
+          if (MT_ALLOC(t) == 0) {
+            mt_grow(mrb, t, 8);
+          }
+          else if (t->size == MT_ALLOC(t)) {
+            mt_grow(mrb, t, MT_ALLOC(t) * 2);
+          }
+          entries = t->ptr;
+          if (i < t->size) {
+            memmove(&entries[i + 1], &entries[i], (size_t)(t->size - i) * sizeof(mrb_mt_entry));
+          }
+          entries[i].key = sym;
+          entries[i].flags = flags;
+          entries[i].val = ptrval;
+          t->size++;
+          return;
+        }
+
+        /* Linear scan for existing key */
+        for (int i = 0; i < t->size; i++) {
+          if (entries[i].key == sym) {
+            entries[i].flags = flags;
+            entries[i].val = ptrval;
+            return;
+          }
+        }
+
+        /* Not found — append to end */
+        if (MT_ALLOC(t) == 0) {
+          mt_grow(mrb, t, 8);
+        }
+        else if (t->size == MT_ALLOC(t)) {
+          mt_grow(mrb, t, MT_ALLOC(t) * 2);
+        }
+        entries = t->ptr;
+        entries[t->size].key = sym;
+        entries[t->size].flags = flags;
+        entries[t->size].val = ptrval;
+        t->size++;
+        if (t->size > ORUBY_MT_SORT_THRESHOLD) {
+          mt_sort_entries(entries, t->size);
+          t->alloc |= ORUBY_MT_SORTED_BIT;
+        }
+      }
+    C
+    replace(source, <<~'C'.chomp, <<~'C'.chomp)
+      static mrb_bool
+      mt_get(mrb_state *mrb, mrb_mt_tbl *t, mrb_sym sym, union mrb_mt_ptr *pp, uint32_t *fp)
+      {
+        while (t) {
+          mrb_mt_entry *entries = t->ptr;
+          for (int i = 0; i < t->size; i++) {
+            if (entries[i].key == sym) {
+              if (MRB_MT_REMOVED_P(entries[i])) return FALSE;
+              *pp = entries[i].val;
+              *fp = entries[i].flags;
+              return TRUE;
+            }
+          }
+          t = t->next;
+        }
+        return FALSE;
+      }
+    C
+      static mrb_bool
+      mt_get(mrb_state *mrb, mrb_mt_tbl *t, mrb_sym sym, union mrb_mt_ptr *pp, uint32_t *fp)
+      {
+        while (t) {
+          mrb_mt_entry *entries = t->ptr;
+          if (t->alloc & ORUBY_MT_SORTED_BIT) {
+            int i = mt_bsearch_idx(entries, t->size, sym);
+            if (i < t->size && entries[i].key == sym) {
+              if (MRB_MT_REMOVED_P(entries[i])) return FALSE;
+              *pp = entries[i].val;
+              *fp = entries[i].flags;
+              return TRUE;
+            }
+          }
+          else {
+            for (int i = 0; i < t->size; i++) {
+              if (entries[i].key == sym) {
+                if (MRB_MT_REMOVED_P(entries[i])) return FALSE;
+                *pp = entries[i].val;
+                *fp = entries[i].flags;
+                return TRUE;
+              }
+            }
+          }
+          t = t->next;
+        }
+        return FALSE;
+      }
+    C
+    replace(source, <<~'C'.chomp, <<~'C'.chomp)
+      static mrb_bool
+      mt_del(mrb_state *mrb, mrb_mt_tbl *t, mrb_sym sym)
+      {
+        if (!t || t->size == 0) return FALSE;
+
+        mrb_mt_entry *entries = t->ptr;
+        for (int i = 0; i < t->size; i++) {
+          if (entries[i].key == sym) {
+            t->size--;
+            if (i < t->size) {
+              entries[i] = entries[t->size];
+            }
+            return TRUE;
+          }
+        }
+        return FALSE;
+      }
+    C
+      static mrb_bool
+      mt_del(mrb_state *mrb, mrb_mt_tbl *t, mrb_sym sym)
+      {
+        if (!t || t->size == 0) return FALSE;
+
+        mrb_mt_entry *entries = t->ptr;
+        if (t->alloc & ORUBY_MT_SORTED_BIT) {
+          int i = mt_bsearch_idx(entries, t->size, sym);
+          if (i < t->size && entries[i].key == sym) {
+            t->size--;
+            if (i < t->size) {
+              memmove(&entries[i], &entries[i + 1], (size_t)(t->size - i) * sizeof(mrb_mt_entry));
+            }
+            return TRUE;
+          }
+          return FALSE;
+        }
+        for (int i = 0; i < t->size; i++) {
+          if (entries[i].key == sym) {
+            t->size--;
+            if (i < t->size) {
+              entries[i] = entries[t->size];
+            }
+            return TRUE;
+          }
+        }
+        return FALSE;
+      }
+    C
+    replace(source, <<~'C'.chomp, <<~'C'.chomp)
+      static mrb_bool
+      mt_chain_has(mrb_mt_tbl *t, mrb_sym sym)
+      {
+        while (t) {
+          mrb_mt_entry *entries = t->ptr;
+          for (int i = 0; i < t->size; i++) {
+            if (entries[i].key == sym) return TRUE;
+          }
+          t = t->next;
+        }
+        return FALSE;
+      }
+    C
+      static mrb_bool
+      mt_chain_has(mrb_mt_tbl *t, mrb_sym sym)
+      {
+        while (t) {
+          mrb_mt_entry *entries = t->ptr;
+          if (t->alloc & ORUBY_MT_SORTED_BIT) {
+            int i = mt_bsearch_idx(entries, t->size, sym);
+            if (i < t->size && entries[i].key == sym) return TRUE;
+          }
+          else {
+            for (int i = 0; i < t->size; i++) {
+              if (entries[i].key == sym) return TRUE;
+            }
+          }
+          t = t->next;
+        }
+        return FALSE;
+      }
+    C
+    replace(source,
+      "    memcpy(t2->ptr, t->ptr, t->size * sizeof(mrb_mt_entry));\n    t2->size = t->size;",
+      "    memcpy(t2->ptr, t->ptr, t->size * sizeof(mrb_mt_entry));\n    t2->size = t->size;\n    t2->alloc |= (t->alloc & ORUBY_MT_SORTED_BIT);")
+    replace(source, <<~'C'.chomp.gsub(/^/, "  "), <<~'C'.chomp.gsub(/^/, "  "))
+      rom->size = size;
+      rom->alloc = size | MRB_MT_READONLY_BIT;
+      rom->ptr = (mrb_mt_entry*)entries;
+    C
+      rom->size = size;
+      if (size > ORUBY_MT_SORT_THRESHOLD) {
+        mrb_bool sorted = TRUE;
+        for (int i = 1; i < size; i++) {
+          if (entries[i - 1].key >= entries[i].key) {
+            sorted = FALSE;
+            break;
+          }
+        }
+        if (sorted) {
+          rom->alloc = size | MRB_MT_READONLY_BIT | ORUBY_MT_SORTED_BIT;
+          rom->ptr = (mrb_mt_entry*)entries;
+        }
+        else {
+          mrb_mt_entry *copy = (mrb_mt_entry*)mrb_malloc(mrb, (size_t)size * sizeof(mrb_mt_entry));
+          memcpy(copy, entries, (size_t)size * sizeof(mrb_mt_entry));
+          mt_sort_entries(copy, size);
+          rom->alloc = size | MRB_MT_READONLY_BIT | ORUBY_MT_SORTED_BIT | ORUBY_MT_OWNED_ROM_BIT;
+          rom->ptr = copy;
+        }
+      }
+      else {
+        rom->alloc = size | MRB_MT_READONLY_BIT;
+        rom->ptr = (mrb_mt_entry*)entries;
+      }
+    C
+    replace(source, <<~'C'.chomp.gsub(/^/, "        "), <<~'C'.chomp.gsub(/^/, "        "))
+      for (mrb_mt_tbl *upper = t; upper != layer; upper = upper->next) {
+        mrb_mt_entry *up = upper->ptr;
+        for (int j = 0; j < upper->size; j++) {
+          if (up[j].key == sym) {
+            shadowed = TRUE;
+            break;
+          }
+        }
+        if (shadowed) break;
+      }
+    C
+      for (mrb_mt_tbl *upper = t; upper != layer; upper = upper->next) {
+        mrb_mt_entry *up = upper->ptr;
+        if (upper->alloc & ORUBY_MT_SORTED_BIT) {
+          int j = mt_bsearch_idx(up, upper->size, sym);
+          if (j < upper->size && up[j].key == sym) {
+            shadowed = TRUE;
+            break;
+          }
+        }
+        else {
+          for (int j = 0; j < upper->size; j++) {
+            if (up[j].key == sym) {
+              shadowed = TRUE;
+              break;
+            }
+          }
+        }
+        if (shadowed) break;
+      }
+    C
+  end
+
   def self.const_names(source)
     method_cache_groups(source)
+    mt_binary_search(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <prism/internal/encoding.h>")
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include \"oruby-vm-compat.h\"")
     class_method_definitions(source)
@@ -946,9 +1302,10 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       "  mrb_method_t m = mrb_method_search_vm(mrb, &owner, b);\n  if (MRB_METHOD_UNDEF_P(m) && c->tt == MRB_TT_MODULE) {\n    owner = mrb->object_class;\n    m = mrb_method_search_vm(mrb, &owner, b);\n  }\n  if (MRB_METHOD_UNDEF_P(m)) {\n    mrb_name_error(mrb, b, \"undefined method '%n' for class %C\", b, c);")
     # Compiled Ruby methods use C-function procs, but Ruby aliases must keep
     # their original method name and owner for super.
-    replace(source, "  if (!MRB_METHOD_CFUNC_P(m)) {\n    const struct RProc *p = MRB_METHOD_PROC(m);\n    if (!MRB_PROC_CFUNC_P(p) && !MRB_PROC_ALIAS_P(p)) {",
-      "  if (MRB_METHOD_PROC_P(m)) {\n    const struct RProc *p = MRB_METHOD_PROC(m);\n    if (!MRB_PROC_CFUNC_P(p) && !MRB_PROC_ALIAS_P(p)) {")
-    replace(source, '    if (!MRB_PROC_CFUNC_P(p) && !MRB_PROC_ALIAS_P(p)) {', <<~'C'.chomp.gsub(/^/, "    "))
+    replace(source, "  if (MRB_METHOD_CFUNC_P(m)) return m;\n\n  const struct RProc *p = MRB_METHOD_PROC(m);\n  if (MRB_PROC_CFUNC_P(p) || MRB_PROC_ALIAS_P(p)) return m;", <<~'C'.chomp.gsub(/^(?=.)/, "  "))
+      if (MRB_METHOD_FUNC_P(m)) return m;
+
+      const struct RProc *p = MRB_METHOD_PROC(m);
       mrb_bool aot = FALSE;
       if (MRB_PROC_CFUNC_P(p) && MRB_PROC_ENV_P(p)) {
         struct REnv *env = MRB_PROC_ENV(p);
@@ -956,7 +1313,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
         aot = (len == 2 || len == 4) && mrb_integer_p(env->stack[len-1]) &&
               mrb_integer(env->stack[len-1]) == ORB_AOT_SIG_MARK;
       }
-      if ((!MRB_PROC_CFUNC_P(p) || aot) && !MRB_PROC_ALIAS_P(p)) {
+      if ((MRB_PROC_CFUNC_P(p) && !aot) || MRB_PROC_ALIAS_P(p)) return m;
     C
     replace(source, "static mrb_value\nmrb_mod_eqq(mrb_state *mrb,", "mrb_value\nmrb_mod_eqq(mrb_state *mrb,")
     replace(source, '  if (o->c->tt == MRB_TT_SCLASS) return;', <<~'C'.chomp.gsub(/^/, "  "))
@@ -965,8 +1322,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
         oruby_chilled_mutation(mrb, o);
       }
     C
-    replace(source, '  p->frozen = mrb_obj_ptr(self)->frozen;', <<~'C'.chomp.gsub(/^/, "  "))
-      p->frozen = mrb_obj_ptr(self)->frozen;
+    replace(source, "  init_copy(mrb, clone, self, MRB_SYM(initialize_clone), mrb_obj_init_clone, freeze);", <<~'C'.chomp.gsub(/^/, "  "))
+      init_copy(mrb, clone, self, MRB_SYM(initialize_clone), mrb_obj_init_clone, freeze);
       if (mrb_string_p(self)) p->flags |= mrb_basic_ptr(self)->flags & ORUBY_STRING_CHILLED;
     C
     replace(source, "static mrb_value\ntop_public(mrb_state *mrb, mrb_value self)", <<~'C'.chomp)
@@ -989,15 +1346,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       replace(source, "  return mrb_mod_visibility(mrb, mrb_obj_value(mrb->object_class), #{visibility});",
         "  return mrb_mod_visibility(mrb, mrb_obj_value(top_visibility_target(mrb, self)), #{visibility});")
     end
-    replace(source, '  mrb_method_missing(mrb, name, mod, mrb_ary_new_from_values(mrb, alen, a));', <<~'C'.chomp.gsub(/^/, "  "))
-      mrb_value args = mrb_ary_new_from_values(mrb, alen, a);
-      uint8_t visibility = mrb->c->ci->vis & ORUBY_MISSING_VISIBILITY;
-      if (visibility) {
-        mrb_no_method_error_recv(mrb, name, mod, args, "%s method '%n' called for %T",
-          visibility == ORUBY_MISSING_PRIVATE ? "private" : "protected", name, mod);
-      }
-      mrb_method_missing(mrb, name, mod, args);
-    C
+    # mod_missing visibility check superseded upstream (3a70c718b)
     replace(source, '    mrb_check_frozen_value(mrb, v);', <<~'C'.chomp.gsub(/^/, "    "))
       mrb_check_frozen_value(mrb, v);
       mrb_raisef(mrb, E_FROZEN_ERROR, "can't modify frozen %T: %v", v, v);
@@ -1025,7 +1374,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     # ActiveSupport's `module Kernel; module_function; def ...`). go-mrb.c's
     # mod_method_added_m repaired it after the fact, unless method_added was
     # redefined.
-    replace(source, '    define_modfunc_copy(mrb, c, mid, m);', '    define_modfunc_copy(mrb, named, mid, m);')
+    # define_modfunc_copy(mrb, named, mid, m) is now upstream in class.c
     class_initialize_removed(source)
     # the message names the class: a BasicObject superclass has no #inspect
     # (go-mrb.c's classdef_fix gives MRI's words)
@@ -1283,6 +1632,38 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
 
   def self.kind_of_mt(source)
     replace(source, "static mrb_value\nconvert_type(", RESPONDS + "static mrb_value\nconvert_type(")
+    replace(source, <<~'C'.chomp, <<~'C'.chomp)
+      mrb_convertible_p(mrb_state *mrb, mrb_value obj, mrb_sym conv)
+      {
+        switch (mrb_type(obj)) {
+        case MRB_TT_FALSE:
+        case MRB_TT_TRUE:
+        case MRB_TT_SYMBOL:
+        case MRB_TT_INTEGER:
+        case MRB_TT_FLOAT:
+        case MRB_TT_BIGINT:
+          return FALSE;
+        default:
+          return mrb_respond_to(mrb, obj, conv);
+        }
+      }
+    C
+      mrb_convertible_p(mrb_state *mrb, mrb_value obj, mrb_sym conv)
+      {
+        switch (mrb_type(obj)) {
+        case MRB_TT_FALSE:
+        case MRB_TT_TRUE:
+        case MRB_TT_SYMBOL:
+        case MRB_TT_INTEGER:
+        case MRB_TT_FLOAT:
+        case MRB_TT_BIGINT:
+          return FALSE;
+        default:
+          return oruby_convertible(mrb, obj, conv);
+        }
+      }
+    C
+    replace(source, "mrb_bool\nmrb_convertible_p(", "mrb_bool oruby_convertible(mrb_state *mrb, mrb_value v, mrb_sym mid);\n\nmrb_bool\nmrb_convertible_p(")
     replace(source, "  if (!mrb_respond_to(mrb, val, method)) {\n    if (raise) {",
       "  /* CRuby calls #to_s and a block's #to_proc without asking #respond_to? */\n" \
       "  if (method != MRB_SYM(to_s) && method != MRB_SYM(to_proc)) {\n" \
@@ -1484,6 +1865,17 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   end
 
   def self.defined_queries(source)
+    replace(source,
+      "if (mrb_object_p(obj) && mrb_obj_basic_to_s_p(mrb, obj)) {",
+      "if (mrb_object_p(obj)) {")
+    replace(source,
+      "  if (recursive_p(mrb, mrb->c->ci, MRB_OPSYM(cmp), self, arg)) {\n    return mrb_nil_value();\n  }",
+      "  if (recursive_p(mrb, mrb->c->ci, MRB_OPSYM(cmp), self, arg)) {\n    return mrb_nil_value();\n  }\n" \
+      "  for (const mrb_callinfo *ci = mrb->c->ci; ci-- > mrb->c->cibase;) {\n" \
+      "    if (ci->mid == MRB_OPSYM(eq) && mrb_obj_eq(mrb, self, ci->stack[0]) && mrb_obj_eq(mrb, arg, ci->stack[1])) {\n" \
+      "      return mrb_nil_value();\n" \
+      "    }\n" \
+      "  }")
     # respond_to?(obj): a name by #to_str
     replace(source, "  mrb_bool priv = FALSE;\n\n  mrb_get_args(mrb, \"n|b\", &id, &priv);\n  return mrb_bool_value(obj_respond_to_p(", <<~'C'.chomp.gsub(/^/, "  "))
       mrb_bool priv = FALSE;
@@ -1777,15 +2169,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   end
 
   def self.large_branches(source)
-    replace(source, "  if (pc == JMPLINK_START) {\n    pc = 0;\n  }", <<~'C'.chomp.gsub(/^/, "  "))
-      if (pc == JMPLINK_START) {
-        /* The end of a pending jump chain is encoded as a zero offset. */
-        gen_S(s, 0);
-        return;
-      }
-    C
-    replace(source, "uint32_t prev_link = (next_addr == 0) ? JMPLINK_START : (uint32_t)next_addr;",
-      "uint32_t prev_link = (prev_offset == 0) ? JMPLINK_START : (uint32_t)next_addr;")
+    # JMPLINK_START / prev_link chain-start fixes are superseded upstream (9a25aef43).
+    # Keep split_statement_if for >32KB jumps in a single if statement body.
     replace(source, "static void\ncodegen(mrc_codegen_scope *s, mrc_node *tree, int val)\n", <<~'C')
       static mrc_bool
       split_statement_if(const pm_if_node_t *node)
@@ -1932,8 +2317,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     # `if x.nil?` calls #nil? as MRI does, not an OP_JMPNIL that skips it:
     # Arel's nodes (Casted, Quoted) redefine nil?, and folded it turned
     # where.not(col: nil) into "col != NULL"
-    replace(source, "        if (mid == sym_nil_p && n->arguments == NULL) {",
-      "        if (0 && mid == sym_nil_p && n->arguments == NULL) {")
+    replace(source, "        if (mid == sym_nil_p && n->arguments == NULL &&",
+      "        if (0 && mid == sym_nil_p && n->arguments == NULL &&")
     source.gsub!('#include "../include/', '#include "')
     replace(source, '#include <assert.h>', "#include <assert.h>\n#include <stdatomic.h>\n#define MRC_TARGET_MRUBY 1\n#include <mruby.h>\n#include \"oruby-vm-compat.h\"\n\nstatic _Atomic int oruby_chilled_options;\nvoid oruby_compiler_literal_options(int options) { atomic_store(&oruby_chilled_options, options); }")
     replace(source, '              genop_3(s, OP_SEND, cursp(), new_sym(s, MRC_OPSYM_2(eqq)), 1);', <<~'C'.chomp.gsub(/^/, "              "))
@@ -2084,7 +2469,6 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   end
 
   def self.fiber_root_transfer(source)
-    replace(source, '#define CINFO_RESUMED 3', "#define CINFO_RESUMED 3\n#define ORUBY_FIBER_TRANSFER_LINK (1u << 1)")
     replace(source, '"resuming transferred fiber"', '"attempt to resume a transferring fiber"')
     replace(source, '  case MRB_FIBER_RUNNING:' + "\n  case MRB_FIBER_RESUMED:", <<~'C'.chomp.gsub(/^/, "  "))
       case MRB_FIBER_SUSPENDED:
@@ -2093,25 +2477,9 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       case MRB_FIBER_RUNNING:
       case MRB_FIBER_RESUMED:
     C
-    replace(source, "    c->prev = mrb->c;\n  }\n  else {\n    /* a transfer runs beside the running fiber, not on top of it */\n    c->base_level = old_c->base_level;\n    old_c->status = MRB_FIBER_TRANSFERRED;\n    // c->prev = mrb->root_c;\n    c->prev = NULL;", <<~'C'.chomp.gsub(/^/, "  "))
-        c->prev = old_c;
-        c->fib->flags &= ~ORUBY_FIBER_TRANSFER_LINK;
-      }
-      else {
-        /* a transfer runs beside the running fiber, not on top of it */
-        c->base_level = old_c->base_level;
-        old_c->status = MRB_FIBER_TRANSFERRED;
-        mrb_bool linked = old_c->fib && (old_c->fib->flags & ORUBY_FIBER_TRANSFER_LINK);
-        /* An onward transfer inherits the resumed link. Returning to that
-           link restores the target's own resumer and avoids a cycle. */
-        if (!linked || old_c->prev != c) {
-          c->prev = linked ? old_c->prev : (old_c->prev ? old_c : NULL);
-          c->fib->flags |= ORUBY_FIBER_TRANSFER_LINK;
-        }
-    C
     replace(source, '  fiber_switch_context(mrb, c);' + "\n  if (status == MRB_FIBER_CREATED) {", <<~'C'.chomp.gsub(/^/, "  "))
       /* A chain of transfers shares the nested VM that the root entered. */
-      if (!resume && !vmexec && old_c->vmexec && !old_c->prev) {
+      if (!resume && !vmexec && old_c->vmexec && (!old_c->prev || old_c->prev == mrb->root_c)) {
         old_c->vmexec = FALSE;
         c->vmexec = TRUE;
       }
@@ -2135,19 +2503,30 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
         fiber_check_cfunc_recursive(mrb, mrb->c);
       }
     C
-    replace(source, "    mrb->c->status = MRB_FIBER_TRANSFERRED;\n    fiber_switch_context(mrb, c);", <<~'C'.chomp.gsub(/^/, "    "))
-      struct mrb_context *from = mrb->c;
-      struct mrb_context *driver = from;
-      while (driver != c && driver->prev) driver = driver->prev;
-      if (driver != c && driver->vmexec) {
-        driver->vmexec = FALSE;
-        c->ci->cci = CINFO_RESUMED;
+    replace(source, <<~'C'.chomp.gsub(/^/, "  "), <<~'C'.chomp.gsub(/^/, "  "))
+      if (c == mrb->root_c) {
+        fiber_leave(mrb, c);
+        fiber_switch_context(mrb, c);
+        MARK_CONTEXT_MODIFY(c);
+        return fiber_result(mrb, a, len);
       }
-      else {
-        fiber_check_cfunc_recursive(mrb, from);
+    C
+      if (c == mrb->root_c) {
+        struct mrb_context *from = mrb->c;
+        struct mrb_context *driver = from;
+        while (driver != c && driver->prev && driver->prev != c) driver = driver->prev;
+        if (driver != c && driver->vmexec) {
+          driver->vmexec = FALSE;
+          c->ci->cci = CINFO_RESUMED;
+        }
+        else {
+          fiber_check_cfunc_recursive(mrb, from);
+        }
+        fiber_leave(mrb, c);
+        fiber_switch_context(mrb, c);
+        MARK_CONTEXT_MODIFY(c);
+        return fiber_result(mrb, a, len);
       }
-      from->status = MRB_FIBER_TRANSFERRED;
-      fiber_switch_context(mrb, c);
     C
     replace(source, '  return fiber_switch(mrb, self, len, a, FALSE, FALSE);',
       '  return fiber_switch(mrb, self, len, a, FALSE, drive);')
@@ -2206,6 +2585,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     replace(source, <<~'C'.gsub(/^/, "  "), "  if ((flags & MT_VMASK) == MT_VDEFAULT) {\n")
       if (mid == MRB_SYM(initialize) ||
           mid == MRB_SYM(initialize_copy) ||
+          mid == MRB_SYM(initialize_dup) ||
+          mid == MRB_SYM(initialize_clone) ||
           mid == MRB_SYM_Q(respond_to_missing)) {
         MRB_SET_VISIBILITY_FLAGS(flags, MRB_METHOD_PRIVATE_FL);
       }
@@ -2214,6 +2595,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     replace(source, "  mt_put(mrb, h, mid, flags, ptr);\n  if (!mrb->bootstrapping) {", <<~'C'.chomp.gsub(/^/, "  "))
       if (named->tt != MRB_TT_SCLASS &&
           (mid == MRB_SYM(initialize) || mid == MRB_SYM(initialize_copy) ||
+           mid == MRB_SYM(initialize_dup) || mid == MRB_SYM(initialize_clone) ||
            mid == MRB_SYM_Q(respond_to_missing))) {
         MRB_SET_VISIBILITY_FLAGS(flags, MRB_METHOD_PRIVATE_FL);
       }
@@ -2425,19 +2807,19 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       "sym_check(mrb_state *mrb, const char *name, size_t len, mrb_sym i, uint8_t slot)\n{\n  const char *tagged_ptr = mrb->symtbl[i];\n  if (tagged_ptr == NULL) return FALSE;  /* tombstone (freed by symbol GC) */\n" \
       "  if (((mrb->sym_flags[i] >> ORUBY_SYM_ENC_SHIFT) & ORUBY_SYM_ENC_MASK) != slot) return FALSE;\n")
     n = source.scan("sym_check(mrb, name, len, i)").size
-    raise "ORubyVMCompat: sym_check calls #{n}" unless n == 3
+    raise "ORubyVMCompat: sym_check calls #{n}" unless n == 2
     source.gsub!("sym_check(mrb, name, len, i)", "sym_check(mrb, name, len, i, slot)")
     replace(source, "find_symbol_linear(mrb_state *mrb, const char *name, size_t len)\n", "find_symbol_linear(mrb_state *mrb, const char *name, size_t len, uint8_t slot)\n")
-    replace(source, "find_symbol_hash(mrb_state *mrb, const char *name, size_t len, uint8_t *hashp)\n", "find_symbol_hash(mrb_state *mrb, const char *name, size_t len, uint8_t *hashp, uint8_t slot)\n")
-    replace(source, "static mrb_sym\nfind_symbol(mrb_state *mrb, const char *name, size_t len, uint8_t *hashp)\n{\n  mrb_sym i;\n\n  /* presym */\n  i = presym_find(name, len);\n  if (i > 0) return i;\n\n  /* inline symbol */\n  i = sym_inline_pack(name, len);\n  if (i > 0) return i;\n",
-      "static mrb_sym\nfind_symbol_slot(mrb_state *mrb, const char *name, size_t len, uint8_t *hashp, uint8_t slot)\n{\n  mrb_sym i;\n\n  if (slot == 0) {\n  /* presym */\n  i = presym_find(name, len);\n  if (i > 0) return i;\n\n  /* inline symbol */\n  i = sym_inline_pack(name, len);\n  if (i > 0) return i;\n  }\n")
-    replace(source, "    return find_symbol_hash(mrb, name, len, hashp);", "    return find_symbol_hash(mrb, name, len, hashp, slot);")
+    replace(source, "find_symbol_hash(mrb_state *mrb, const char *name, size_t len)\n", "find_symbol_hash(mrb_state *mrb, const char *name, size_t len, uint8_t slot)\n")
+    replace(source, "static mrb_sym\nfind_symbol(mrb_state *mrb, const char *name, size_t len)\n{\n  mrb_sym i;\n\n  /* presym */\n  i = presym_find(name, len);\n  if (i > 0) return i;\n\n  /* inline symbol */\n  i = sym_inline_pack(name, len);\n  if (i > 0) return i;\n",
+      "static mrb_sym\nfind_symbol_slot(mrb_state *mrb, const char *name, size_t len, uint8_t slot)\n{\n  mrb_sym i;\n\n  if (slot == 0) {\n  /* presym */\n  i = presym_find(name, len);\n  if (i > 0) return i;\n\n  /* inline symbol */\n  i = sym_inline_pack(name, len);\n  if (i > 0) return i;\n  }\n")
+    replace(source, "    return find_symbol_hash(mrb, name, len);", "    return find_symbol_hash(mrb, name, len, slot);")
     replace(source, "    return find_symbol_linear(mrb, name, len);", "    return find_symbol_linear(mrb, name, len, slot);")
     replace(source, "static void\nmigrate_to_hash_table(mrb_state *mrb)\n", <<~'C')
       static mrb_sym
-      find_symbol(mrb_state *mrb, const char *name, size_t len, uint8_t *hashp)
+      find_symbol(mrb_state *mrb, const char *name, size_t len)
       {
-        return find_symbol_slot(mrb, name, len, hashp, 0);
+        return find_symbol_slot(mrb, name, len, 0);
       }
 
       static void
@@ -2446,15 +2828,18 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     replace(source, "sym_intern_common(mrb_state *mrb, const char *name, size_t len, mrb_bool lit)\n", "sym_intern_common(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, uint8_t slot)\n")
     replace(source, "    mrb->sym_flags[sym] = SYM_FL_DYNAMIC;\n", "    mrb->sym_flags[sym] = SYM_FL_DYNAMIC | (uint8_t)(slot << ORUBY_SYM_ENC_SHIFT);\n")
     replace(source, "  else {\n    mrb->sym_flags[sym] = 0;\n  }\n  return sym;\n", "  else {\n    mrb->sym_flags[sym] = (uint8_t)(slot << ORUBY_SYM_ENC_SHIFT);\n  }\n  return sym;\n")
-    %w[linear hash].each do |mode|
-      replace(source, "sym_intern_#{mode}_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit)\n{\n  mrb_sym sym = sym_intern_common(mrb, name, len, lit);",
-        "sym_intern_#{mode}_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, uint8_t slot)\n{\n  mrb_sym sym = sym_intern_common(mrb, name, len, lit, slot);")
-      replace(source, "    return sym_intern_#{mode}_mode(mrb, name, len, lit);", "    return sym_intern_#{mode}_mode(mrb, name, len, lit, slot);")
-    end
-    replace(source, "static mrb_sym\nsym_intern(mrb_state *mrb, const char *name, size_t len, mrb_bool lit)\n{\n  mrb_sym sym;\n\n  sym_validate_len(mrb, len);\n  sym = find_symbol(mrb, name, len, NULL);\n",
-      "static mrb_sym\nsym_intern_slot(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, uint8_t slot)\n{\n  mrb_sym sym;\n\n  sym_validate_len(mrb, len);\n  sym = find_symbol_slot(mrb, name, len, NULL, slot);\n")
-    replace(source, "    sym = find_symbol(mrb, name, len, NULL);\n    if (sym > 0) return sym;\n    if (mrb->dynamic_sym_count >= MRB_SYMBOL_MAX) {",
-      "    sym = find_symbol_slot(mrb, name, len, NULL, slot);\n    if (sym > 0) return sym;\n    if (mrb->dynamic_sym_count >= MRB_SYMBOL_MAX) {")
+    replace(source, "sym_intern_linear_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit)\n{\n  mrb_sym sym = sym_intern_common(mrb, name, len, lit);",
+      "sym_intern_linear_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, uint8_t slot)\n{\n  mrb_sym sym = sym_intern_common(mrb, name, len, lit, slot);")
+    replace(source, "    return sym_intern_linear_mode(mrb, name, len, lit);", "    return sym_intern_linear_mode(mrb, name, len, lit, slot);")
+    replace(source, "sym_intern_hash_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit)\n",
+      "sym_intern_hash_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, uint8_t slot)\n")
+    replace(source, "  mrb_sym sym = sym_intern_common(mrb, name, len, lit);\n  symhash_put(mrb, ht, sym);",
+      "  mrb_sym sym = sym_intern_common(mrb, name, len, lit, slot);\n  symhash_put(mrb, ht, sym);")
+    replace(source, "    return sym_intern_hash_mode(mrb, name, len, lit);", "    return sym_intern_hash_mode(mrb, name, len, lit, slot);")
+    replace(source, "static mrb_sym\nsym_intern(mrb_state *mrb, const char *name, size_t len, mrb_bool lit)\n{\n  mrb_sym sym;\n\n  sym_validate_len(mrb, len);\n  sym = find_symbol(mrb, name, len);\n",
+      "static mrb_sym\nsym_intern_slot(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, uint8_t slot)\n{\n  mrb_sym sym;\n\n  sym_validate_len(mrb, len);\n  sym = find_symbol_slot(mrb, name, len, slot);\n")
+    replace(source, "    sym = find_symbol(mrb, name, len);\n    if (sym > 0) return sym;\n    if (mrb->dynamic_sym_count >= MRB_SYMBOL_MAX) {",
+      "    sym = find_symbol_slot(mrb, name, len, slot);\n    if (sym > 0) return sym;\n    if (mrb->dynamic_sym_count >= MRB_SYMBOL_MAX) {")
     replace(source, "MRB_API mrb_sym\nmrb_intern(mrb_state *mrb, const char *name, size_t len)\n", <<~'C')
       /* A name with other than ASCII bytes in an irep read in while
          oruby_load_sym_slot is set (mruby_compat.c, for non-UTF-8 source)
@@ -2489,7 +2874,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       MRB_API mrb_sym
       mrb_intern(mrb_state *mrb, const char *name, size_t len)
     C
-    symbol_hash(source)
+    # symbol_hash is superseded upstream (bc6b880f1 + ec9514218)
   end
 
   # A byte-sized delta between symbols in a bucket makes a large gap fall
@@ -2718,7 +3103,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     C
     # **nil takes no keywords: its KEYEND follows the optional parameters,
     # which **rest has none of
-    replace(source, "static mrb_bool\nirep_keyreq_p(", <<~'C'.chomp)
+    replace(source, "mrb_bool\nmrb_irep_keyreq_p(", <<~'C'.chomp)
       static mrb_bool
       oruby_irep_nokey_p(const mrb_irep *irep, mrb_aspec aspec)
       {
@@ -2733,10 +3118,10 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
         return pc >= irep->iseq && pc < end && *pc == OP_KEYEND;
       }
 
-      static mrb_bool
-      irep_keyreq_p(
+      mrb_bool
+      mrb_irep_keyreq_p(
     C
-    replace(source, "  min = ma + pa;\n  if (MRB_ASPEC_KEY(aspec) > 0 && irep_keyreq_p", "  if (kw && oruby_irep_nokey_p(irep, aspec)) kw = 0;\n  min = ma + pa;\n  if (MRB_ASPEC_KEY(aspec) > 0 && irep_keyreq_p")
+    replace(source, "  min = ma + pa;\n  if (MRB_ASPEC_KEY(aspec) > 0 && mrb_irep_keyreq_p", "  if (kw && oruby_irep_nokey_p(irep, aspec)) kw = 0;\n  min = ma + pa;\n  if (MRB_ASPEC_KEY(aspec) > 0 && mrb_irep_keyreq_p")
     replace(source, '  if (ra) return -(min + 1);', <<~'C'.chomp.gsub(/^/, "  "))
       if (ra && (!irep->lv || ma + op >= irep->nlocals - 1 ||
                  irep->lv[ma + op] != MRB_SYM(__oruby_implicit_rest))) return -(min + 1);
@@ -2759,6 +3144,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     replace(source, 'mrb_basic_alloc_func(NULL, sizeof(mrb_state))',
       'mrb_basic_alloc_func(NULL, sizeof(struct oruby_mrb_state))')
     replace(source, '*mrb = mrb_state_zero;', '*(struct oruby_mrb_state*)mrb = mrb_state_zero;')
+    replace(source, "      mrb_free(mrb, node->tbl);\n      mrb_free(mrb, node);",
+      "      if (node->tbl && (node->tbl->alloc & ORUBY_MT_OWNED_ROM_BIT)) mrb_free(mrb, node->tbl->ptr);\n      mrb_free(mrb, node->tbl);\n      mrb_free(mrb, node);")
   end
 
   def self.gc(source)
@@ -2823,9 +3210,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
         }
         if (mrb_gc_giv_p(mrb, obj)) {
     C
+  # Drop const_cache clear on GC sweep: upstream 7a4417255 scopes by class
     replace(source, "  gc->state = MRB_GC_STATE_SWEEP;", <<~'C'.chomp.gsub(/^/, "  "))
-      /* Drop weak Proc cache keys before their storage can be recycled. */
-      mrb_const_cache_clear(mrb);
       if (mrb->kernel_module && (mrb->kernel_module->flags & (ORUBY_TRACE_ACTIVE | ORUBY_TRACE_HISTORY))) {
         struct orb_alloc_trace *trace = orb_alloc_state(mrb);
         if (trace) ++trace->generation;
@@ -2842,12 +3228,14 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   # that was a full mark of the live set every ~11k allocations (a quarter of
   # the request's time). A roomier heap collects less often: capacity/N, N
   # from ORUBY_GC_SLACK_DIV (default 2: a heap of about twice the live set).
+  # Upstream d6fa73375 now runs a minor GC when free slots run out using
+  # slack = capacity/10. Default to 10 while keeping ORUBY_GC_SLACK_DIV override.
   def self.gc_heap_slack(source)
     replace(source, "      size_t slack = capacity/10;\n", <<~'C'.gsub(/^/, "      "))
       static int slack_div;
       if (!slack_div) {
         const char *e = getenv("ORUBY_GC_SLACK_DIV");
-        slack_div = e && atoi(e) > 0 ? atoi(e) : 2;
+        slack_div = e && atoi(e) > 0 ? atoi(e) : 10;
       }
       size_t slack = capacity/slack_div;
     C
@@ -2975,41 +3363,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       }
     }
     C
-    # Kernel#public_method in C, beside Kernel#method: a C method reads the
-    # refinements of the frame that called it, so a public method a
-    # refinement gives there is found, as Kernel#method finds it. Everything
-    # else (MRI's NameErrors, #to_str names, respond_to_missing?) stays with
-    # core_ext's Kernel#__oruby_public_method (22_missing.rb), whose own
-    # lookup would see core_ext's frame instead.
-    replace(source, "static mrb_value\nmrb_kernel_singleton_method(mrb_state *mrb, mrb_value self)", <<~'C'.chomp)
-      static mrb_value
-      mrb_kernel_public_method(mrb_state *mrb, mrb_value self)
-      {
-        mrb_value arg = mrb_get_arg1(mrb);
-      #ifdef MRB_USE_REFINEMENTS
-        if (mrb_symbol_p(arg) || mrb_string_p(arg)) {
-          mrb_sym name = mrb_symbol_p(arg) ? mrb_symbol(arg) : mrb_intern_str(mrb, arg);
-          struct RArray *scope = mrb->refscopes_len && mrb_refined_mid_p(mrb, name) ? mrb_vm_caller_refinements(mrb) : NULL;
-          if (scope) {
-            struct RClass *c = mrb_class(mrb, self), *rc = c, *pc = c;
-            mrb_method_t rm = mrb_vm_find_method_in_scope(mrb, scope, c, &rc, name);
-            mrb_method_t pm = mrb_method_search_vm(mrb, &pc, name);
-            if (!MRB_METHOD_UNDEF_P(rm) && (MRB_METHOD_UNDEF_P(pm) || rc != pc) &&
-                !(rm.flags & (MRB_METHOD_PRIVATE_FL | MRB_METHOD_PROTECTED_FL))) {
-              return method_alloc(mrb, c, self, name, FALSE, FALSE);
-            }
-          }
-        }
-      #endif
-        return mrb_funcall_id(mrb, self, MRB_SYM(__oruby_public_method), 1, arg);
-      }
-
-      static mrb_value
-      mrb_kernel_singleton_method(mrb_state *mrb, mrb_value self)
-    C
-    replace(source, "  mrb_define_method_id(mrb, mrb->kernel_module, MRB_SYM(method), mrb_kernel_method, MRB_ARGS_REQ(1));\n",
-      "  mrb_define_method_id(mrb, mrb->kernel_module, MRB_SYM(method), mrb_kernel_method, MRB_ARGS_REQ(1));\n" \
-      "  mrb_define_method_id(mrb, mrb->kernel_module, MRB_SYM(public_method), mrb_kernel_public_method, MRB_ARGS_REQ(1));\n")
+    # Kernel#public_method is now upstream in mruby-method (3dc2062fa)
   end
 
   def self.eval_source(source)
@@ -3080,15 +3434,15 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       static mrb_sym
       presym_find(const char *name, size_t len)
       {
-        if (presym_length_table[presym_sorted_table[MRB_PRESYM_MAX-1]-1] < len) return 0;
+        if ((size_t)PRESYM_LEN(presym_sorted_table[MRB_PRESYM_MAX-1]) < len) return 0;
 
         mrb_sym presym_size = MRB_PRESYM_MAX;
         for (mrb_sym start = 0; presym_size != 0; presym_size/=2) {
           mrb_sym idx = start+presym_size/2;
           mrb_sym sym = presym_sorted_table[idx];
-          int cmp = (int)len-(int)presym_length_table[sym-1];
+          int cmp = (int)len-(int)PRESYM_LEN(sym);
           if (cmp == 0) {
-            cmp = memcmp(name, presym_name_table[sym-1], len);
+            cmp = memcmp(name, PRESYM_NAME(sym), len);
             if (cmp == 0) return sym;
           }
           if (0 < cmp) {
@@ -3120,7 +3474,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       oruby_presym_hash_fill(void)
       {
         for (mrb_sym sym = 1; sym <= MRB_PRESYM_MAX; sym++) {
-          uint32_t i = oruby_presym_fnv(presym_name_table[sym-1], presym_length_table[sym-1]) & (ORUBY_PRESYM_HASH_SIZE-1);
+          uint32_t i = oruby_presym_fnv(PRESYM_NAME(sym), PRESYM_LEN(sym)) & (ORUBY_PRESYM_HASH_SIZE-1);
           while (oruby_presym_hash[i]) i = (i + 1) & (ORUBY_PRESYM_HASH_SIZE-1);
           oruby_presym_hash[i] = (uint16_t)sym;
         }
@@ -3129,12 +3483,12 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       static mrb_sym
       presym_find(const char *name, size_t len)
       {
-        if (presym_length_table[presym_sorted_table[MRB_PRESYM_MAX-1]-1] < len) return 0;
+        if ((size_t)PRESYM_LEN(presym_sorted_table[MRB_PRESYM_MAX-1]) < len) return 0;
         pthread_once(&oruby_presym_hash_once, oruby_presym_hash_fill);
         for (uint32_t i = oruby_presym_fnv(name, len) & (ORUBY_PRESYM_HASH_SIZE-1);; i = (i + 1) & (ORUBY_PRESYM_HASH_SIZE-1)) {
           mrb_sym sym = oruby_presym_hash[i];
           if (sym == 0) return 0;
-          if (presym_length_table[sym-1] == len && memcmp(name, presym_name_table[sym-1], len) == 0) return sym;
+          if ((size_t)PRESYM_LEN(sym) == len && memcmp(name, PRESYM_NAME(sym), len) == 0) return sym;
         }
       }
     C

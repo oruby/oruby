@@ -35,7 +35,7 @@ func (mrb *MrbState) initRefinements() {
 	using := Method{Func: func(mrb *MrbState, self Value) Value {
 		mod := mrb.GetArgsFirst()
 		if mod.Type() != MrbTTModule {
-			return mrb.Raise(mrb.typeError, "wrong argument type (expected Module)")
+			return mrb.Raisef(mrb.typeError, "wrong argument type %s (expected Module)", mrb.typeNameForError(mod))
 		}
 		index := mrb.c.ci
 		if !mrb.frameless() {

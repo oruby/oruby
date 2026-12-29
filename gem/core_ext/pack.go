@@ -110,7 +110,7 @@ func (p packer) toFloat(v oruby.Value) float64 {
 // integer from Ruby: a Fixnum, or a Bignum built from its decimal digits
 func (p packer) intValue(b *big.Int) oruby.Value {
 	if b.IsInt64() {
-		return oruby.Int64(b.Int64())
+		return p.mrb.Int64Value(b.Int64())
 	}
 	return p.kernel("Integer", p.mrb.StrNew(b.String()))
 }
@@ -804,11 +804,11 @@ func (p packer) unpackIt(self oruby.Value, fmtStr string, offset int, first bool
 				pos += size
 				if signed {
 					shift := uint(64 - 8*size)
-					push(oruby.Int64(int64(u<<shift) >> shift))
+					push(mrb.Int64Value(int64(u<<shift) >> shift))
 				} else if u > math.MaxInt64 {
 					push(p.intValue(new(big.Int).SetUint64(u)))
 				} else {
-					push(oruby.Int64(int64(u)))
+					push(mrb.Int64Value(int64(u)))
 				}
 			}
 		case 'U':
@@ -820,7 +820,7 @@ func (p packer) unpackIt(self oruby.Value, fmtStr string, offset int, first bool
 				if n == 0 {
 					packFail("ArgumentError", "malformed UTF-8 character")
 				}
-				push(oruby.Int64(c))
+				push(mrb.Int64Value(c))
 				pos += n
 				if first {
 					break

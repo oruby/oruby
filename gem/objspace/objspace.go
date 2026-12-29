@@ -16,9 +16,9 @@ var objspaceRb []byte
 var traceRb []byte
 
 const (
-	// Approximate mruby RVALUE slot size and value size on 64-bit MRB_NO_BOXING.
-	rvalueSlotSize = 48
-	mrbValueSize   = 16
+	// Approximate mruby RVALUE slot size and value size on 64-bit MRB_WORD_BOXING.
+	rvalueSlotSize = 40
+	mrbValueSize   = 8
 	embedStrMax    = 23
 )
 
@@ -67,15 +67,7 @@ type internalObjWrap struct {
 }
 
 func isImmediate(v oruby.Value) bool {
-	switch v.Type() {
-	case oruby.MrbTTFalse, oruby.MrbTTTrue, oruby.MrbTTInteger, oruby.MrbTTSymbol, oruby.MrbTTUndef:
-		return true
-	case oruby.MrbTTFloat:
-		// In mruby MRB_NO_BOXING, floats are stored inline in mrb_value (no heap slot).
-		return true
-	default:
-		return false
-	}
+	return !v.HasBasic()
 }
 
 func calcMemsize(mrb *oruby.MrbState, v oruby.Value) int {

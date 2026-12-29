@@ -2018,7 +2018,8 @@ func (mrb *MrbState) aotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 			}
 			return 0, mrb.AotArgnumError(argc, m1+m2, hi)
 		}
-	} else if length > 1 && argc == 1 && kdict.IsNil() && args[0].Type() == MrbTTArray {
+	} else if length > 1 && (m1+m2 > 0 || o > 1) && argc == 1 && // not |a=1, *b|
+		kdict.IsNil() && args[0].Type() == MrbTTArray {
 		args = append([]Value(nil), args[0].ary().slice()...)
 		argc = len(args)
 	}
@@ -2130,7 +2131,10 @@ func (mrb *MrbState) AotSuperForwarded(self Value, cx *AotCtx, stack []Value, b 
 			}
 		}
 	}
-	args, keyword, block := aotForwardedArgs(stack, b, true)
+	args, keyword, block, err := mrb.aotForwardedArgs(stack, b, true)
+	if err != nil {
+		return nilValue, err
+	}
 	kw := keyword.Type() == MrbTTHash
 	if kw {
 		args = append(args, keyword)
@@ -2182,27 +2186,45 @@ func (mrb *MrbState) aotInvokeSuperFast(self Value, mid MrbSym, m Method, owner 
 }
 
 // AotArgAry implements OP_ARGARY when its results must be placed in registers.
-func (mrb *MrbState) AotArgAry(stack []Value, b uint32) (Value, Value, Value) {
-	args, keyword, block := aotForwardedArgs(stack, b, false)
+// The error is that of the to_a of a value assigned to the *rest parameter.
+func (mrb *MrbState) AotArgAry(stack []Value, b uint32) (Value, Value, Value, error) {
+	args, keyword, block, err := mrb.aotForwardedArgs(stack, b, false)
+	if err != nil {
+		return nilValue, nilValue, nilValue, err
+	}
 	array := mrb.aryValue(args)
 	if b&0x10 == 0 {
-		return array, block, nilValue
+		return array, block, nilValue, nil
 	}
 	if keyword.IsNil() {
 		keyword = mrb.HashNew() // AotEnter leaves nil when no keywords were given.
 	}
-	return array, keyword, block
+	return array, keyword, block, nil
 }
 
-func aotForwardedArgs(stack []Value, b uint32, forCall bool) (args []Value, keyword, block Value) {
+func (mrb *MrbState) aotForwardedArgs(stack []Value, b uint32, forCall bool) (args []Value, keyword, block Value, err error) {
 	m1 := int((b >> 11) & 0x3f)
 	rest := int((b >> 10) & 0x1)
 	m2 := int((b >> 5) & 0x1f)
 	kd := int((b >> 4) & 0x1)
 	st := stack[1:]
 	var restv []Value
-	if rest == 1 && st[m1].Type() == MrbTTArray {
-		restv = st[m1].ary().slice()
+	front := st[:m1]
+	if rest == 1 {
+		v := st[m1]
+		if v.Type() != MrbTTArray {
+			// the method assigned another value to *rest; its to_a is Ruby
+			// code: the parameters in front are read before it, as MRI does
+			front = append([]Value(nil), front...)
+			for _, a := range front {
+				mrb.GCProtect(a)
+			}
+			if v, err = mrb.splat(v); err != nil {
+				return nil, nilValue, nilValue, mrb.AotSetExc(objValue(mrb.errExc(err)))
+			}
+			mrb.GCProtect(v)
+		}
+		restv = v.ary().slice()
 	}
 	keyword = nilValue
 	size := m1 + len(restv) + m2
@@ -2214,11 +2236,11 @@ func aotForwardedArgs(stack []Value, b uint32, forCall bool) (args []Value, keyw
 	}
 	if size != 0 {
 		args = make([]Value, 0, size)
-		args = append(args, st[:m1]...)
+		args = append(args, front...)
 		args = append(args, restv...)
 		args = append(args, st[m1+rest:m1+rest+m2]...)
 	}
-	return args, keyword, st[m1+rest+m2+kd]
+	return args, keyword, st[m1+rest+m2+kd], nil
 }
 
 // AotBlkPush implements OP_BLKPUSH: the block of the register file.

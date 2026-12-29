@@ -398,7 +398,7 @@ func (e *unitEmitter) emitIntLoop(l *intLoop) {
 			if st != nil && st[r] == kBool {
 				w("\t\tr[%d] = mrb.BoolValue(tb%d)\n", r, r)
 			} else {
-				w("\t\tr[%d] = oruby.AotFixnum(ti%d)\n", r, r)
+				w("\t\tr[%d] = mrb.AotIntValue(ti%d)\n", r, r)
 			}
 		}
 	}

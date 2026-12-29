@@ -385,6 +385,9 @@ func (mrb *MrbState) initMethodObject() {
 	umCls.DefineMethodV("name", func(mrb *MrbState, self Value) Value {
 		return SymbolValue(getUM(self).mid)
 	}, ArgsNone())
+	umCls.DefineMethodV("original_name", func(mrb *MrbState, self Value) Value {
+		return SymbolValue(cmp.Or(getUM(self).m.name, getUM(self).mid))
+	}, ArgsNone())
 	umCls.DefineMethodV("owner", func(mrb *MrbState, self Value) Value {
 		if o := cmp.Or(getUM(self).table, getUM(self).owner); o != nil {
 			return o.Value()
@@ -483,6 +486,9 @@ func (mrb *MrbState) initMethodObject() {
 	}, ArgsNone())
 	mCls.DefineMethodV("name", func(mrb *MrbState, self Value) Value {
 		return SymbolValue(getM(self).mid)
+	}, ArgsNone())
+	mCls.DefineMethodV("original_name", func(mrb *MrbState, self Value) Value {
+		return SymbolValue(cmp.Or(getM(self).m.name, getM(self).mid))
 	}, ArgsNone())
 	mCls.DefineMethodV("owner", func(mrb *MrbState, self Value) Value {
 		if o := cmp.Or(getM(self).table, getM(self).owner); o != nil {

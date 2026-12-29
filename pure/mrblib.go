@@ -24,6 +24,7 @@ var mrblibBytes []byte
 var mrbgemsBytes []byte
 
 func (mrb *MrbState) initMrblib() {
+	mrb.initMrblibHelpers()
 	mrb.DefineModuleFunctionV(mrb.enumerableModule, "__update_hash", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		hash := args[0].Int()
@@ -54,6 +55,10 @@ func (mrb *MrbState) initMrblib() {
 	} else if _, err := mrb.LoadIrepBytes(mrblibBytes); err != nil {
 		panic("pure: load mrblib.mrb: " + err.Error())
 	}
+	// mruby's Enumerable#hash reads all of the object, an IO too; MRI has
+	// none (Array, Struct, Set and Range have their own)
+	mrb.enumerableModule.mt.del(mrb.Intern("hash"))
+	mrb.methodsChanged(mrb.enumerableModule)
 }
 
 // loadMrbgems loads mrbgems.mrb once pure's Go methods exist (its class
@@ -130,8 +135,8 @@ func (mrb *MrbState) missingHelper(c *RClass, ir *Irep) string {
 		}
 		found := false
 		// on the receiver's class, or on another core class (enum-ext calls
-		// x.__svalue on a block's Array), or Integer.__ensure
-		for _, k := range []*RClass{c, mrb.arrayClass, mrb.hashClass, mrb.stringClass, mrb.objectClass, mrb.ClassOf(mrb.integerClass.Value()), mrb.ClassOf(mrb.rangeClass.Value())} {
+		// x.__svalue on a block's Array), or Integer.__ensure, Enumerable.__grep
+		for _, k := range []*RClass{c, mrb.arrayClass, mrb.hashClass, mrb.stringClass, mrb.objectClass, mrb.ClassOf(mrb.integerClass.Value()), mrb.ClassOf(mrb.rangeClass.Value()), mrb.ClassOf(mrb.enumerableModule.Value())} {
 			if m, _ := mrb.FindMethod(k, sym); m.Defined() {
 				found = true
 				break
