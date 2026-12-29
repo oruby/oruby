@@ -29,8 +29,56 @@ func (g *CodeGen) intPair(a, b uint32) string {
 // them all is faster (and keeps more functions below that size).
 const maxOpenBytes = 18000
 
-// compact reports whether the unit is too big for fast paths in the open.
-func (e *unitEmitter) compact() bool { return e.g.compact }
+// compact reports whether instruction idx gets one call instead of its fast
+// path in the open: the unit is too big, or it is not likely to run often. A
+// Rails application has tens of thousands of such places, and the code they
+// would take costs more than the calls.
+func (e *unitEmitter) compact(idx int) bool {
+	if !e.g.pure() {
+		return false
+	}
+	if e.g.compact {
+		return true
+	}
+	if e.loops == nil {
+		e.loops = openAt(e.u, e.inline)
+	}
+	return idx >= len(e.loops) || !e.loops[idx]
+}
+
+// maxLeafIns is how many instructions a method may have to count as small.
+const maxLeafIns = 40
+
+// openAt is for each instruction of u whether its fast path goes in the open:
+// in a loop, in a block that is inlined (into a loop), and in a small method
+// that calls none but operators, whose call is what its caller pays for.
+func openAt(u *IRepUnit, inlined bool) []bool {
+	open := make([]bool, len(u.Instructions))
+	all := inlined || len(u.Instructions) <= maxLeafIns
+	at := make(map[int]int, len(u.Instructions))
+	for i, ins := range u.Instructions {
+		at[int(ins.Offset)] = i
+		switch ins.Op {
+		case OpSEND, OpSEND0, OpSENDB, OpSSEND, OpSSEND0, OpSSENDB, OpSUPER, OpBLKCALL, OpBLOCK, OpLAMBDA, OpMETHOD, OpDEF, OpTDEF, OpSDEF, OpEXEC, OpCLASS, OpMODULE:
+			all = all && inlined
+		}
+	}
+	for i, ins := range u.Instructions {
+		if all {
+			open[i] = true
+			continue
+		}
+		if !ins.IsJump() || ins.Target < 0 {
+			continue
+		}
+		if t, ok := at[int(ins.Target)]; ok && t <= i {
+			for k := t; k <= i; k++ {
+				open[k] = true
+			}
+		}
+	}
+	return open
+}
 
 // emitPureUnit is emitUnit for the pure runtime: a unit that got too big is
 // written again without the fast paths.
@@ -227,7 +275,7 @@ func (g *CodeGen) getIdxStart() string {
 // open, unless the key is a literal no Array takes.
 func (e *unitEmitter) getIdx(idx int, a uint32, recv, key string) {
 	call := fmt.Sprintf("r[%d], err = fastGetIdx(mrb, self, %s, %s)\n\t%s\n", a, recv, key, e.errChk(idx))
-	if !e.g.pure() || e.compact() || e.literalKey(idx, a+1) {
+	if !e.g.pure() || e.compact(idx) || e.literalKey(idx, a+1) {
 		e.w("\t%s", call)
 		return
 	}

@@ -302,6 +302,10 @@ type Pattern struct {
 	// lastWide: bit k is set when the character k bytes back can be wider
 	// than a byte; a byte from 0x80 up there ends the check
 	lastWide uint8
+	// whole is the class of \A[class]*\z or \A[class]+\z, nil for any other
+	// pattern; wholeMin is 0 or 1, the characters it needs (computeWhole)
+	whole    *charClass
+	wholeMin int
 }
 
 func (p *Pattern) NestedRepeat() bool { return p.nestedRepeat }

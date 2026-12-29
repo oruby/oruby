@@ -843,8 +843,8 @@ func (mrb *MrbState) aotAttrObj(recv Value, ic *AotIC) *RObject {
 // ran one reads the variable again when the receiver has the same class,
 // unchanged, and the same shape.
 func (mrb *MrbState) AotAttr0IC(self, recv Value, mid MrbSym, fcall bool, ic *AotIC) (Value, error) {
-	if o := mrb.aotAttrObj(recv, ic); o != nil {
-		return mrb.objGetSlot(o, int(ic.attrIdx)), nil
+	if v, ok := mrb.AotSelfObj(recv).AotAttr(mrb, ic); ok {
+		return v, nil
 	}
 	return mrb.AotCall0IC(self, recv, mid, fcall, ic)
 }

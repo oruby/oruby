@@ -875,14 +875,15 @@ unless defined?(::Gem)
 
       def initialize(v)
         @version = v.to_s
+        # split here once: version checks can run on every query
+        @segments = @version.split(".").map { |s| s.match?(/\A\d+\z/) ? s.to_i : s }
       end
 
-      def segments
-        @version.split(".").map { |s| s =~ /\A\d+\z/ ? s.to_i : s }
-      end
+      def segments = @segments.dup
 
       def <=>(other)
         other = Version.new(other) unless other.is_a?(Version)
+        return 0 if @version == other.version
         a = segments
         b = other.segments
         n = a.length > b.length ? a.length : b.length

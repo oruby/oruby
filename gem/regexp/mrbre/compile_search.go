@@ -22,6 +22,41 @@ const (
 	endEOL
 )
 
+// computeWhole recognizes \A[class]*\z and \A[class]+\z, the check that a
+// String is made of nothing else (String#blank?, formats): matchWhole answers
+// it with a loop.
+func (p *Pattern) computeWhole() {
+	c := p.code
+	if p.backtrack || len(p.names) != 1 {
+		return
+	}
+	n := len(c)
+	if n < 7 || c[0].op != reSave || c[1].op != reBOT || c[n-3].op != reEOT || c[n-2].op != reSave || c[n-1].op != reMatch {
+		return
+	}
+	switch {
+	case n == 7 && c[2].op == reClass && c[3].op == reSplitNG && c[3].offset == 2:
+		p.whole, p.wholeMin = &p.classes[c[2].offset], 1
+	case n == 8 && c[2].op == reSplit && c[2].offset == 5 && c[3].op == reClass && c[4].op == reJmp && c[4].offset == 2:
+		p.whole = &p.classes[c[3].offset]
+	}
+}
+
+// matchWhole reports whether all of s matches whole.
+func (p *Pattern) matchWhole(s string) bool {
+	if len(s) < p.wholeMin {
+		return false
+	}
+	for i := 0; i < len(s); {
+		cp, w := decodeEncoded(s, i, p.binary, p.encoding)
+		if !p.whole.matches(cp) {
+			return false
+		}
+		i += w
+	}
+	return true
+}
+
 func (p *Pattern) analyze() {
 	p.loopDepth = markEmptyLoops(p.code)
 	p.anchor = computeAnchor(p.code)
@@ -64,6 +99,7 @@ func (p *Pattern) analyze() {
 			}
 		}
 	}
+	p.computeWhole()
 	p.endAnchor, p.endReach = p.computeEndAnchor()
 	if p.endAnchor != endNone && !p.encoding.japanese() {
 		p.nLast = p.computeLastSets()

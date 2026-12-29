@@ -705,11 +705,16 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 }
 
 func objInvokeCopyHook(mrb *MrbState, dup, self Value, hookSym MrbSym, kw Value) error {
-	if m, _ := mrb.FindMethod(mrb.ClassOf(dup), hookSym); m.Defined() && m.special != methodInitCopyNop {
+	find := mrb.FindMethod
+	if mrb.aot != nil {
+		find = mrb.aotFind // behind the method cache
+	}
+	cls := mrb.ClassOf(dup)
+	if m, _ := find(cls, hookSym); m.Defined() && m.special != methodInitCopyNop {
 		_, err := mrb.FuncallArgvKw(dup, hookSym, []Value{self}, kw, nil)
 		return err
 	}
-	if m, _ := mrb.FindMethod(mrb.ClassOf(dup), mrb.sym.initializeCopy); m.Defined() && m.special != methodInitCopyNop {
+	if m, _ := find(cls, mrb.sym.initializeCopy); m.Defined() && m.special != methodInitCopyNop {
 		_, err := mrb.FuncallArgv(dup, mrb.sym.initializeCopy, []Value{self}, nil)
 		return err
 	}

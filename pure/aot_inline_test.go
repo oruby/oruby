@@ -426,3 +426,51 @@ func TestAotInlinable(t *testing.T) {
 		}
 	}
 }
+
+// aotCopyHookTest is dup and clone finding their hooks behind the method
+// cache as the hooks come and go, and Symbol#name's one String.
+var aotCopyHookTest = struct{ name, src, want string }{"aot-copy-hook", `
+class Copied
+  attr_accessor :v, :log
+  def initialize; @v = 1; end
+end
+def copies(o, n)
+  a = nil
+  n.times { a = [o.dup, o.clone] }
+  a.map { |x| x.log }
+end
+o = Copied.new
+p copies(o, 3)
+class Copied
+  def initialize_copy(other); @log = [:copy, other.v]; end
+end
+p copies(o, 3)
+class Copied
+  def initialize_clone(other, **kw); super; @log += [:clone]; end
+  def initialize_dup(other); super; @log += [:dup]; end
+end
+p copies(o, 3)
+class Copied
+  remove_method :initialize_copy
+  def log = @log
+  def initialize_dup(other); super; @log = [:dup]; end
+  def initialize_clone(other, **kw); super; @log = [:clone]; end
+end
+p copies(o, 3)
+p :name.name.equal?(:name.name), :name.name.frozen?, :"a b".name, :"".name
+s = "made#{1 + 1}".to_sym
+p s.name, s.name.equal?(s.name), s.to_s
+`, `[nil, nil]
+[[:copy, 1], [:copy, 1]]
+[[:copy, 1, :dup], [:copy, 1, :clone]]
+[[:dup], [:clone]]
+true
+true
+"a b"
+""
+"made2"
+true
+"made2"
+`}
+
+func init() { runTests = append(runTests, aotCopyHookTest) }

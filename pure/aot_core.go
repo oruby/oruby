@@ -1176,7 +1176,10 @@ func (mrb *MrbState) AotIVGet(obj Value, sym MrbSym) Value { return mrb.IVGet(ob
 
 // AotIVGetIC reads an instance variable through the site's cache.
 func (mrb *MrbState) AotIVGetIC(obj Value, sym MrbSym, ic *AotIC) Value {
-	return mrb.getIV(&ic.ensureExt().ivc, obj, sym)
+	if v, ok := mrb.AotSelfObj(obj).AotIV(mrb, ic); ok {
+		return v
+	}
+	return mrb.AotIVMiss(obj, sym, ic)
 }
 
 // AotIVGetShaped reads an instance variable of a plain object.
@@ -2257,7 +2260,7 @@ func (mrb *MrbState) AotSymName(recv Value) (Value, bool) {
 	if !recv.IsSym() || !mrb.AotCoreClassOK(AotCoreSymName) {
 		return 0, false
 	}
-	return mrb.fstring(mrb.Name(recv.Sym())), true
+	return mrb.symString(recv.Sym()), true
 }
 
 // AotSymToSym evaluates Symbol#to_sym when builtin.

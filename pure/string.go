@@ -655,6 +655,21 @@ func (mrb *MrbState) fstring(s string) Value {
 	return v
 }
 
+// symString is Symbol#name: fstring of its name, without hashing the bytes.
+func (mrb *MrbState) symString(sym MrbSym) Value {
+	if int(sym) < len(mrb.symStrs) {
+		if v := mrb.symStrs[sym]; v != 0 {
+			return v
+		}
+	}
+	v := mrb.fstring(mrb.Name(sym))
+	for int(sym) >= len(mrb.symStrs) {
+		mrb.symStrs = append(mrb.symStrs, 0)
+	}
+	mrb.symStrs[sym] = v
+	return v
+}
+
 // internString is String#-@ of a plain String: the state's one frozen
 // String with that content. Literals and names stay in fstrings; other
 // strings are held weakly (weakFstrings), so interning strings made at run

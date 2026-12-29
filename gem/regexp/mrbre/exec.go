@@ -458,6 +458,13 @@ func (p *Pattern) execRange(s string, pos, origin, limit int, poll matchPoll, ou
 	if pos < 0 || pos > limit || p.anchor == anchorBOT && pos != 0 {
 		return false, nil
 	}
+	if p.whole != nil {
+		if !p.matchWhole(s) {
+			return false, nil
+		}
+		out[0], out[1] = 0, len(s)
+		return true, nil
+	}
 	if p.literal {
 		for i := strings.Index(s[pos:], p.prefix); i >= 0; i = strings.Index(s[pos:], p.prefix) {
 			at := pos + i

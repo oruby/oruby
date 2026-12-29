@@ -198,6 +198,9 @@ type MrbState struct {
 	// package-table String that lives as long as the program): the frozen
 	// String, which fstrings keeps alive, without hashing the bytes.
 	fstrLit [512]fstrLitEntry
+	// symStrs is Symbol#name by symbol, 0 where none was asked for; fstrings
+	// keeps them alive (symString)
+	symStrs []Value
 	// symProcs holds Symbol#to_proc's Proc per method name: one per
 	// symbol, as MRI's (`&:name` blocks make none per call)
 	symProcs map[MrbSym]*RProc

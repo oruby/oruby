@@ -2571,6 +2571,7 @@ type unitEmitter struct {
 	inlineReadOnlyUp0   map[uint32]bool
 	readOnlyUp0         map[uint32]bool
 	envDepthShift       int
+	loops               []bool // instruction index -> fast paths go in the open (openAt)
 	hasFrame            bool
 	lazyLine            int // lazy source frames: the line of the last line mark (-1: none on this path)
 }
@@ -4640,7 +4641,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpADD, OpSUB, OpMUL, OpDIV:
 		ii := map[Opcode]string{OpADD: "aotAddII", OpSUB: "aotSubII", OpMUL: "aotMulII", OpDIV: "aotDivII"}[ins.Op]
 		slow := map[Opcode]string{OpADD: "fastAdd", OpSUB: "fastSub", OpMUL: "fastMul", OpDIV: "fastDiv"}[ins.Op]
-		if e.compact() && ins.Op != OpDIV {
+		if e.compact(idx) && ins.Op != OpDIV {
 			e.w("\tr[%d] = %s(mrb, r[%d], r[%d])\n\t%s\n", a, slow, a, a+1, e.chk(idx))
 			break
 		}
@@ -4669,7 +4670,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		if ins.Op == OpSUBI || ins.Op == OpSUBILV {
 			op64, slow = "aotIntSub64", "fastSub"
 		}
-		if e.compact() {
+		if e.compact(idx) {
 			e.w("\tr[%d] = %s(mrb, r[%d], mrb.FixnumValue(%d))\n\t%s\n", a, slow, a, imm, e.chk(idx))
 			break
 		}
@@ -5063,7 +5064,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpGETIV:
 		icIdx := g.icCount
 		g.icCount++
-		if g.pure() {
+		if g.pure() && !e.compact(idx) {
 			e.w("\tif _v, _ok := _so.AotIV(mrb, &_ic_%d); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\tr[%d] = mrb.AotIVMiss(self, %s, &_ic_%d)\n\t}\n",
 				icIdx, a, a, e.sym(e.symAt(uint32(ins.B))), icIdx)
 			break
@@ -5074,7 +5075,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		icIdx := g.icCount
 		g.icCount++
 		put := fmt.Sprintf("!mrb.AotIVSetFastIC(self, %s, r[%d], &_ic_%d)", ivSym, a, icIdx)
-		if g.pure() {
+		if g.pure() && !e.compact(idx) {
 			put = fmt.Sprintf("!_so.AotIVPut(mrb, &_ic_%d, r[%d]) && !mrb.AotIVPutMiss(self, %s, r[%d], &_ic_%d)", icIdx, a, ivSym, a, icIdx)
 		}
 		e.w("\tif %s {\n\t\tmrb.AotOp(oruby.AotOpIVSet, self, r[%d], mrb.NilValue(), %s)\n\t\t%s\n\t}\n", put, a, ivSym, e.chk(idx))
@@ -5759,7 +5760,7 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 					return
 				}
 			}
-			if g.pure() && !e.compact() && n == 0 && g.attrNames[symName] {
+			if g.pure() && !e.compact(idx) && n == 0 && g.attrNames[symName] {
 				e.w("%sif _v, _ok := mrb.AotSelfObj(%s).AotAttr(mrb, &_ic_%d); _ok {\n%s\tr[%d] = _v\n%s} else {\n", indent, recv, icIdx, indent, a, indent)
 				defer e.w("%s}\n", indent)
 			}

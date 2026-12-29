@@ -15,9 +15,9 @@ func (mrb *MrbState) initSymbol() {
 	mrb.DefineMethodRaw(sy, mrb.sym.eq, Method{Func: objEqual, Aspec: ArgsReq(1), special: methodObjEqual})
 	mrb.DefineMethodRaw(sy, mrb.sym.eqq, Method{Func: objEqual, Aspec: ArgsReq(1), special: methodObjEqual})
 	// MRI 4.1: to_s, id2name and name all return the same frozen String
-	mrb.DefineMethodRaw(sy, mrb.sym.toS, Method{Func: func(mrb *MrbState, self Value) Value { return mrb.fstring(mrb.Name(self.Sym())) }, Aspec: ArgsNone(), special: methodSymName})
-	mrb.DefineMethodRaw(sy, mrb.Intern("name"), Method{Func: func(mrb *MrbState, self Value) Value { return mrb.fstring(mrb.Name(self.Sym())) }, Aspec: ArgsNone(), special: methodSymName})
-	mrb.DefineMethodRaw(sy, mrb.Intern("id2name"), Method{Func: func(mrb *MrbState, self Value) Value { return mrb.fstring(mrb.Name(self.Sym())) }, Aspec: ArgsNone(), special: methodSymName})
+	mrb.DefineMethodRaw(sy, mrb.sym.toS, Method{Func: func(mrb *MrbState, self Value) Value { return mrb.symString(self.Sym()) }, Aspec: ArgsNone(), special: methodSymName})
+	mrb.DefineMethodRaw(sy, mrb.Intern("name"), Method{Func: func(mrb *MrbState, self Value) Value { return mrb.symString(self.Sym()) }, Aspec: ArgsNone(), special: methodSymName})
+	mrb.DefineMethodRaw(sy, mrb.Intern("id2name"), Method{Func: func(mrb *MrbState, self Value) Value { return mrb.symString(self.Sym()) }, Aspec: ArgsNone(), special: methodSymName})
 	mrb.DefineMethodV(sy, "inspect", func(mrb *MrbState, self Value) Value {
 		return mrb.StrNew(symInspect(mrb.Name(self.Sym())))
 	}, ArgsNone())
