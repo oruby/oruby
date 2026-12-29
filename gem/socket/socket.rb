@@ -710,9 +710,10 @@ end
 
 class UNIXSocket < BasicSocket
   def self.pair(type = Socket::SOCK_STREAM, protocol = 0, &block)
+    raise TypeError, "no implicit conversion of nil into Integer" if type.nil?
     fds = Socket.__socketpair(Socket::AF_UNIX, Socket.__socktype(type), protocol)
     # unnamed to inspect (Windows connects a pair through a socket file)
-    socks = fds.map { |fd| UNIXSocket.for_fd(fd).tap { |s| s.instance_variable_set(:@__unnamed, true) } }
+    socks = fds.map { |fd| for_fd(fd).tap { |s| s.instance_variable_set(:@__unnamed, true) } }
     Socket.__yield_pair(socks, &block)
   end
 
@@ -948,7 +949,7 @@ class Socket < BasicSocket
     domain = __str(domain) unless domain.is_a?(Integer) || domain.is_a?(Symbol) || domain.is_a?(String)
     type = __str(type) unless type.is_a?(Integer) || type.is_a?(Symbol) || type.is_a?(String)
     fds = __socketpair(__family(domain), __socktype(type), protocol || 0)
-    __yield_pair(fds.map { |fd| Socket.for_fd(fd) }, &block)
+    __yield_pair(fds.map { |fd| for_fd(fd) }, &block)
   end
 
   def self.gethostname

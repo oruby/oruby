@@ -240,6 +240,7 @@ type aotState struct {
 	// Hash is keywords; matched by the address of the last argument
 	enterLast           *Value
 	enterKw             bool
+	vcall               vcallSite // see vcallSite
 	intDisabled         int
 	depth               int
 	pkgTables           []*AotPkgTables

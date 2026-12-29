@@ -274,10 +274,20 @@ func ioCloseNow(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.NilValue()
 	}
 	if closer, ok := f.(io.Closer); ok {
-		_ = closeIOStream(closer)
+		var ci *CloseInterrupted
+		if errors.As(closeIOStream(closer), &ci) {
+			return mrb.RaiseError(ci.Err)
+		}
 	}
 	return mrb.NilValue()
 }
+
+// CloseInterrupted is a stream's Close error when an exception (Err: from
+// Thread#raise, a Timeout, a signal handler) ended its wait for the child of
+// an IO.popen. The stream is closed; IO#close raises Err.
+type CloseInterrupted struct{ Err error }
+
+func (e *CloseInterrupted) Error() string { return e.Err.Error() }
 
 func ioSetCloseOnExec(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err := closedCheck(mrb, self); err != nil {

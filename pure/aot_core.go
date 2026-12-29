@@ -1853,7 +1853,7 @@ func (mrb *MrbState) AotStrLen(s Value) (int64, bool) {
 	if !ok {
 		return 0, false
 	}
-	if StrBinary(s) {
+	if StrBinary(s) || strASCII(s.str()) {
 		return int64(len(b)), true
 	}
 	return AotLocalStrSize(b)
@@ -2238,7 +2238,12 @@ func (mrb *MrbState) AotStrSetbyte(recv, idx, b Value) (Value, bool) {
 	if i < 0 || i >= int(rs.slen) {
 		return 0, false
 	}
-	mrb.strMutableBytes(rs)[i] = byte(b.Int())
+	c := byte(b.Int())
+	ascii := strIsCRASCII(rs) && c < 0x80
+	mrb.strMutableBytes(rs)[i] = c
+	if ascii {
+		rs.flags |= strCRASCII
+	}
 	return b, true
 }
 

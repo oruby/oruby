@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/oruby/oruby/pure"
 	"golang.org/x/sys/windows"
@@ -60,6 +61,12 @@ func leaveChild(p *os.Process) {
 	TrackChild(p.Pid)
 	_ = p.Release()
 }
+
+// maxChildPoll is the longest waitChild waits before it asks again: there
+// is no SIGCHLD.
+const maxChildPoll = 5 * time.Millisecond
+
+func notifyChild(chan os.Signal) {}
 
 // wait4 waits for the child pid, or any (-1, 0).
 func wait4(pid int, st *waitStatus, flags int) (int, error) {

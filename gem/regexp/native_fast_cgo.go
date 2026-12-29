@@ -120,3 +120,6 @@ func materializeMatch(mrb *rt.MrbState, md rt.Value) *MatchData {
 	mrb.DataSetInterface(md, m)
 	return m
 }
+
+// strASCII reports whether the bytes s of v, a String in UTF-8, are all ASCII.
+func strASCII(_ *rt.MrbState, _ rt.Value, s string) bool { return isASCII(s) }

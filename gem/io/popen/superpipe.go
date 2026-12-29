@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/oruby/oruby"
+	gemIO "github.com/oruby/oruby/gem/io"
 	"github.com/oruby/oruby/gem/process"
 )
 
@@ -22,20 +23,24 @@ type superPipe struct {
 	waited bool
 }
 
-// wait reaps the child once and sets $? (IO#close on a popen stream)
-func (p *superPipe) wait() {
+// wait reaps the child once and sets $? (IO#close on a popen stream). The
+// error is what interrupted it, for IO#close to raise.
+func (p *superPipe) wait() error {
 	if p.waited || p.cmd == nil {
-		return
+		return nil
 	}
 	p.waited = true
 	if p.mrb != nil {
-		p.mrb.Blocking(func() { _ = p.cmd.Wait() })
+		if err := process.WaitCmd(p.mrb, p.cmd); err != nil {
+			return &gemIO.CloseInterrupted{Err: err}
+		}
 	} else {
 		_ = p.cmd.Wait()
 	}
 	if ps := p.cmd.ProcessState; ps != nil && p.mrb != nil {
 		process.SetLastStatusFrom(p.mrb, p.pid, ps)
 	}
+	return nil
 }
 
 type pipeError struct {
@@ -62,7 +67,9 @@ func (p *superPipe) Close() error {
 	if errors.Is(errR, os.ErrClosed) {
 		errR = nil
 	}
-	p.wait()
+	if err := p.wait(); err != nil {
+		return err
+	}
 	if errW != nil || errR != nil {
 		return &pipeError{errW, errR}
 	}

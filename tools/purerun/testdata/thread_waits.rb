@@ -49,13 +49,30 @@ Dir.mktmpdir do |dir|
   end
 end
 
-t("system raise") { interrupted(:raise, -> { system("sleep 4", out: File::NULL, err: File::NULL) }) }
-t("system kill") { interrupted(:kill, -> { system("sleep 4", out: File::NULL, err: File::NULL) }) }
+t("system raise") { interrupted(:raise, -> { system("sleep 2", out: File::NULL, err: File::NULL) }) }
+t("system kill") { interrupted(:kill, -> { system("sleep 2", out: File::NULL, err: File::NULL) }) }
 t("wait raise") do
   pid = spawn("sleep 4")
   r = interrupted(:raise, -> { Process.wait(pid) })
   Process.kill(:KILL, pid)
   [r, Process.wait(pid) == pid, $?.termsig]
+end
+
+Process.waitall # what the interrupted ones above left
+{ "system" => -> { system("sleep 0.5", out: File::NULL) }, "backtick" => -> { `sleep 0.5` },
+  "wait" => -> { spawn("sleep 0.5", out: File::NULL); Process.wait }, "waitall" => -> { spawn("sleep 0.5", out: File::NULL); Process.waitall },
+  "popen" => -> { IO.popen("sleep 0.5").close } }.each do |name, fn|
+  t("a wait after an interrupted #{name}") do
+    [interrupted(:raise, fn), Process.wait.positive?, $?.success?, (Process.wait rescue $!.class)]
+  end
+end
+t("timeout of system") { Timeout.timeout(0.1) { system("sleep 0.5", out: File::NULL) } }
+t("wait with WNOHANG later") do
+  Process.waitall
+  pid = spawn("sleep 0.3", out: File::NULL)
+  r = [interrupted(:raise, -> { Process.wait(-1, Process::WUNTRACED) }), Process.wait(pid, Process::WNOHANG)]
+  sleep 0.5
+  r << (Process.wait(pid, Process::WNOHANG) == pid)
 end
 
 t("spawn descriptor") do

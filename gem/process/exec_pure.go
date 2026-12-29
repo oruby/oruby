@@ -395,14 +395,24 @@ func runExec(mrb *pure.MrbState, statusCls *pure.RClass, spec *execSpec) (waitSt
 		return 0, err
 	}
 	var werr error
-	done := make(chan struct{})
+	left := &leftExec{pid: spec.cmd.Process.Pid, done: make(chan struct{})}
 	go func() {
 		werr = spec.cmd.Wait()
-		close(done)
+		if st := spec.cmd.ProcessState; st != nil {
+			left.raw = stateStatus(st)
+		}
+		close(left.done)
 	}()
-	if err := waitDone(mrb, done); err != nil {
-		return 0, err // the goroutine reaps the child
+	finished := false
+	defer func() {
+		if !finished { // also when Thread#kill ended the wait
+			leaveExec(left)
+		}
+	}()
+	if err := waitDone(mrb, left.done); err != nil {
+		return 0, err
 	}
+	finished = true
 	var raw waitStatus
 	if st := spec.cmd.ProcessState; st != nil {
 		raw = stateStatus(st)

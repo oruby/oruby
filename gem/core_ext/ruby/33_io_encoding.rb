@@ -605,6 +605,7 @@ class IO
           instance_variable_set(iv, io.instance_variable_get(iv))
         end
         @__oruby_path = io.is_a?(File) ? io.path : nil
+        @__oruby_open_mode = io.instance_variable_get(:@__oruby_open_mode)
         return self
       end
     end
@@ -626,6 +627,7 @@ class IO
       end
     end
     __oruby_reopen_path(path, go_mode, go_kw)
+    @__oruby_open_mode = [go_mode || kw[:mode], go_kw && go_kw[:flags]] # for the next one
     __oruby_init_encoding(mode, kw) unless mode.nil? && kw.empty?
     @__oruby_path = path
     self

@@ -1623,3 +1623,38 @@ false
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// TestInterruptedWaits: Thread#raise and Timeout end a wait for a child with
+// their exception, and a later wait still finds the child, as in MRI.
+func TestInterruptedWaits(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sleep(1)")
+	}
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	for _, tc := range []struct{ name, wait, again string }{
+		{"system", `system("sleep 0.5")`, `Process.wait > 0`},
+		{"backtick", "`sleep 0.5`", `Process.wait > 0`},
+		{"wait", `Process.wait($pid = spawn("sleep 0.5"))`, `Process.wait($pid) == $pid && $?.success?`},
+		{"wait2", `Process.wait2($pid = spawn("sleep 0.5"))`, `Process.wait2($pid)[0] == $pid`},
+		{"wait any", `$pid = spawn("sleep 0.5"); Process.wait`, `Process.wait == $pid`},
+		{"waitall", `$pid = spawn("sleep 0.5"); Process.waitall`, `Process.waitall.map(&:first) == [$pid]`},
+		{"WNOHANG", `Process.wait($pid = spawn("sleep 0.5"))`,
+			`r = Process.wait($pid, Process::WNOHANG); sleep 0.8; r.nil? && Process.wait($pid, Process::WNOHANG) == $pid`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ret, err := mrb.Eval(`
+th = Thread.new do
+  Thread.current.report_on_exception = false
+  begin; ` + tc.wait + `; :returned; rescue ArgumentError => e; e.message; end
+end
+sleep 0.1
+th.raise(ArgumentError, "hey")
+[th.value, (begin; ` + tc.again + `; end), (begin; Process.wait; rescue Errno::ECHILD; :none; end)].inspect`)
+			assert.NilError(t, err)
+			if ret.String() != `["hey", true, :none]` {
+				t.Error(ret.String())
+			}
+		})
+	}
+}

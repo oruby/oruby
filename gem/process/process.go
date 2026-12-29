@@ -44,6 +44,46 @@ func (procData *processData) getRunner(pid int) *cmdRunner {
 	return nil
 }
 
+// waitable is the runner of pid, a child spawned here that no wait has
+// reported yet: it runs, or a wait for it was interrupted (abandon)
+func (procData *processData) waitable(pid int) *cmdRunner {
+	procData.Lock()
+	defer procData.Unlock()
+	if runner := procData.runners[pid]; runner != nil && (runner.interrupted || runner.cmd.ProcessState == nil) {
+		return runner
+	}
+	return nil
+}
+
+// abandon keeps runner, whose wait an exception ended (Thread#raise, a
+// Timeout, a signal handler): Go still reaps the child, so wait(2) may not
+// find it, and a later Process.wait gets its status here
+func (procData *processData) abandon(runner *cmdRunner) {
+	procData.Lock()
+	procData.runners[runner.cmd.Process.Pid] = runner
+	procData.Unlock()
+}
+
+// abandoned is an abandoned child that ended, of those waitpid's pid means;
+// running: there is one that still runs
+func (procData *processData) abandoned(pid int) (ended *cmdRunner, running bool) {
+	procData.Lock()
+	defer procData.Unlock()
+	for p, runner := range procData.runners {
+		// a process group (0, < -1) is not looked up: any abandoned child
+		if !runner.interrupted || pid > 0 && p != pid {
+			continue
+		}
+		select {
+		case <-runner.waitDone:
+			return runner, false
+		default:
+			running = true
+		}
+	}
+	return nil, running
+}
+
 // forget drops the runner of pid, a child reaped by wait(2) itself: its
 // exec.Cmd can no longer wait for it
 func (procData *processData) forget(pid int) {
@@ -310,6 +350,10 @@ func procSystem(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 
 	ret, state := runner.Wait(pid, 0)
+	if runner.interrupted {
+		getProcData(mrb, self).abandon(runner)
+		return ret // the exception that ended the wait
+	}
 
 	// Error
 	if !ret.IsInteger() {
@@ -355,6 +399,10 @@ func procBacktick(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 
 	ret, _ := runner.Wait(pid, 0)
+	if runner.interrupted {
+		getProcData(mrb, self).abandon(runner)
+		return ret
+	}
 
 	// Error
 	if !ret.IsInteger() {
@@ -431,10 +479,12 @@ func procWait(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	// a child spawned here, waited for without flags (exec.Cmd ignores
 	// WNOHANG and the like)
 	if pid > 0 && flags == 0 {
-		runner := procData.getRunner(pid)
+		runner := procData.waitable(pid)
 		if runner != nil {
 			ret, _ := runner.Wait(runner.cmd.Process.Pid, flags)
-			procData.forget(pid)
+			if !runner.interrupted {
+				procData.forget(pid)
+			}
 			return ret
 		}
 	}
@@ -473,13 +523,33 @@ func (e *waitInterrupted) Unwrap() error { return e.err }
 // goroutine would reap a child that an interrupted wait leaves to a later one.
 func blockingWait(mrb *oruby.MrbState, pid, flags int, state *status) (ret int, err error) {
 	const wnohang = 1 // Process::WNOHANG, as on Linux and macOS
+	procData := getProcData(mrb, mrb.NilValue())
+	if runner, _ := procData.abandoned(pid); runner != nil {
+		return runner.take(state), nil
+	}
 	if runtime.GOOS == "windows" || flags&wnohang != 0 {
 		mrb.Blocking(func() { ret, err = platformWait(pid, flags, state) })
+		if errors.Is(err, syscall.ECHILD) && flags&wnohang != 0 {
+			runner, running := procData.abandoned(pid)
+			if runner != nil {
+				return runner.take(state), nil
+			} else if running {
+				return 0, nil
+			}
+		}
 		return ret, err
 	}
 	d := 200 * time.Microsecond
 	for {
 		ret, err = platformWait(pid, flags|wnohang, state)
+		if err != nil || ret == 0 {
+			runner, running := procData.abandoned(pid)
+			if runner != nil {
+				return runner.take(state), nil
+			} else if running && errors.Is(err, syscall.ECHILD) {
+				ret, err = 0, nil // Go is reaping it
+			}
+		}
 		if err != nil || ret != 0 {
 			return ret, err
 		}
@@ -520,8 +590,11 @@ func procWait2(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	var state *status
 
 	if pid > 0 && flags.Int() == 0 {
-		if runner := procData.getRunner(pid); runner != nil {
+		if runner := procData.waitable(pid); runner != nil {
 			ret, state = runner.Wait(pid, 0)
+			if runner.interrupted {
+				return ret
+			}
 			procData.forget(pid)
 		}
 	}
@@ -566,7 +639,7 @@ func procWaitall(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			procData.Lock()
 			keys := make([]*cmdRunner, 0, len(procData.runners))
 			for _, v := range procData.runners {
-				if v.cmd.ProcessState != nil {
+				if v.cmd.ProcessState != nil && !v.interrupted {
 					continue
 				}
 				keys = append(keys, v)

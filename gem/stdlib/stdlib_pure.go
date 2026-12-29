@@ -93,6 +93,14 @@ func init() {
 	pure.Gem("arithmetic_sequence", func(mrb *pure.MrbState) any {
 		return rb.LoadPrecompiled(mrb, "core_ext/23_step.rb")
 	})
+	pure.LazyGem("fcntl", func(mrb *pure.MrbState) any {
+		mod := mrb.DefineModule("Fcntl")
+		for name, v := range fcntlConstants() {
+			mod.Const(name, v)
+		}
+		mod.Const("VERSION", "1.1.0")
+		return nil
+	})
 	pure.LazyGem("open3", func(mrb *pure.MrbState) any {
 		if _, err := mrb.Require("io"); err != nil {
 			return err

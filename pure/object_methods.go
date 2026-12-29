@@ -289,6 +289,8 @@ func (mrb *MrbState) initObject() {
 			err = mrb.visibilityErr(self, mid, m.Vis, a[1:])
 		} else if e := mrb.vcallErr(self, mid); e != nil {
 			err = e
+		} else if e := mrb.aotVcallErr(self, mid); e != nil {
+			err = e
 		}
 		return mrb.RaiseError(err)
 	}, Aspec: ArgsAny(), Vis: VisPrivate})
@@ -623,7 +625,7 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		rb := mrb.strBytes(rs)
 		if len(rb) >= 256 {
 			dup = mrb.strValue(rb[:len(rb):len(rb)])
-			dup.str().flags |= strFlagShared | (rs.flags & strEncodingMask)
+			dup.str().flags |= strFlagShared | strDerivedFlags(rs)
 			rs.flags |= strFlagShared
 		} else {
 			dup = mrb.StrNewBytes(rb)

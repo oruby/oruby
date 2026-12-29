@@ -3306,6 +3306,7 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 					e.frameLineW(frameLine, nx.Line)
 					frameLineNow = nx.Line
 				}
+				e.superSelf(idx + 1)
 				e.w("\tr[%d], err = mrb.AotSuperForwarded(self, cx, %s, %d)\n\t%s\n",
 					nx.A, e.argaryRegisters(ins.B), ins.B, e.errChk(idx+1))
 				idx++
@@ -4724,6 +4725,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 			e.w("\t\t_args, _skw := mrb.AotSplatKw(_args)\n")
 			kwFlag = "_skw"
 		}
+		e.superSelf(idx)
 		lit := -1
 		if idx > 0 {
 			if prev := u.Instructions[idx-1]; prev.Op == OpBLOCK && prev.A == blkReg && int(prev.B) < len(u.Children) && g.info[u.Children[prev.B]].kind == kindBlock {
@@ -5505,6 +5507,14 @@ func (e *unitEmitter) blockExpr() string {
 	return ""
 }
 
+// superSelf checks the self of a super in a block, which may be another
+// object's (instance_eval). An inlined block has the method's.
+func (e *unitEmitter) superSelf(idx int) {
+	if e.g.pure() && !e.inline && (e.inf.kind == kindBlock || e.inf.kind == kindLambda) {
+		e.w("\tif err = mrb.AotSuperSelf(self, cx); err != nil {\n\t\tgoto %s\n\t}\n", e.exc(idx))
+	}
+}
+
 func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 	u := e.u
 	g := e.g
@@ -5710,8 +5720,12 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 			if n == 0 && g.attrNames[symName] {
 				call = "AotAttr0IC"
 			}
-			e.w("%sr[%d], err = mrb.%s(self, %s, %s%s, %v, &_ic_%d)\n",
-				indent, a, call, recv, symVar, prefixComma(list), fcall, icIdx)
+			self := "self"
+			if g.pure() && ins.Op == OpSSEND && n == 0 {
+				self = "oruby.AotVcall" // written as a variable: `foo`
+			}
+			e.w("%sr[%d], err = mrb.%s(%s, %s, %s%s, %v, &_ic_%d)\n",
+				indent, a, call, self, recv, symVar, prefixComma(list), fcall, icIdx)
 		case idx == e.fwdSend:
 			// the method's own arguments, handed on (forwardSend)
 			icIdx := g.icCount

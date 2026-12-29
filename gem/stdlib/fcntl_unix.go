@@ -1,4 +1,4 @@
-//go:build unix && !oruby_pure
+//go:build unix
 
 package stdlib
 

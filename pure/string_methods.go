@@ -315,7 +315,7 @@ func (mrb *MrbState) initString() {
 		return mrb.StrNewBytes(b[:len(b)-sz])
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "to_f", func(mrb *MrbState, self Value) Value {
-		return FloatValue(strToF(self.String()))
+		return FloatValue(strToF(strView(self.str())))
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "reverse", func(mrb *MrbState, self Value) Value {
 		s := self.str()
@@ -704,7 +704,7 @@ func (mrb *MrbState) initString() {
 		return BoolValue(strings.EqualFold(self.String(), other.String()))
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "ascii_only?", func(mrb *MrbState, self Value) Value {
-		return BoolValue(!strWide(self.str().flags) && bytesASCII(self.str().bytes()))
+		return BoolValue(!strWide(self.str().flags) && strASCII(self.str()))
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "valid_encoding?", func(mrb *MrbState, self Value) Value {
 		if flags := self.str().flags; strWide(flags) {
@@ -714,7 +714,7 @@ func (mrb *MrbState) initString() {
 			return trueValue
 		}
 		if flags := self.str().flags; flags&strFlagUSASCII != 0 {
-			return BoolValue(bytesASCII(self.str().bytes()))
+			return BoolValue(strASCII(self.str()))
 		}
 		if flags := self.str().flags; flags&strJapaneseMask != 0 {
 			return BoolValue(japaneseValid(self.str().bytes(), flags))
@@ -733,7 +733,7 @@ func (mrb *MrbState) initString() {
 				return trueValue
 			}
 		}
-		return BoolValue(utf8.Valid(self.str().bytes()))
+		return BoolValue(mrb.StrCoderange(self) != StrBroken)
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "split", func(mrb *MrbState, self Value) Value {
 		var parts []string
@@ -766,10 +766,10 @@ func (mrb *MrbState) initString() {
 				return mrb.Raisef(mrb.argumentError, "invalid radix %d", base)
 			}
 		}
-		return mrb.strToInum(self.String(), int(base))
+		return mrb.strToInum(strView(self.str()), int(base))
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(sc, "hex", func(mrb *MrbState, self Value) Value {
-		s := strings.TrimLeft(self.String(), " \t\r\n\f\v")
+		s := strings.TrimLeft(strView(self.str()), " \t\r\n\f\v")
 		sign := ""
 		if len(s) != 0 && (s[0] == '-' || s[0] == '+') {
 			sign, s = s[:1], s[1:]
@@ -1595,7 +1595,7 @@ func (mrb *MrbState) initString() {
 			}
 			return dst
 		}
-		if !t.o.decorated && !strWide(t.src) && !strWide(t.dst) && bytesASCII(mrb.strBytes(s)) {
+		if !t.o.decorated && !strWide(t.src) && !strWide(t.dst) && strASCII(s) {
 			s.flags = s.flags&^(strEncodingMask|strFlagCRMask) | t.dst // the same bytes
 			return dst
 		}
@@ -1761,15 +1761,19 @@ func (mrb *MrbState) initString() {
 		}
 		orig := int(args[0].Int64())
 		rs := mrb.str(self)
-		b := mrb.strMutableBytes(rs)
+		c := byte(args[1].Int64() & 0xff)
 		i := orig
 		if i < 0 {
-			i += len(b)
+			i += rs.len()
 		}
-		if i < 0 || i >= len(b) {
+		if i < 0 || i >= rs.len() {
 			return mrb.Raisef(mrb.indexError, "index %d out of string", orig)
 		}
-		b[i] = byte(args[1].Int64() & 0xff)
+		ascii := strIsCRASCII(rs) && c < 0x80
+		mrb.strMutableBytes(rs)[i] = c
+		if ascii {
+			rs.flags |= strCRASCII
+		}
 		return args[1]
 	}, ArgsReq(2))
 	mrb.DefineMethodV(sc, "byteslice", strByteslice, ArgsArg(1, 1))
@@ -2085,8 +2089,8 @@ func strAset(mrb *MrbState, self Value) Value {
 			((enc == 0 && utf8CharLen(rep, 0) == len(rep)) || (enc == strFlagBinary && len(rep) == 1))
 		copy(mrb.strMutableBytes(s)[bb:eb], rep)
 		s.flags &^= strFlagCRMask
-		if ascii {
-			mrb.keepCharSpan(s, nil)
+		if ascii && enc == 0 {
+			s.flags |= strCRASCII
 		} else if sameChar {
 			mrb.keepCharSpan(s, keepOffs)
 		}
@@ -2243,9 +2247,12 @@ func strJust(mrb *MrbState, self Value, mode byte) Value {
 		}
 	}
 	b := self.str().bytes()
-	n := width - utf8.RuneCount(b)
+	n := width - len(b)
+	if !strASCII(self.str()) {
+		n = width - mrb.strCharSpan(self).n()
+	}
 	if n <= 0 {
-		return mrb.StrNewBytes(b)
+		return mrb.strDerive(self, b)
 	}
 	padRunes := []rune(string(pad))
 	fill := func(n int) string {

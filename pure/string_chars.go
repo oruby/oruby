@@ -67,6 +67,9 @@ type strSpan struct {
 func (mrb *MrbState) strCharSpan(v Value) charSpan {
 	s := v.str()
 	b := mrb.strBytes(s)
+	if s.flags&strFlagCRMask == strCRASCII && !strWide(s.flags) {
+		return charSpan{b: b}
+	}
 	if len(b) < strSpanMin {
 		return makeCharSpan(s)
 	}
@@ -105,7 +108,7 @@ func (mrb *MrbState) keepCharSpan(s *RString, offs []int) {
 func makeCharSpan(s *RString) charSpan {
 	b := s.bytes()
 	if flags := s.flags; flags&strEncodingMask != 0 {
-		if strWide(flags) || flags&strJapaneseMask != 0 && !bytesASCII(b) {
+		if strWide(flags) || flags&strJapaneseMask != 0 && !strASCII(s) {
 			offs := make([]int, 0, len(b)/2+1)
 			for i := 0; i < len(b); {
 				offs = append(offs, i)
@@ -114,6 +117,9 @@ func makeCharSpan(s *RString) charSpan {
 			}
 			return charSpan{b: b, offs: append(offs, len(b))}
 		}
+		return charSpan{b: b}
+	}
+	if strASCII(s) {
 		return charSpan{b: b}
 	}
 	return newCharSpan(b)

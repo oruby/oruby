@@ -578,6 +578,46 @@ func superScope(ci *CallInfo) (*RClass, MrbSym) {
 	return tc, mid
 }
 
+// superSelfOK reports whether a super written in a method of tc can run with
+// recv as self. A module's method bound to an object (bind_call) can.
+func (mrb *MrbState) superSelfOK(recv Value, tc *RClass) bool {
+	return tc.tt == MrbTTModule || mrb.includes(mrb.ClassOf(recv), realOwner(tc))
+}
+
+// superAtClass reports whether a super with nothing above tc finds mid from
+// recv's own class on: tc is a module, whose method was bound to an object
+// without it (bind_call), which MRI treats as in front of the class.
+func (mrb *MrbState) superAtClass(recv Value, tc *RClass, mid MrbSym) bool {
+	if tc.tt != MrbTTModule {
+		return false
+	}
+	m, _ := mrb.FindMethod(mrb.ClassOf(recv), mid)
+	return m.Defined()
+}
+
+// superSelfExc is the TypeError of a super that recv cannot run; home is the
+// self of the method the super is in, which tells the class that includes
+// the method's module.
+func (mrb *MrbState) superSelfExc(recv Value, tc *RClass, home Value) Value {
+	want := realOwner(tc)
+	if tc.tt == MrbTTIClass {
+		var includer *RClass
+		for k := mrb.ClassOf(home); k != nil; k = k.super {
+			if k == tc {
+				if includer != nil {
+					want = includer
+				}
+				break
+			}
+			if k.tt != MrbTTIClass {
+				includer = k
+			}
+		}
+	}
+	return mrb.newExc(mrb.typeError, "self has wrong type to call super in this context: "+
+		mrb.ClassName(mrb.ObjClass(recv))+" (expected "+mrb.ClassName(want)+")")
+}
+
 func (mrb *MrbState) vmSuper(a int, b uint16, site *callCache) int {
 	c := mrb.c
 	ci := c.cis[c.ci]
@@ -587,10 +627,13 @@ func (mrb *MrbState) vmSuper(a int, b uint16, site *callCache) int {
 		return stRaise
 	}
 	recv := c.stack[ci.base]
-	if tc != ci.tc && !mrb.includes(mrb.ClassOf(recv), realOwner(tc)) {
+	if tc != ci.tc && !mrb.superSelfOK(recv, tc) {
 		// a block run with another object as self
-		mrb.exc = mrb.newExc(mrb.typeError, "self has wrong type to call super in this context: "+
-			mrb.ClassName(mrb.ObjClass(recv))+" (expected "+mrb.ClassName(realOwner(tc))+")").basic()
+		home := recv
+		for p := ci.proc; p != nil && p.env != nil; p = p.upper {
+			home = p.env.get(0)
+		}
+		mrb.exc = mrb.superSelfExc(recv, tc, home).basic()
 		return stRaise
 	}
 	c.stack[ci.base+a] = recv
@@ -600,6 +643,12 @@ func (mrb *MrbState) vmSuper(a int, b uint16, site *callCache) int {
 	parent := tc.super
 	if tc.refinedTarget != nil {
 		parent = tc.refinedTarget
+	}
+	if parent == nil && !mrb.superAtClass(recv, tc, mid) {
+		if m, owner := mrb.FindMethod(mrb.ClassOf(recv), mrb.sym.methodMissing); !m.Defined() || m.Func != nil && owner == mrb.basicObjectClass {
+			mrb.exc = mrb.errExc(mrb.noSuperErr(recv, mid, nil))
+			return stRaise
+		}
 	}
 	return mrb.vmSendFrom(sendSelf, a, mid, b, true, parent, site)
 }

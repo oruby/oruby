@@ -5,6 +5,7 @@ package pure
 
 import (
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -52,6 +53,9 @@ func (mrb *MrbState) StrCoderange(v Value) int {
 	if cr := s.flags & strFlagCRMask; cr != 0 {
 		switch cr {
 		case strCRASCII:
+			if s.flags&strEncodingMask&^strFlagUSASCII != 0 {
+				return StrBytes
+			}
 			return StrASCII
 		case strCRValid:
 			if s.flags&strEncodingMask != 0 {
@@ -249,6 +253,32 @@ func (mrb *MrbState) allocStr() *RString {
 
 func (mrb *MrbState) strEnsureUnshared(s *RString) {
 	s.flags &^= strFlagSpan | strFlagCRMask
+	mrb.strUnshare(s)
+}
+
+// strAppended takes off what is known of s's characters before add goes to
+// its end: an ASCII String stays one with more ASCII.
+func strAppended(s *RString, ascii bool) {
+	s.flags &^= strFlagSpan
+	if !ascii {
+		s.flags &^= strFlagCRMask
+	}
+}
+
+// strDerivedFlags is what a part of s has of s's flags: the encoding, and
+// that all is ASCII.
+func strDerivedFlags(s *RString) uint32 {
+	f := s.flags & strEncodingMask
+	if strIsCRASCII(s) {
+		f |= strCRASCII
+	}
+	return f
+}
+
+func strIsCRASCII(s *RString) bool { return s.flags&strFlagCRMask == strCRASCII }
+
+// strUnshare gives s a buffer of its own; its bytes stay the same.
+func (mrb *MrbState) strUnshare(s *RString) {
 	if s.bufIdx != 0 && s.flags&strFlagShared != 0 {
 		old := mrb.strBufs[s.bufIdx]
 		nb := mrb.takeStrBuf(len(old))
@@ -367,7 +397,7 @@ func (mrb *MrbState) strClear(s *RString) {
 }
 
 func (mrb *MrbState) strAppendBytes(s *RString, add []byte) {
-	s.flags &^= strFlagSpan | strFlagCRMask
+	strAppended(s, strIsCRASCII(s) && bytesASCII(add))
 	if len(add) == 0 {
 		return
 	}
@@ -385,14 +415,14 @@ func (mrb *MrbState) strAppendBytes(s *RString, add []byte) {
 		s.slen = uint32(len(nb))
 		return
 	}
-	mrb.strEnsureUnshared(s)
+	mrb.strUnshare(s)
 	b := append(mrb.strBufs[s.bufIdx], add...)
 	mrb.strBufs[s.bufIdx] = b
 	s.slen = uint32(len(b))
 }
 
 func (mrb *MrbState) strAppendBytesSmart(s *RString, add []byte) {
-	s.flags &^= strFlagSpan | strFlagCRMask
+	strAppended(s, strIsCRASCII(s) && bytesASCII(add))
 	if len(add) == 0 {
 		return
 	}
@@ -410,14 +440,14 @@ func (mrb *MrbState) strAppendBytesSmart(s *RString, add []byte) {
 		s.slen = uint32(len(nb))
 		return
 	}
-	mrb.strEnsureUnshared(s)
+	mrb.strUnshare(s)
 	b := appendBytesSmart(mrb.strBufs[s.bufIdx], add)
 	mrb.strBufs[s.bufIdx] = b
 	s.slen = uint32(len(b))
 }
 
 func (mrb *MrbState) strAppendString(s *RString, add string) {
-	s.flags &^= strFlagSpan | strFlagCRMask
+	strAppended(s, strIsCRASCII(s) && bytesASCII(unsafe.Slice(unsafe.StringData(add), len(add))))
 	if len(add) == 0 {
 		return
 	}
@@ -435,14 +465,14 @@ func (mrb *MrbState) strAppendString(s *RString, add string) {
 		s.slen = uint32(len(nb))
 		return
 	}
-	mrb.strEnsureUnshared(s)
+	mrb.strUnshare(s)
 	b := append(mrb.strBufs[s.bufIdx], add...)
 	mrb.strBufs[s.bufIdx] = b
 	s.slen = uint32(len(b))
 }
 
 func (mrb *MrbState) strAppendByte(s *RString, c byte) {
-	s.flags &^= strFlagSpan | strFlagCRMask
+	strAppended(s, strIsCRASCII(s) && c < 0x80)
 	if s.bufIdx == 0 {
 		n := int(s.slen)
 		if n < strInlineCap {
@@ -457,14 +487,14 @@ func (mrb *MrbState) strAppendByte(s *RString, c byte) {
 		s.slen = uint32(len(nb))
 		return
 	}
-	mrb.strEnsureUnshared(s)
+	mrb.strUnshare(s)
 	b := append(mrb.strBufs[s.bufIdx], c)
 	mrb.strBufs[s.bufIdx] = b
 	s.slen = uint32(len(b))
 }
 
 func (mrb *MrbState) strAppendInt(s *RString, n int64) {
-	s.flags &^= strFlagSpan | strFlagCRMask
+	strAppended(s, strIsCRASCII(s))
 	if s.bufIdx == 0 {
 		cur := int(s.slen)
 		if strInlineCap-cur >= 20 {
@@ -486,7 +516,7 @@ func (mrb *MrbState) strAppendInt(s *RString, n int64) {
 		s.slen = uint32(len(nb))
 		return
 	}
-	mrb.strEnsureUnshared(s)
+	mrb.strUnshare(s)
 	b := strconv.AppendInt(mrb.strBufs[s.bufIdx], n, 10)
 	mrb.strBufs[s.bufIdx] = b
 	s.slen = uint32(len(b))
@@ -842,6 +872,15 @@ func (mrb *MrbState) FSPath(v Value) (string, error) {
 	if strings.IndexByte(s, 0) >= 0 {
 		return "", EArgumentError("path name contains null byte")
 	}
+	if runtime.GOOS == "darwin" && strOdd(sv.str()) {
+		// MRI's rb_str_encode_ospath: file names are UTF-8 there
+		if e := strEncName(sv.str().flags); e != "ASCII-8BIT" && e != "US-ASCII" {
+			if u, err := mrb.Funcall(sv, "encode", mrb.StrNew("UTF-8")); err == nil {
+				return u.String(), nil
+			}
+			mrb.exc = nil
+		}
+	}
 	return s, nil
 }
 
@@ -896,7 +935,7 @@ func (mrb *MrbState) StrByteSubseq(str MrbValue, beg, length int) (Value, error)
 		return out, nil
 	}
 	out = mrb.strValue(b[beg : beg+length : beg+length])
-	out.basic().flags |= strFlagShared | (rs.flags & strEncodingMask)
+	out.basic().flags |= strFlagShared | strDerivedFlags(rs)
 	rs.flags |= strFlagShared
 	return out, nil
 }

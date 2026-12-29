@@ -5,8 +5,10 @@ package process
 import (
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/oruby/oruby/pure"
 )
@@ -36,6 +38,13 @@ func wait4(pid int, st *waitStatus, flags int) (got int, err error) {
 		}
 	}
 }
+
+// maxChildPoll is the longest waitChild waits before it asks again, for a
+// SIGCHLD that did not come.
+const maxChildPoll = 100 * time.Millisecond
+
+// notifyChild sends to ch when a child stops or ends.
+func notifyChild(ch chan os.Signal) { signal.Notify(ch, syscall.SIGCHLD) }
 
 // leaveChild leaves a started child for Process.wait to reap.
 func leaveChild(p *os.Process) {

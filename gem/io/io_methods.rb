@@ -187,6 +187,71 @@ class IO
   end
   alias to_path path
 
+  # MRI's rb_io_reopen: one IO argument (or #to_io) takes over that IO's
+  # stream; otherwise the argument is a path, opened in the given mode or in
+  # the IO's own. (cgo's, which knows its encoding layer, is in core_ext.)
+  def reopen(*args, **kw)
+    unless args.size == 1 || args.size == 2
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)"
+    end
+    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+    other, mode = args
+    if args.size == 1 && !(String === other) && (io = IO.try_convert(other))
+      raise IOError, "closed stream" if closed? || io.closed?
+      return self if equal?(io)
+      path = io.path
+      __oruby_reopen_io(io)
+      %i[@mode @opt @binmode @external_encoding @internal_encoding @__enc @__enc2 @__ecopts @__oruby_oflags @path].each do |iv|
+        instance_variable_set(iv, io.instance_variable_get(iv))
+      end
+      @__oruby_path = path
+      return self
+    end
+    mode = kw[:mode] if mode.nil?
+    given = !mode.nil? || !kw.empty?
+    mode = __oruby_reopen_mode if mode.nil?
+    path = File.path(other)
+    __oruby_reopen_path(path, mode, kw.empty? ? nil : kw)
+    @__oruby_path = @path = path
+    @__oruby_oflags = nil
+    __oruby_reopen_encoding(String === mode ? mode : "", kw) if given
+    self
+  end
+
+  # the mode a reopen without one opens the new file in: the one this IO was
+  # opened with, else what its descriptor allows (a standard stream, a pipe)
+  def __oruby_reopen_mode
+    return @__oruby_oflags if @__oruby_oflags
+    return @mode if @mode
+    return "r" if closed?
+    flags = IO.__oruby_fd_flags(fileno)
+    return equal?(STDOUT) || equal?(STDERR) ? "w" : "r" if flags.nil?
+    append = flags & File::APPEND != 0
+    case flags & 3
+    when 0 then "r"
+    when 1 then append ? "a" : "w"
+    else append ? "a+" : "r+"
+    end
+  end
+  private :__oruby_reopen_mode
+
+  # the encodings of a mode given to reopen replace the IO's own
+  def __oruby_reopen_encoding(mode, kw)
+    access, codes = mode.split(":", 2)
+    codes = kw[:encoding] || codes
+    ext, int = String === codes ? codes.split(":", 2) : [codes, nil]
+    ext = kw[:external_encoding] || ext
+    int = kw[:internal_encoding] || int
+    bin = access.to_s.include?("b") || kw[:binmode] ? true : nil
+    ext ||= Encoding::BINARY if bin
+    @binmode = bin
+    @external_encoding = @internal_encoding = @__enc = @__enc2 = @__ecopts = nil
+    # (MRI looks for no byte order mark here)
+    ext = ext[4..] if String === ext && ext[0, 4].upcase == "BOM|"
+    set_encoding(ext, int) if ext
+  end
+  private :__oruby_reopen_encoding
+
   # MRI's IO.copy_stream: each end is an IO (or #to_io), a path (a String
   # or #to_path), or any object with #readpartial / #read and #write. IO to
   # IO is the Go copy; anything else goes through a buffer (MRI's fallback).

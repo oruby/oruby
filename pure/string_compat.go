@@ -28,7 +28,44 @@ func strPlain7Bytes(flags uint32, b []byte) bool {
 // strPlain7 reports whether s has only ASCII characters in an encoding that
 // writes them as ASCII (or is empty).
 func strPlain7(s *RString) bool {
-	return s.slen == 0 || !strWide(s.flags) && bytesASCII(s.bytes())
+	return s.slen == 0 || !strWide(s.flags) && strASCII(s)
+}
+
+// strView is s's bytes as a Go string without a copy: only for code that
+// neither keeps it nor runs Ruby code.
+func strView(s *RString) string {
+	b := s.bytes()
+	return unsafe.String(unsafe.SliceData(b), len(b))
+}
+
+// strASCII reports whether all of s's bytes are ASCII. The answer is kept in
+// s's coderange flags, which every write takes off, so that indexing a long
+// String does not read all of it each time.
+func strASCII(s *RString) bool {
+	switch s.flags & strFlagCRMask {
+	case strCRASCII:
+		return true
+	case strCRBroken:
+		return false
+	case strCRValid:
+		if s.flags&strEncodingMask == 0 {
+			return false
+		}
+		// StrCoderange does not look for ASCII in other encodings
+	}
+	b := s.bytes()
+	if bytesASCII(b) {
+		s.flags = s.flags&^strFlagCRMask | strCRASCII
+		return true
+	}
+	if len(b) >= strSpanMin && s.flags&strEncodingMask == 0 {
+		if utf8.Valid(b) {
+			s.flags |= strCRValid
+		} else {
+			s.flags |= strCRBroken
+		}
+	}
+	return false
 }
 
 // strEqual is String#== of two Strings: the same bytes, and encodings in
@@ -154,7 +191,7 @@ func (mrb *MrbState) strDerive(self Value, b []byte) Value {
 			end := base + uintptr(len(rb))
 			if ptr >= base && ptr < end && uintptr(len(b)) <= end-ptr {
 				v := mrb.strValue(b[:len(b):len(b)])
-				v.str().flags |= strFlagShared | (rs.flags & strEncodingMask)
+				v.str().flags |= strFlagShared | strDerivedFlags(rs)
 				rs.flags |= strFlagShared
 				return v
 			}
@@ -289,7 +326,7 @@ func (mrb *MrbState) strEncodedCall(self Value, name string, bang bool) Value {
 // strToRunes is s's characters in UTF-8.
 func strToRunes(s *RString) []byte {
 	sb := s.bytes()
-	if s.flags&strEncodingMask == 0 || !strWide(s.flags) && bytesASCII(sb) {
+	if s.flags&strEncodingMask == 0 || !strWide(s.flags) && strASCII(s) {
 		return cloneBytes(sb)
 	}
 	out := make([]byte, 0, len(sb)+len(sb)/2)
@@ -336,7 +373,7 @@ func strFromRunes(b []byte, enc uint32) []byte {
 // encInspect is String#inspect of a String that is not UTF-8.
 func encInspect(s *RString) string {
 	sb := s.bytes()
-	if !strWide(s.flags) && bytesASCII(sb) {
+	if !strWide(s.flags) && strASCII(s) {
 		return quoteRubyString(sb, false, !strWide(s.flags))
 	}
 	const hex = "0123456789ABCDEF"

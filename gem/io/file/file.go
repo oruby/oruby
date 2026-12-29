@@ -1710,6 +1710,12 @@ func fileToPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !ok || f == nil {
 		return mrb.Raise(mrb.ClassGet("IOError"), "uninitialized stream")
 	}
+	if rt.Pure {
+		// the path of a reopened IO, whose *os.File keeps its first name
+		if p := mrb.GetIV(self, "@__oruby_path"); p.IsString() {
+			return preserveEncoding(mrb, p, mrb.StrNew(p.String()))
+		}
+	}
 	ivPath := mrb.GetIV(self, "@path")
 	if !mrb.NilP(ivPath) && ivPath.IsString() && rt.IsOrbVirtualPath(ivPath.String()) {
 		return ivPath

@@ -6787,6 +6787,54 @@ Infinity
 0
 3
 `},
+	// a missing method called as a variable is an undefined local; super with another self
+	{"vcall-and-super-self", `
+class Q; def a = zzz; def b = zzz(); def c = self.zzz; end
+class R; def method_missing(m, *) = m == :qq ? 7 : super; def respond_to_missing?(*) = true; def a = qq; def b = rr; def c = rr(); end
+class N; def x = inner_missing; def inner_missing = other_thing; end
+def dflt(a = bbb) = a
+[-> { ccc }, -> { ccc() }, -> { self.ccc }, -> { dflt }, -> { Q.new.a }, -> { Q.new.b }, -> { Q.new.c }, -> { R.new.a }, -> { R.new.b }, -> { R.new.c }, -> { N.new.x }].each { |l|
+  begin; p l.call; rescue NameError => e; p [e.class, e.message, e.name]; end
+}
+module M; def k(o) = o.instance_eval { super() }; def b(*a) = [1].map { super() }; end
+class P1; def m(*a) = [:p1, a]; def k(*) = :pk; end
+class C1 < P1
+  def m(*a) = -> { super }
+  def k(o, *a) = o.instance_eval { super() }
+  def two(o) = [1].map { o.instance_exec { [2].map { m2 { super() } } } }
+end
+class I1 < P1; include M; end
+class String; def m2 = yield; end
+module N2; define_method(:q) { |*a| super(*a) }; end
+D = Class.new(P1) { define_method(:m) { |*a| super(*a) } }
+[-> { Object.new.instance_exec(&C1.new.m(1)) }, -> { C1.new.m(1).call }, -> { C1.new.k("s") }, -> { C1.new.k(C1.new) }, -> { C1.new.k(D.new) },
+ -> { I1.new.k("s") }, -> { I1.new.k(I1.new) }, -> { D.new.m(4) }, -> { C1.new.two("s") },
+ -> { M.instance_method(:b).bind_call("s") }, -> { N2.instance_method(:q).bind_call("s") }].each { |l|
+  begin; p l.call; rescue NoMethodError, TypeError => e; p [e.class, e.message]; end
+}
+`, `[NameError, "undefined local variable or method 'ccc' for main", :ccc]
+[NoMethodError, "undefined method 'ccc' for main", :ccc]
+[NoMethodError, "undefined method 'ccc' for main", :ccc]
+[NameError, "undefined local variable or method 'bbb' for main", :bbb]
+[NameError, "undefined local variable or method 'zzz' for an instance of Q", :zzz]
+[NoMethodError, "undefined method 'zzz' for an instance of Q", :zzz]
+[NoMethodError, "undefined method 'zzz' for an instance of Q", :zzz]
+7
+[NameError, "undefined local variable or method 'rr' for an instance of R", :rr]
+[NoMethodError, "undefined method 'rr' for an instance of R", :rr]
+[NameError, "undefined local variable or method 'other_thing' for an instance of N", :other_thing]
+[TypeError, "self has wrong type to call super in this context: Object (expected C1)"]
+[:p1, [1]]
+[TypeError, "self has wrong type to call super in this context: String (expected C1)"]
+:pk
+[TypeError, "self has wrong type to call super in this context: D (expected C1)"]
+[TypeError, "self has wrong type to call super in this context: String (expected I1)"]
+:pk
+[:p1, [4]]
+[TypeError, "self has wrong type to call super in this context: String (expected C1)"]
+["s"]
+[NoMethodError, "super: no superclass method 'q' for an instance of String"]
+`},
 }
 
 func TestRunPrograms(t *testing.T) {

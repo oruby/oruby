@@ -1155,6 +1155,9 @@ func (mrb *MrbState) aotDispatch(self, recv Value, mid MrbSym, m Method, owner *
 		blk = v
 	}
 	if !m.Defined() {
+		if self == AotVcall {
+			return mrb.aotMissingVcall(recv, mid)
+		}
 		return mrb.aotMissing(recv, mid, args, blk, kw, false)
 	}
 	if !fcall && m.Vis != VisPublic {
@@ -1385,6 +1388,35 @@ func (mrb *MrbState) aotCallFramedKwPairs(recv Value, mid MrbSym, m Method, owne
 
 // aotMissing calls method_missing(mid, *args), or raises NoMethodError.
 func (mrb *MrbState) aotMissing(recv Value, mid MrbSym, args []Value, blk Value, kw, isSuper bool) (Value, error) {
+	st := mrb.aot
+	outer := st.vcall
+	st.vcall = vcallSite{}
+	v, err := mrb.aotMissing1(recv, mid, args, blk, kw, isSuper)
+	st.vcall = outer
+	return v, err
+}
+
+// AotVcall is what compiled code passes as self (which a call on self does
+// not need) for one written as a variable, `mid`: a missing method is then
+// an undefined local variable, a NameError.
+const AotVcall = undefValue
+
+// aotMissingVcall is aotMissing for a call written as a variable.
+func (mrb *MrbState) aotMissingVcall(recv Value, mid MrbSym) (Value, error) {
+	mm, owner := mrb.FindMethod(mrb.ClassOf(recv), mrb.sym.methodMissing)
+	if !mm.Defined() || mm.Func != nil && owner == mrb.basicObjectClass {
+		mrb.exc = mrb.errExc(mrb.undefinedLocalErr(recv, mid))
+		return nilValue, mrb.AotErr()
+	}
+	st := mrb.aot
+	outer := st.vcall
+	st.vcall = vcallSite{recv, mid}
+	v, err := mrb.aotMissing1(recv, mid, nil, nilValue, false, false)
+	st.vcall = outer
+	return v, err
+}
+
+func (mrb *MrbState) aotMissing1(recv Value, mid MrbSym, args []Value, blk Value, kw, isSuper bool) (Value, error) {
 	mm, owner := mrb.FindMethod(mrb.ClassOf(recv), mrb.sym.methodMissing)
 	if !mm.Defined() || mm.Func != nil && owner == mrb.basicObjectClass {
 		if isSuper {
@@ -1404,6 +1436,23 @@ func (mrb *MrbState) aotMissing(recv Value, mid MrbSym, args []Value, blk Value,
 func (mrb *MrbState) AotMethodIsKernel(self Value, mid MrbSym) bool {
 	_, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
 	return realOwner(owner) == mrb.kernelModule
+}
+
+// AotSuperSelf is the check of a super in a compiled block, which
+// instance_eval and the like can run with an object that has no such super.
+func (mrb *MrbState) AotSuperSelf(self Value, cx *AotCtx) error {
+	if cx == nil || cx.Super == nil {
+		return nil
+	}
+	owner := (*RClass)(cx.Super)
+	if mrb.superSelfOK(self, owner) {
+		return nil
+	}
+	home := self
+	if p := mrb.goFrame().proc; p != nil && p.aot != nil {
+		home = p.aot.self
+	}
+	return mrb.AotSetExc(mrb.superSelfExc(self, owner, home))
 }
 
 // AotSuper calls the super method of the current method context.
@@ -1438,6 +1487,8 @@ func (mrb *MrbState) AotSuper(self Value, cx *AotCtx, args []Value, blk Value, k
 	var found *RClass
 	if owner.super != nil {
 		m, found = mrb.FindMethod(owner.super, mid)
+	} else if mrb.superAtClass(self, owner, mid) {
+		m, found = mrb.FindMethod(mrb.ClassOf(self), mid)
 	}
 	if !m.Defined() {
 		return mrb.aotMissing(self, mid, args, blk, kw, true)

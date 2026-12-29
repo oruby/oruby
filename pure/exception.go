@@ -274,10 +274,10 @@ func errnoMessage(err error, en syscall.Errno) string {
 	return pipeErrMessage(err, en)
 }
 
-// pipeErrMessage leaves out the name os.Pipe gives a pipe: "Broken pipe",
-// not "write |1: broken pipe".
+// pipeErrMessage leaves out the name Go gives a pipe or a socket: "Broken
+// pipe", not "write |1: broken pipe".
 func pipeErrMessage(err error, en syscall.Errno) string {
-	if pe, ok := err.(*os.PathError); ok && strings.HasPrefix(pe.Path, "|") {
+	if pe, ok := err.(*os.PathError); ok && (strings.HasPrefix(pe.Path, "|") || en == syscall.EPIPE) {
 		return strerror(int64(en))
 	}
 	return err.Error()
@@ -648,6 +648,21 @@ func (mrb *MrbState) vcallErr(recv Value, mid MrbSym) error {
 		return nil
 	}
 	return mrb.undefinedLocalErr(recv, mid)
+}
+
+// vcallSite is the call a compiled `mid` (AotVcall) handed to a
+// method_missing written in Ruby, whose super raises the NameError of one.
+type vcallSite struct {
+	recv Value
+	mid  MrbSym
+}
+
+// aotVcallErr is vcallErr for a compiled call that runs a method_missing.
+func (mrb *MrbState) aotVcallErr(recv Value, mid MrbSym) error {
+	if st := mrb.aot; st != nil && st.vcall.mid == mid && mid != 0 && st.vcall.recv.Identical(recv) {
+		return mrb.undefinedLocalErr(recv, mid)
+	}
+	return nil
 }
 
 // undefinedLocalErr is the NameError of a variable-like call of mid.

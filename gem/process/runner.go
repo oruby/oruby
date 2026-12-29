@@ -23,6 +23,7 @@ type cmdRunner struct {
 	waitOnce      sync.Once
 	waitDone      chan struct{} // closed once cmd.Wait returned (waitErr)
 	waitErr       error
+	interrupted   bool // an exception ended the last wait; the child is still to be waited for
 	limits        limitsMap
 	pgroup        *int
 	umask         *int
@@ -794,6 +795,40 @@ func (runner *cmdRunner) waitCmd() (waitErr, interrupted error) {
 	}
 }
 
+// take fills st with the status of the child, which Go has reaped, and
+// returns its pid
+func (runner *cmdRunner) take(st *status) int {
+	runner.interrupted = false
+	pid := runner.cmd.Process.Pid
+	state := runner.cmd.ProcessState
+	platformReaped(pid)
+	*st = status{Pid: pid}
+	if state == nil {
+		return pid
+	}
+	st.Exitstatus = state.ExitCode()
+	st.ToI = uint32(state.ExitCode())
+	st.IsExited = state.Exited()
+	st.IsStopped = state.Exited()
+	st.IsSucess = state.Success()
+	st.platformData = state.Sys()
+	platformUpdateState(st, state.Sys())
+	st.Pid = pid
+	return pid
+}
+
+// WaitCmd waits for the child cmd as Process.wait does. The error is what
+// interrupted the wait: the child is then left to a later Process.wait.
+func WaitCmd(mrb *oruby.MrbState, cmd *exec.Cmd) error {
+	runner := &cmdRunner{mrb: mrb, cmd: cmd}
+	_, err := runner.waitCmd()
+	if err != nil {
+		runner.interrupted = true
+		getProcData(mrb, mrb.NilValue()).abandon(runner)
+	}
+	return err
+}
+
 func (runner *cmdRunner) Wait(pid, flags int) (oruby.Value, *status) {
 	var err error
 	var ret int
@@ -811,32 +846,17 @@ func (runner *cmdRunner) Wait(pid, flags int) (oruby.Value, *status) {
 		// ProcessState exists
 		var interrupted error
 		err, interrupted = runner.waitCmd()
+		runner.interrupted = interrupted != nil
 		if interrupted != nil {
-			// a trap handler or Timeout raised meanwhile: the child is still
-			// waited for, and a later wait gets its status
+			// a trap handler, Timeout or Thread#raise ended the wait: the
+			// child is still waited for, and a later wait gets its status
 			return mrb.RaiseError(interrupted), lastState
 		}
 		if err != nil && runner.cmd.ProcessState == nil {
 			mrb.SetGV("$?", nil)
 			return mrb.ERuntimeError().RaiseError(err), lastState
 		}
-		state := runner.cmd.ProcessState
-		platformReaped(pid)
-		ret = pid
-
-		lastState.Pid = pid
-		lastState.Exitstatus = state.ExitCode()
-		lastState.ToI = uint32(state.ExitCode())
-		lastState.IsCoredump = false
-		lastState.IsExited = state.Exited()
-		lastState.IsSignaled = false
-		lastState.IsStopped = state.Exited()
-		lastState.IsSucess = state.Success()
-		lastState.platformData = state.Sys()
-		lastState.Stopsig = nil
-		lastState.Termsig = nil
-
-		platformUpdateState(lastState, state.Sys())
+		ret = runner.take(lastState)
 	}
 
 	mrb.SetGV("$?", mrb.Value(lastState))
