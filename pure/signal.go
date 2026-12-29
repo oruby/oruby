@@ -205,11 +205,17 @@ func (mrb *MrbState) SignalWait(sig syscall.Signal) {
 	}
 }
 
-// SignalWake is signalled when a signal arrives for the running thread, the
-// main one: Go code that waits selects on it and then calls CheckSignals.
-// nil, which never is, for the other threads and while signals are held.
+// SignalWake is signalled when a signal arrives for the running thread, if it
+// is the main one, and when another thread kills it or raises in it: Go code
+// that waits in Blocking selects on it, then calls CheckSignals and waits on
+// (Blocking itself raises for Thread#kill and #raise). It may be signalled
+// for one that is served already. nil, which never is, in the main thread
+// while signals are held.
 func (mrb *MrbState) SignalWake() <-chan struct{} {
-	if mrb.c.thread != mrb.threads.main || mrb.threads.sig.held > 0 {
+	if t := mrb.c.thread; t != nil && t != mrb.threads.main {
+		return t.wake
+	}
+	if mrb.threads.sig.held > 0 {
 		return nil
 	}
 	return mrb.threads.sig.wake

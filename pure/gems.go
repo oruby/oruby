@@ -170,8 +170,8 @@ func (mrb *MrbState) Resolve(name string) (bool, error) {
 
 // Require loads a registered Go gem or mounted orb entry by name.
 func (mrb *MrbState) Require(name string) (bool, error) {
-	if _, ok := mrb.features[name]; ok {
-		return false, nil
+	if loaded, err := mrb.featureLoaded(name); loaded || err != nil {
+		return false, err
 	}
 	gemsMu.RLock()
 	_, isGem := gems[name]
@@ -199,6 +199,48 @@ func (mrb *MrbState) Require(name string) (bool, error) {
 	return mrb.Resolve(name)
 }
 
+// featureLoaded reports whether name is loaded, or being loaded by this
+// thread (a circular require). When another thread is loading it, it waits
+// for that to end: a require that raised there is this thread's to do again.
+func (mrb *MrbState) featureLoaded(name string) (bool, error) {
+	for {
+		if _, ok := mrb.features[name]; !ok {
+			return false, nil
+		}
+		t := mrb.loading[name]
+		if t == nil || t == mrb.c.thread {
+			return true, nil
+		}
+		if _, err := mrb.waitThreadFor(threadWait{ready: func() bool { return mrb.loading[name] != t }}); err != nil {
+			return false, err
+		}
+	}
+}
+
+// loadFeature runs load as the require of names, which are loaded features
+// from now on, unless it fails.
+func (mrb *MrbState) loadFeature(names []string, load func() error) error {
+	if mrb.loading == nil {
+		mrb.loading = map[string]*rubyThread{}
+	}
+	for _, n := range names {
+		mrb.features[n] = nil
+		mrb.loading[n] = mrb.c.thread
+	}
+	done := false
+	defer func() { // also when a killed thread unwinds
+		for _, n := range names {
+			delete(mrb.loading, n)
+			if !done {
+				delete(mrb.features, n)
+			}
+		}
+	}()
+	err := load()
+	done = err == nil
+	return err
+}
+
 func (mrb *MrbState) requireFromOrbs(name string) (bool, error, bool) {
 	if len(mrb.orbs) == 0 {
 		return false, nil, false
@@ -213,31 +255,20 @@ func (mrb *MrbState) requireFromOrbs(name string) (bool, error, bool) {
 			root = "/@orb/0"
 		}
 		vp := root + "/" + e.Path
-		if _, loaded := mrb.features[vp]; loaded {
-			return false, nil, true
-		}
-		mrb.features[vp] = nil
-		mrb.features[name] = nil
-		if fn := orb.aot[e.Path]; fn != nil {
-			if _, err := fn(mrb); err != nil {
-				delete(mrb.features, vp)
-				delete(mrb.features, name)
-				return false, err, true
-			}
-			return true, nil, true
-		}
-		var err error
-		if e.Kind == orbKindRuby {
-			_, err = mrb.EvalString(string(orb.EntryData(e)), vp, 1, mrb.topSelf, mrb.objectClass)
-		} else {
-			_, err = mrb.loadOrbIrep(orb.EntryData(e))
-		}
-		if err != nil {
-			delete(mrb.features, vp)
-			delete(mrb.features, name)
+		if loaded, err := mrb.featureLoaded(vp); loaded || err != nil {
 			return false, err, true
 		}
-		return true, nil, true
+		err := mrb.loadFeature([]string{vp, name}, func() (err error) {
+			if fn := orb.aot[e.Path]; fn != nil {
+				_, err = fn(mrb)
+			} else if e.Kind == orbKindRuby {
+				_, err = mrb.EvalString(string(orb.EntryData(e)), vp, 1, mrb.topSelf, mrb.objectClass)
+			} else {
+				_, err = mrb.loadOrbIrep(orb.EntryData(e))
+			}
+			return err
+		})
+		return err == nil, err, true
 	}
 	tryOrb := func(orb *OrbFile, raw string) (bool, error, bool) {
 		rel := NormalizeOrbPath(raw)

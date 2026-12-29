@@ -1,4 +1,4 @@
-//go:build (darwin || linux || freebsd || windows) && !oruby_pure
+//go:build darwin || linux || freebsd || windows
 
 // Package socket implements Ruby's socket library on top of Go syscall and
 // net packages. Sockets are IO objects over plain file descriptors (Windows:
@@ -8,6 +8,7 @@
 package socket
 
 import (
+	"context"
 	_ "embed"
 	"encoding/binary"
 	"errors"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 //go:embed socket.rb
@@ -38,11 +40,15 @@ func init() {
 			sock.Const(name, v)
 		}
 		def := func(name string, n int, f oruby.MrbFuncT) {
-			sock.DefineClassMethod("__"+name, f, mrb.ArgsReq(uint32(n)))
+			sock.DefineClassMethod("__"+name, f, rt.ArgsReq(uint32(n)))
+		}
+		// takes one more argument, for the call's name in errors
+		defCall := func(name string, n int, f oruby.MrbFuncT) {
+			sock.DefineClassMethod("__"+name, f, rt.ArgsArg(uint32(n), 1))
 		}
 		def("socket", 3, sysSocket)
-		def("bind", 2, sysBind)
-		def("connect", 3, sysConnect)
+		defCall("bind", 2, sysBind)
+		defCall("connect", 3, sysConnect)
 		def("listen", 2, sysListen)
 		def("accept", 2, sysAccept)
 		def("getsockname", 1, sysGetsockname)
@@ -50,8 +56,8 @@ func init() {
 		def("setsockopt", 4, sysSetsockopt)
 		def("getsockopt", 3, sysGetsockopt)
 		def("shutdown", 2, sysShutdown)
-		def("send", 4, sysSend)
-		def("recv", 4, sysRecv)
+		defCall("send", 4, sysSend)
+		defCall("recv", 4, sysRecv)
 		def("socketpair", 3, sysSocketpair)
 		def("getaddrinfo", 6, sysGetaddrinfo)
 		def("getnameinfo", 2, sysGetnameinfo)
@@ -95,8 +101,8 @@ func init() {
 		bs.DefineMethod("timeout=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			v := mrb.GetArgsFirst()
 			if !v.IsNil() && !v.IsInt() && !v.IsFloat() {
-				if mrb.RespondTo(v, oruby.Sym_to_f) {
-					fv, err := mrb.Funcall(v, oruby.Sym_to_f)
+				if mrb.RespondTo(v, mrb.Intern("to_f")) {
+					fv, err := rt.Funcall(mrb, v, "to_f")
 					if err != nil {
 						return mrb.RaiseError(err)
 					}
@@ -120,16 +126,17 @@ func resErr(mrb *oruby.MrbState, msg string, code int) oruby.MrbValue {
 	if cls.IsNil() {
 		return mrb.Raise(rb.ClassPath(mrb, "SocketError"), msg)
 	}
-	exc, err := mrb.Funcall(cls.Value(), oruby.Sym_new, mrb.StrNew(msg), code)
+	exc, err := rt.Funcall(mrb, cls.Value(), "new", mrb.StrNew(msg), code)
 	if err != nil {
 		return mrb.Exc().Value()
 	}
 	return mrb.RaiseObj(exc)
 }
 
-// sysErr raises Errno for syscall errors, IO::EAGAINWaitReadable etc. for EAGAIN.
-// op is "r" or "w" for non-blocking calls, "" otherwise.
-func sysErr(mrb *oruby.MrbState, err error, op string) oruby.MrbValue {
+// sysErr raises Errno for the error of a system call, IO::EAGAINWaitReadable
+// etc. for EAGAIN. op is "r" or "w" for non-blocking calls, "" otherwise;
+// call is what MRI names in the message: "accept(2)", "bind(2) for ...".
+func sysErr(mrb *oruby.MrbState, err error, op, call string) oruby.MrbValue {
 	var errno syscall.Errno
 	if !errors.As(err, &errno) {
 		return mrb.RaiseError(err)
@@ -148,15 +155,18 @@ func sysErr(mrb *oruby.MrbState, err error, op string) oruby.MrbValue {
 			prefix = "IO::EWOULDBLOCK"
 		}
 		wait := prefix + "WaitReadable"
-		detail := "read would block"
+		detail := call + " would block"
 		if errno == syscall.EINPROGRESS {
 			wait, detail = "IO::EINPROGRESSWaitWritable", "connect(2) would block"
 		} else if op == "w" {
-			wait, detail = prefix+"WaitWritable", "write would block"
+			wait = prefix + "WaitWritable"
 		}
 		if cls := rb.ClassPath(mrb, wait); !cls.IsNil() {
 			return mrb.Raise(cls, msg+" - "+detail)
 		}
+	}
+	if call != "" {
+		msg += " - " + call
 	}
 	if name != "" {
 		if cls := rb.ClassPath(mrb, "Errno::"+name); !cls.IsNil() {
@@ -257,14 +267,14 @@ func saFamily(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	if err != nil || len(b) < 2 {
 		return mrb.NilValue()
 	}
-	return mrb.FixnumValue(getFamily(b))
+	return rt.Integer(getFamily(b))
 }
 
 func packIn(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	a := mrb.GetArgs().Slice()
 	port, err := portNumber(mrb, a[0])
 	if err != nil {
-		return mrb.Raise(rb.ClassPath(mrb, "SocketError"), err.Error())
+		return resErr(mrb, "getaddrinfo: nodename nor servname provided, or not known", eaiNoname)
 	}
 	host := "127.0.0.1"
 	switch {
@@ -280,7 +290,7 @@ func packIn(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	}
 	ip, err := resolveOne(host)
 	if err != nil {
-		return mrb.Raise(rb.ClassPath(mrb, "SocketError"), "getaddrinfo: "+err.Error())
+		return resErr(mrb, "getaddrinfo: nodename nor servname provided, or not known", eaiNoname)
 	}
 	if ip4 := ip.To4(); ip4 != nil && !strings.Contains(host, ":") {
 		sa := &syscall.SockaddrInet4{Port: port}
@@ -353,6 +363,37 @@ func unpackUn(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 }
 
 // -- syscalls -----------------------------------------------------------------
+
+// errClosed ends a wait for a socket that another thread closed
+var errClosed = rt.EError("IOError", "stream closed in another thread")
+
+// callFor is call with the address a[i] describes, a String of socket.rb's
+// (Socket.__for), if there is one
+func callFor(call string, a []oruby.Value, i int) string {
+	if len(a) <= i || a[i].IsNil() {
+		return call
+	}
+	return call + " for " + a[i].String()
+}
+
+// sendCall and recvCall: the call socket.rb's method makes in MRI, the last
+// argument of __send and __recv when it is not the usual one
+func sendCall(a []oruby.Value) string {
+	if len(a) > 4 {
+		return a[4].String()
+	}
+	if !a[3].IsNil() {
+		return "sendto(2)"
+	}
+	return "send(2)"
+}
+
+func recvCall(a []oruby.Value) string {
+	if len(a) > 4 {
+		return a[4].String()
+	}
+	return "recvfrom(2)"
+}
 
 // -- resolution ---------------------------------------------------------------
 
@@ -455,7 +496,7 @@ func sysGetaddrinfo(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	}
 	port, err := portNumber(mrb, a[1])
 	if err != nil {
-		return resErr(mrb, "getaddrinfo: Servname not supported for ai_socktype", eaiService)
+		return resErr(mrb, "getaddrinfo: nodename nor servname provided, or not known", eaiNoname)
 	}
 	family := int(a[2].Int64())
 	if family != 0 && family != syscall.AF_INET && family != syscall.AF_INET6 {
@@ -488,16 +529,20 @@ func sysGetaddrinfo(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		} else if flags&aiNumericHost != 0 {
 			return resErr(mrb, "getaddrinfo: nodename nor servname provided, or not known", eaiNoname)
 		} else {
-			ctx := mrb.GoContext()
 			var addrs []net.IPAddr
 			var err error
 			var cn string
-			mrb.Blocking(func() {
+			rt.BlockingCtx(mrb, func(ctx context.Context) {
 				addrs, err = net.DefaultResolver.LookupIPAddr(ctx, host)
 				if err == nil && len(addrs) > 0 && flags&aiCanonname != 0 {
 					cn, _ = net.DefaultResolver.LookupCNAME(ctx, host)
 				}
 			})
+			if err != nil {
+				if err := rt.Interrupted(mrb); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
 			if err != nil || len(addrs) == 0 {
 				return resErr(mrb, "getaddrinfo: nodename nor servname provided, or not known", eaiNoname)
 			}
@@ -555,16 +600,16 @@ func sysGetaddrinfo(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		}
 		for _, t := range types {
 			entry := mrb.AryNew()
-			entry.Push(mrb.FixnumValue(fam))
-			entry.Push(mrb.FixnumValue(t.typ))
-			entry.Push(mrb.FixnumValue(t.proto))
-			entry.Push(binStr(mrb, sab))
+			rt.AryPush(mrb, entry.Value(), rt.Integer(fam))
+			rt.AryPush(mrb, entry.Value(), rt.Integer(t.typ))
+			rt.AryPush(mrb, entry.Value(), rt.Integer(t.proto))
+			rt.AryPush(mrb, entry.Value(), binStr(mrb, sab))
 			if flags&aiCanonname != 0 && canon != "" {
-				entry.Push(mrb.StrNew(canon))
+				rt.AryPush(mrb, entry.Value(), mrb.StrNew(canon))
 			} else {
-				entry.Push(mrb.NilValue())
+				rt.AryPush(mrb, entry.Value(), mrb.NilValue())
 			}
-			res.Push(entry)
+			rt.AryPush(mrb, res.Value(), entry.Value())
 		}
 	}
 	if res.Len() == 0 {
@@ -669,13 +714,13 @@ func sysGetservbyname(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		proto = a[1].String()
 	}
 	if n, err := strconv.Atoi(name); err == nil {
-		return mrb.FixnumValue(n)
+		return rt.Integer(n)
 	}
 	p, err := net.LookupPort(proto, name)
 	if err != nil {
 		return mrb.Raise(rb.ClassPath(mrb, "SocketError"), "no such service "+name+"/"+proto)
 	}
-	return mrb.FixnumValue(p)
+	return rt.Integer(p)
 }
 
 func ipAddressList(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
@@ -689,7 +734,7 @@ func ipAddressList(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		if !ok {
 			continue
 		}
-		res.Push(mrb.StrNew(ipn.IP.String()))
+		rt.AryPush(mrb, res.Value(), mrb.StrNew(ipn.IP.String()))
 	}
 	return res
 }

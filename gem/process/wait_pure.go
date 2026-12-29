@@ -101,9 +101,17 @@ func waitChild(mrb *pure.MrbState, pid, flags int) (got int, raw waitStatus, err
 			leave()
 			return 0, 0, nil, nil
 		}
-	} else if err := waitDone(mrb, w.done); err != nil {
-		leave()
-		return 0, 0, nil, err
+	} else {
+		reaped := false
+		defer func() {
+			if !reaped { // also when Thread#kill or #raise ended the wait
+				leave()
+			}
+		}()
+		if err := waitDone(mrb, w.done); err != nil {
+			return 0, 0, nil, err
+		}
+		reaped = true
 	}
 	return w.got, w.raw, w.err, nil
 }

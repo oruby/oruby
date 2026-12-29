@@ -1,4 +1,4 @@
-//go:build (darwin || linux || freebsd || windows) && !oruby_pure
+//go:build darwin || linux || freebsd || windows
 
 package socket
 
@@ -8,6 +8,7 @@ import (
 	"syscall"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/rt"
 )
 
 func makeIPAddrinfo(mrb *oruby.MrbState, addrinfoCls oruby.RClass, ip net.IP, zoneID uint32) oruby.Value {
@@ -29,9 +30,9 @@ func makeIPAddrinfo(mrb *oruby.MrbState, addrinfoCls oruby.RClass, ip net.IP, zo
 	} else {
 		return mrb.NilValue()
 	}
-	ai, err := mrb.ObjNew(addrinfoCls, binStr(mrb, sab), fam, 0, 0)
+	ai, err := rt.ObjNew(mrb, addrinfoCls, binStr(mrb, sab), fam, 0, 0)
 	if err != nil {
-		mrb.SetExc(nil)
+		rt.ClearExc(mrb)
 		return mrb.NilValue()
 	}
 	return ai.Value()
@@ -41,9 +42,9 @@ func makeMaskAddrinfo(mrb *oruby.MrbState, addrinfoCls oruby.RClass, mask net.IP
 	if len(mask) == net.IPv4len {
 		sa := &syscall.SockaddrInet4{}
 		copy(sa.Addr[:], mask)
-		ai, err := mrb.ObjNew(addrinfoCls, binStr(mrb, sockaddrToBytes(sa)), syscall.AF_INET, 0, 0)
+		ai, err := rt.ObjNew(mrb, addrinfoCls, binStr(mrb, sockaddrToBytes(sa)), syscall.AF_INET, 0, 0)
 		if err != nil {
-			mrb.SetExc(nil)
+			rt.ClearExc(mrb)
 			return mrb.NilValue()
 		}
 		return ai.Value()
@@ -51,9 +52,9 @@ func makeMaskAddrinfo(mrb *oruby.MrbState, addrinfoCls oruby.RClass, mask net.IP
 	if len(mask) == net.IPv6len {
 		sa := &syscall.SockaddrInet6{}
 		copy(sa.Addr[:], mask)
-		ai, err := mrb.ObjNew(addrinfoCls, binStr(mrb, sockaddrToBytes(sa)), syscall.AF_INET6, 0, 0)
+		ai, err := rt.ObjNew(mrb, addrinfoCls, binStr(mrb, sockaddrToBytes(sa)), syscall.AF_INET6, 0, 0)
 		if err != nil {
-			mrb.SetExc(nil)
+			rt.ClearExc(mrb)
 			return mrb.NilValue()
 		}
 		return ai.Value()
@@ -102,13 +103,13 @@ func initIfaddrs(mrb *oruby.MrbState, sock oruby.RClass) {
 			if err != nil || len(addrs) == 0 {
 				obj := mrb.ObjAlloc(oruby.MrbTTObject, ifaddrCls)
 				mrb.SetIV(obj, "@name", mrb.StrNew(ifi.Name))
-				mrb.SetIV(obj, "@ifindex", ifi.Index)
-				mrb.SetIV(obj, "@flags", flags)
+				rt.SetIV(mrb, obj.Value(), "@ifindex", ifi.Index)
+				rt.SetIV(mrb, obj.Value(), "@flags", flags)
 				mrb.SetIV(obj, "@addr", mrb.NilValue())
 				mrb.SetIV(obj, "@netmask", mrb.NilValue())
 				mrb.SetIV(obj, "@broadaddr", mrb.NilValue())
 				mrb.SetIV(obj, "@dstaddr", mrb.NilValue())
-				out.Push(obj)
+				rt.AryPush(mrb, out.Value(), obj.Value())
 				continue
 			}
 			for _, a := range addrs {
@@ -143,13 +144,13 @@ func initIfaddrs(mrb *oruby.MrbState, sock oruby.RClass) {
 				}
 				obj := mrb.ObjAlloc(oruby.MrbTTObject, ifaddrCls)
 				mrb.SetIV(obj, "@name", mrb.StrNew(ifi.Name))
-				mrb.SetIV(obj, "@ifindex", ifi.Index)
-				mrb.SetIV(obj, "@flags", flags)
+				rt.SetIV(mrb, obj.Value(), "@ifindex", ifi.Index)
+				rt.SetIV(mrb, obj.Value(), "@flags", flags)
 				mrb.SetIV(obj, "@addr", addrVal)
 				mrb.SetIV(obj, "@netmask", maskVal)
 				mrb.SetIV(obj, "@broadaddr", bcastVal)
 				mrb.SetIV(obj, "@dstaddr", mrb.NilValue())
-				out.Push(obj)
+				rt.AryPush(mrb, out.Value(), obj.Value())
 			}
 		}
 		return out

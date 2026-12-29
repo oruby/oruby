@@ -3,6 +3,7 @@
 package file
 
 import (
+	"context"
 	"errors"
 	gemIO "github.com/oruby/oruby/gem/io"
 	rt "github.com/oruby/oruby/rt"
@@ -55,8 +56,27 @@ func fileFlock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EINTR) {
 			return mrb.SysFail(err)
 		}
-		if _, werr := true, waitFlock(mrb, 10*time.Millisecond); werr != nil {
-			return mrb.RaiseError(werr)
+		// asked again every 10 ms, outside Ruby: another thread may be the one
+		// that unlocks
+		rt.BlockingCtx(mrb, func(ctx context.Context) {
+			tick := time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				if err = syscall.Flock(fd, int(lockType)|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+					return
+				}
+				select {
+				case <-tick.C:
+				case <-ctx.Done():
+					return
+				}
+			}
+		})
+		if err == nil {
+			return rt.Integer(0)
+		}
+		if err := rt.Interrupted(mrb); err != nil {
+			return mrb.RaiseError(err)
 		}
 	}
 }

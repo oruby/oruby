@@ -1,5 +1,3 @@
-//go:build !oruby_pure
-
 package socket
 
 // msgDontwait is Socket::MSG_DONTWAIT, which Winsock lacks (socket.rb's

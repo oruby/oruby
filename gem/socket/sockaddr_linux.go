@@ -1,5 +1,3 @@
-//go:build !oruby_pure
-
 package socket
 
 import (

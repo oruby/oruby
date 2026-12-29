@@ -26,8 +26,11 @@ type rubyThread struct {
 	// timeouts are its Timeout.timeout deadlines while another thread runs
 	timeouts []timeoutEntry
 	turn     chan struct{}
-	wait     *threadWait
-	result   Value
+	// wake is signalled by Thread#kill and #raise from another thread, for Go
+	// code that waits (SignalWake); the main thread's is signalState.wake
+	wake   chan struct{}
+	wait   *threadWait
+	result Value
 	// start holds the block, arguments and keywords the thread runs, as GC
 	// roots until its frame holds them (it may wait for its turn across a GC)
 	start []Value
@@ -402,6 +405,7 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 		if t == mrb.c.thread {
 			return mrb.RaiseError(mrb.checkThreadStop())
 		}
+		mrb.interruptThread(t)
 		return self
 	}
 	threadCls.DefineMethodV("kill", stop, ArgsNone())
@@ -434,6 +438,7 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 			return mrb.RaiseError(err)
 		}
 		t.raised = err
+		mrb.interruptThread(t)
 		return nilValue
 	}, ArgsAny())
 	threadCls.DefineMethodV("name", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@__name") }, ArgsNone())
@@ -507,7 +512,7 @@ func threadStart(mrb *MrbState, self Value) Value {
 	c := newContext()
 	fiber := mrb.allocObject(mrb.ClassGet("Fiber")).fiber()
 	fiber.cxt, fiber.status, fiber.blocking, fiber.storage = c, FiberRunning, true, storage
-	t := &rubyThread{obj: self, fiber: fiber, turn: make(chan struct{}), stack: fiberStack{context: c}}
+	t := &rubyThread{obj: self, fiber: fiber, turn: make(chan struct{}), wake: make(chan struct{}, 1), stack: fiberStack{context: c}}
 	c.fib, c.thread, fiber.thread = fiber, t, t
 	mrb.DataSetInterface(self, t)
 	s := &mrb.threads
@@ -909,6 +914,19 @@ func (mrb *MrbState) blockingUntil(fn func(), deadline time.Time) {
 	fn()
 }
 
+// interruptThread wakes t from a wait in Go code (SignalWake), for it to see
+// its stop or raised.
+func (mrb *MrbState) interruptThread(t *rubyThread) {
+	wake := t.wake
+	if t == mrb.threads.main {
+		wake = mrb.threads.sig.wake
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
 func (mrb *MrbState) checkThreadStop() error {
 	if t := mrb.c.thread; t != nil && t.stop {
 		if mrb.threads.closing {
@@ -931,6 +949,7 @@ func (mrb *MrbState) closeThreads() {
 	for _, t := range s.live {
 		if t != s.main {
 			t.stop = true
+			mrb.interruptThread(t)
 		}
 	}
 	for len(s.live) > 1 {

@@ -1,0 +1,35 @@
+accept killed: nil
+accept raise: [ArgumentError, "hey"]
+accept timeout: Timeout::Error: execution expired
+gets killed: nil
+readpartial raise: [ArgumentError, "hey"]
+recv raise: [ArgumentError, "hey"]
+nothing lost: "ok"
+two on one server: [nil, TCPSocket, nil]
+closed while accepting: [IOError, "stream closed in another thread"]
+closed while receiving: [IOError, "stream closed in another thread"]
+tcp refused: Errno::ECONNREFUSED: Connection refused - connect(2) for "127.0.0.1" port N
+tcp in use: Errno::EADDRINUSE: Address already in use - bind(2) for "127.0.0.1" port N
+connect: Errno::ECONNREFUSED: Connection refused - connect(2) for 127.0.0.1:N
+Socket.tcp: Errno::ECONNREFUSED: Connection refused - connect(2) for 127.0.0.1:N
+unix: Errno::ENOENT: No such file or directory - connect(2) for /nonexistent/s
+connect timeout: IO::TimeoutError: user specified timeout for 192.0.2.1:80
+open timeout: IO::TimeoutError: user specified timeout for 192.0.2.1:80
+accept_nonblock: IO::EAGAINWaitReadable: Resource temporarily unavailable - accept(2) would block
+recv_nonblock: IO::EAGAINWaitReadable: Resource temporarily unavailable - recvfrom(2) would block
+recvmsg_nonblock: IO::EAGAINWaitReadable: Resource temporarily unavailable - recvmsg(2) would block
+not connected: Errno::ENOTCONN: Socket is not connected - getpeername(2)
+no service: Socket::ResolutionError: getaddrinfo: nodename nor servname provided, or not known
+gets: "l1\n"
+gets chomp: "l2"
+gets limit: "l3"
+gets paragraph: "para\n\n"
+readline paragraph: "x,yz"
+gets separator: nil
+gets nil: NoMethodError: undefined method 'encoding' for nil
+gets end: nil
+recvfrom end: nil
+peek: ["ab", ["abc", ["AF_UNIX", ""]], "abc"]
+addrinfo: [#<Addrinfo: 127.0.0.1:53 UDP>, #<Addrinfo: /tmp/s SOCK_STREAM>, "127.0.0.1"]
+option: Socket::Option
+udp: "dgram"

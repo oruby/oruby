@@ -1,4 +1,4 @@
-//go:build (darwin || linux || freebsd) && !oruby_pure
+//go:build darwin || linux || freebsd
 
 package socket
 

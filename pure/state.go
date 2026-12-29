@@ -145,6 +145,9 @@ type MrbState struct {
 	symLabel         MrbSym
 
 	features map[string]interface{}
+	// loading: the thread running the file of a feature, from its require to
+	// its end (loadFeature)
+	loading map[string]*rubyThread
 
 	// classSerial hands out RClass.serial values (methodsChanged).
 	classSerial uint32

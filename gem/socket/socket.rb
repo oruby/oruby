@@ -74,10 +74,19 @@ class Socket < BasicSocket
     __const_lookup(v, pre, "socket option")
   end
 
+  # the address an error message names: a sockaddr, or host and port as given
+  def self.__for(sa)
+    Addrinfo.new(sa).inspect_sockaddr
+  end
+
+  def self.__for_host(host, port)
+    "#{host.inspect} port #{port}"
+  end
+
   def self.__shut(v)
     v = 2 if v.nil?
     v = v.to_str if !v.is_a?(Integer) && !v.is_a?(Symbol) && v.respond_to?(:to_str)
-    __const_lookup(v, %w[SHUT_], "shutdown how")
+    __const_lookup(v, %w[SHUT_], "shutdown argument")
   end
 
   def self.__family_name(fam)
@@ -158,6 +167,7 @@ class BasicSocket < IO
   def __init_socket
     @do_not_reverse_lookup = BasicSocket.do_not_reverse_lookup
     self.sync = true rescue nil
+    binmode # what is read is BINARY
     self
   end
 
@@ -186,9 +196,9 @@ class BasicSocket < IO
     res
   end
 
-  def gets(*args)
+  def gets(*args, **kw)
     __check_readable
-    super
+    super(*args, **kw)
   end
 
   def read_nonblock(len, buf = nil, exception: true)
@@ -404,12 +414,12 @@ class BasicSocket < IO
 
   def recvmsg(maxlen = nil, flags = 0, maxcontrol = nil, scm_rights: false)
     __check_readable
-    __msg_result(Socket.__recv(__fd, maxlen || 65536, flags || 0, false))
+    __msg_result(Socket.__recv(__fd, maxlen || 65536, flags || 0, false, "recvmsg(2)"))
   end
 
   def recvmsg_nonblock(maxlen = nil, flags = 0, maxcontrol = nil, scm_rights: false, exception: true)
     begin
-      res = Socket.__recv(__fd, maxlen || 65536, (flags || 0) | Socket::MSG_DONTWAIT, true)
+      res = Socket.__recv(__fd, maxlen || 65536, (flags || 0) | Socket::MSG_DONTWAIT, true, "recvmsg(2)")
     rescue IO::WaitReadable => __exc
       raise __exc if exception
       return :wait_readable
@@ -418,11 +428,16 @@ class BasicSocket < IO
   end
 
   def sendmsg(mesg, flags = 0, dest = nil, *controls)
-    send(mesg, flags, dest)
+    __sendmsg(mesg, flags, dest)
+  end
+
+  def __sendmsg(mesg, flags, dest)
+    dest = Socket.__sockaddr(dest) if dest
+    Socket.__send(__fd, Socket.__str(mesg), flags || 0, dest, "sendmsg(2)")
   end
 
   def sendmsg_nonblock(mesg, flags = 0, dest = nil, *controls, exception: true)
-    send(mesg, (flags || 0) | Socket::MSG_DONTWAIT, dest)
+    __sendmsg(mesg, (flags || 0) | Socket::MSG_DONTWAIT, dest)
   rescue IO::WaitWritable => __exc
     raise __exc if exception
     :wait_writable
@@ -498,6 +513,7 @@ class TCPSocket < IPSocket
 
   def initialize(host, port, local_host = nil, local_port = nil, connect_timeout: nil, resolv_timeout: nil, open_timeout: nil, fast_fallback: nil)
     connect_timeout ||= open_timeout
+    desc = Socket.__for_host(host, port)
     host = "localhost" if host.nil?
     infos = Socket.__getaddrinfo(Socket.__host(host), Socket.__service(port), 0, Socket::SOCK_STREAM, 0, 0)
     local = nil
@@ -513,15 +529,15 @@ class TCPSocket < IPSocket
           l = local.find { |i| i[0] == fam }
           raise Errno::EADDRNOTAVAIL, "local address" unless l
           Socket.__setsockopt(fd, Socket::SOL_SOCKET, Socket::SO_REUSEADDR, [1].pack("i")) if Socket.__reuseaddr?
-          Socket.__bind(fd, l[3])
+          Socket.__bind(fd, l[3], Socket.__for_host(local_host, local_port))
         end
         if (sched = $__oruby_fiber_sched && Fiber.__oruby_sched)
           __wrap_fd(fd)
           wrapped = true
-          __connect_sched(sched, fd, sa, connect_timeout)
+          __connect_sched(sched, fd, sa, connect_timeout, desc)
           return
         end
-        __connect_timeout(fd, sa, connect_timeout)
+        __connect_timeout(fd, sa, connect_timeout, desc)
         __wrap_fd(fd)
         return
       rescue IO::TimeoutError, IOError
@@ -544,27 +560,27 @@ class TCPSocket < IPSocket
 
   # connect(2) of a non-blocking fiber: io_wait(self, READABLE | WRITABLE,
   # timeout) while it is in progress, then its SO_ERROR
-  def __connect_sched(sched, fd, sa, timeout)
-    Socket.__connect(fd, sa, true)
+  def __connect_sched(sched, fd, sa, timeout, desc)
+    Socket.__connect(fd, sa, true, desc)
   rescue IO::WaitWritable
     __oruby_sched_io_wait(sched, IO::READABLE | IO::WRITABLE, timeout, "connect(2)")
     err = Socket.__getsockopt(fd, Socket::SOL_SOCKET, Socket::SO_ERROR).unpack1("i")
-    raise SystemCallError.new("connect(2)", err) if err != 0
+    raise SystemCallError.new("connect(2) for #{desc}", err) if err != 0
   end
 
-  def __connect_timeout(fd, sa, timeout)
+  def __connect_timeout(fd, sa, timeout, desc)
     if timeout.nil?
-      Socket.__connect(fd, sa, false)
+      Socket.__connect(fd, sa, false, desc)
       return
     end
     begin
-      Socket.__connect(fd, sa, true)
+      Socket.__connect(fd, sa, true, desc)
     rescue IO::WaitWritable
       ready = IO.__poll(nil, [fd], nil, (timeout * 1000).ceil)
-      raise IO::TimeoutError, "Connect timed out!" unless ready
+      raise IO::TimeoutError, "user specified timeout for #{Socket.__for(sa)}" unless ready
       err = Socket.__getsockopt(fd, Socket::SOL_SOCKET, Socket::SO_ERROR).unpack1("i")
       if err != 0
-        raise SystemCallError.new("connect(2)", err)
+        raise SystemCallError.new("connect(2) for #{desc}", err)
       end
     end
   end
@@ -585,6 +601,7 @@ class TCPServer < TCPSocket
     end
     host = Socket.__host(host)
     port = Socket.__service(port)
+    desc = Socket.__for_host(host, port)
     host = "0.0.0.0" if host == ""
     infos = Socket.__getaddrinfo(host, port, 0, Socket::SOCK_STREAM, 0, Socket::AI_PASSIVE)
     if host.nil?
@@ -599,7 +616,7 @@ class TCPServer < TCPSocket
         if fam == Socket::AF_INET6 && (host.nil? || host == "")
           Socket.__setsockopt(fd, Socket::IPPROTO_IPV6, Socket::IPV6_V6ONLY, [0].pack("i")) rescue nil
         end
-        Socket.__bind(fd, sa)
+        Socket.__bind(fd, sa, desc)
         Socket.__listen(fd, Socket::SOMAXCONN)
         __wrap_fd(fd)
         return
@@ -655,17 +672,23 @@ class UDPSocket < IPSocket
   end
 
   def bind(host, port)
-    Socket.__bind(__fd, __udp_sockaddr(host, port))
+    Socket.__bind(__fd, __udp_sockaddr(host, port), Socket.__for_host(host, port))
   end
 
   def connect(host, port)
-    Socket.__connect(__fd, __udp_sockaddr(host, port, false), false)
+    Socket.__connect(__fd, __udp_sockaddr(host, port, false), false, Socket.__for_host(host, port))
   end
 
   def send(mesg, flags, host = nil, port = nil)
     mesg = Socket.__str(mesg)
     if port
-      Socket.__send(__fd, mesg, flags || 0, __udp_sockaddr(host, port, false))
+      sa = __udp_sockaddr(host, port, false)
+      begin
+        Socket.__send(__fd, mesg, flags || 0, sa)
+      rescue SystemCallError => e
+        raise if e.is_a?(IO::WaitWritable)
+        raise e.class, "sendto(2) for #{Socket.__for_host(host, port)}"
+      end
     elsif host
       Socket.__send(__fd, mesg, flags || 0, Socket.__sockaddr(host))
     else
@@ -698,7 +721,7 @@ class UNIXSocket < BasicSocket
     raise TypeError, "no implicit conversion of #{path.class} into String" unless path.is_a?(String)
     fd = Socket.__socket(Socket::AF_UNIX, Socket.__socktype(type), 0)
     begin
-      Socket.__connect(fd, Socket.__pack_un(path), false)
+      Socket.__connect(fd, Socket.__pack_un(path), false, path)
     rescue SystemCallError => __exc
       Socket.__close_fd(fd)
       raise __exc
@@ -721,6 +744,7 @@ class UNIXSocket < BasicSocket
 
   def recvfrom(maxlen, flags = 0, outbuf = nil)
     res = Socket.__recv(__fd, maxlen, flags || 0, false)
+    return nil if res[2] == 0 && maxlen > 0 && __socktype == Socket::SOCK_STREAM
     path = res[1] && Socket.__sa_family(res[1]) == Socket::AF_UNIX ? Socket.__unpack_un(res[1]) : ""
     path = "" if path.nil? || @__unnamed
     data = __recv_str(res, outbuf)
@@ -752,7 +776,11 @@ class UNIXServer < UNIXSocket
     raise TypeError, "no implicit conversion of #{path.class} into String" unless path.is_a?(String)
     fd = Socket.__socket(Socket::AF_UNIX, Socket::SOCK_STREAM, 0)
     begin
-      Socket.__bind(fd, Socket.__pack_un(path))
+      begin
+        Socket.__bind(fd, Socket.__pack_un(path))
+      rescue SystemCallError => __exc
+        raise __exc.class, "connect(2) for #{path}" # so in MRI
+      end
       Socket.__listen(fd, Socket::SOMAXCONN)
     rescue SystemCallError => __exc
       Socket.__close_fd(fd)
@@ -818,7 +846,8 @@ class Socket < BasicSocket
   end
 
   def bind(addr)
-    Socket.__bind(__fd, Socket.__sockaddr(addr))
+    sa = Socket.__sockaddr(addr)
+    Socket.__bind(__fd, sa, Socket.__for(sa))
   end
 
   def connect(addr)
@@ -828,19 +857,20 @@ class Socket < BasicSocket
       case connect_nonblock(sa, exception: false)
       when :wait_writable
         unless wait_writable(t)
-          raise IO::TimeoutError, "Connect timed out!"
+          raise IO::TimeoutError, "user specified timeout for #{Socket.__for(sa)}"
         end
         err = getsockopt(Socket::SOL_SOCKET, Socket::SO_ERROR).int
-        raise SystemCallError.new("connect(2)", err) if err != 0
+        raise SystemCallError.new("connect(2) for #{Socket.__for(sa)}", err) if err != 0
       end
       return 0
     end
-    Socket.__connect(__fd, sa, false)
+    Socket.__connect(__fd, sa, false, Socket.__for(sa))
   end
 
   def connect_nonblock(addr, exception: true)
+    sa = Socket.__sockaddr(addr)
     begin
-      Socket.__connect(__fd, Socket.__sockaddr(addr), true)
+      Socket.__connect(__fd, sa, true, Socket.__for(sa))
     rescue IO::WaitWritable => __exc
       raise __exc if exception
       return :wait_writable
@@ -1063,8 +1093,8 @@ class Socket < BasicSocket
           sock = ai.connect(timeout: connect_timeout || open_timeout)
         end
         break
-      rescue IO::TimeoutError
-        last = Errno::ETIMEDOUT.new("user specified timeout")
+      rescue IO::TimeoutError, Errno::ETIMEDOUT => e
+        last = e.is_a?(Errno::ETIMEDOUT) ? e : Errno::ETIMEDOUT.new("user specified timeout for #{ai.inspect_sockaddr}")
       rescue SystemCallError => e
         last = e
       end
@@ -1843,7 +1873,7 @@ class Addrinfo
         case sock.connect_nonblock(self, exception: false)
         when :wait_writable
           unless sock.wait_writable(timeout)
-            raise IO::TimeoutError, "Connect timed out!"
+            raise Errno::ETIMEDOUT, "user specified timeout for #{inspect_sockaddr}"
           end
           err = sock.getsockopt(Socket::SOL_SOCKET, Socket::SO_ERROR).int
           raise SystemCallError.new("connect(2) for #{inspect_sockaddr}", err) if err != 0

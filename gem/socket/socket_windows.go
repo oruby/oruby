@@ -1,5 +1,3 @@
-//go:build !oruby_pure
-
 package socket
 
 import (
@@ -15,6 +13,7 @@ import (
 	"github.com/oruby/oruby"
 	rio "github.com/oruby/oruby/gem/io"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 	"golang.org/x/sys/windows"
 )
 
@@ -96,13 +95,13 @@ func sysSocket(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	a := mrb.GetArgs().Slice()
 	h, err := newSocket(int(a[0].Int64()), int(a[1].Int64()), int(a[2].Int64()))
 	if err != nil {
-		return sysErr(mrb, err, "")
+		return sysErr(mrb, err, "", "socket(2)")
 	}
 	if err := rio.SocketSetNonblock(uintptr(h), true); err != nil {
 		syscall.Closesocket(h)
-		return sysErr(mrb, wsaErr(err), "")
+		return sysErr(mrb, wsaErr(err), "", "socket(2)")
 	}
-	return mrb.FixnumValue(int(h))
+	return rt.Integer(int(h))
 }
 
 func sysBind(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
@@ -112,9 +111,9 @@ func sysBind(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		return exc
 	}
 	if err := syscall.Bind(hnd(fdArg(a[0])), sa); err != nil {
-		return sysErr(mrb, wsaErr(err), "")
+		return sysErr(mrb, wsaErr(err), "", callFor("bind(2)", a, 2))
 	}
-	return mrb.FixnumValue(0)
+	return rt.Integer(0)
 }
 
 func sysConnect(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
@@ -127,7 +126,7 @@ func sysConnect(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	fd := fdArg(a[0])
 	err := wsaErr(syscall.Connect(hnd(fd), sa))
 	if err == nil {
-		return mrb.FixnumValue(0)
+		return rt.Integer(0)
 	}
 	// a non-blocking connect under way is WSAEWOULDBLOCK, and asked again
 	// WSAEALREADY or (older Windows) WSAEINVAL, as MRI's rb_w32_connect sees
@@ -135,22 +134,22 @@ func sysConnect(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		err = syscall.EINPROGRESS
 	}
 	if nonblock {
-		return sysErr(mrb, err, "w")
+		return sysErr(mrb, err, "w", callFor("connect(2)", a, 3))
 	}
 	if errors.Is(err, syscall.EINPROGRESS) || errors.Is(err, syscall.EALREADY) {
 		if err := waitFd(mrb, fd, true); err != nil {
-			return sysErr(mrb, err, "")
+			return sysErr(mrb, err, "", callFor("connect(2)", a, 3))
 		}
 		n, gerr := getsockoptInt(hnd(fd), syscall.SOL_SOCKET, 0x1007 /* SO_ERROR */)
 		if gerr != nil {
-			return sysErr(mrb, wsaErr(gerr), "")
+			return sysErr(mrb, wsaErr(gerr), "", callFor("connect(2)", a, 3))
 		}
 		if n != 0 {
-			return sysErr(mrb, wsaErr(syscall.Errno(n)), "")
+			return sysErr(mrb, wsaErr(syscall.Errno(n)), "", callFor("connect(2)", a, 3))
 		}
-		return mrb.FixnumValue(0)
+		return rt.Integer(0)
 	}
-	return sysErr(mrb, err, "")
+	return sysErr(mrb, err, "", callFor("connect(2)", a, 3))
 }
 
 func getsockoptInt(h syscall.Handle, level, opt int) (int, error) {
@@ -163,9 +162,9 @@ func getsockoptInt(h syscall.Handle, level, opt int) (int, error) {
 func sysListen(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	a := mrb.GetArgs().Slice()
 	if err := syscall.Listen(hnd(fdArg(a[0])), int(a[1].Int64())); err != nil {
-		return sysErr(mrb, wsaErr(err), "")
+		return sysErr(mrb, wsaErr(err), "", "listen(2)")
 	}
-	return mrb.FixnumValue(0)
+	return rt.Integer(0)
 }
 
 // rawSockaddr: the address recvfrom or accept filled in (nil: none)
@@ -206,14 +205,14 @@ func sysAccept(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 			}
 			if isAgain(err) && !a[1].Bool() {
 				if werr := waitFd(mrb, fd, false); werr != nil {
-					return sysErr(mrb, werr, "")
+					return sysErr(mrb, werr, "", "accept(2)")
 				}
 				continue
 			}
 			if a[1].Bool() {
-				return sysErr(mrb, err, "r")
+				return sysErr(mrb, err, "r", "accept(2)")
 			}
-			return sysErr(mrb, err, "")
+			return sysErr(mrb, err, "", "accept(2)")
 		}
 		_ = windows.SetHandleInformation(windows.Handle(nh), windows.HANDLE_FLAG_INHERIT, 0)
 		_ = rio.SocketSetNonblock(nh, true)
@@ -242,7 +241,7 @@ func sysGetsockname(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		}
 	}
 	if err != nil {
-		return sysErr(mrb, wsaErr(err), "")
+		return sysErr(mrb, wsaErr(err), "", "getsockname(2)")
 	}
 	return binStr(mrb, sockaddrToBytes(unixName(sa)))
 }
@@ -266,7 +265,7 @@ func unbound(h syscall.Handle) bool {
 func sysGetpeername(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	sa, err := syscall.Getpeername(hnd(fdArg(mrb.GetArgsFirst())))
 	if err != nil {
-		return sysErr(mrb, wsaErr(err), "")
+		return sysErr(mrb, wsaErr(err), "", "getpeername(2)")
 	}
 	return binStr(mrb, sockaddrToBytes(unixName(sa)))
 }
@@ -282,9 +281,9 @@ func sysSetsockopt(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		p = &data[0]
 	}
 	if err := syscall.Setsockopt(hnd(fdArg(a[0])), int32(a[1].Int64()), int32(a[2].Int64()), p, int32(len(data))); err != nil {
-		return sysErr(mrb, wsaErr(err), "")
+		return sysErr(mrb, wsaErr(err), "", "setsockopt(2)")
 	}
-	return mrb.FixnumValue(0)
+	return rt.Integer(0)
 }
 
 func sysGetsockopt(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
@@ -292,7 +291,7 @@ func sysGetsockopt(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	buf := make([]byte, 256)
 	l := int32(len(buf))
 	if err := syscall.Getsockopt(hnd(fdArg(a[0])), int32(a[1].Int64()), int32(a[2].Int64()), &buf[0], &l); err != nil {
-		return sysErr(mrb, wsaErr(err), "")
+		return sysErr(mrb, wsaErr(err), "", "getsockopt(2)")
 	}
 	return binStr(mrb, buf[:l])
 }
@@ -300,9 +299,9 @@ func sysGetsockopt(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 func sysShutdown(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	a := mrb.GetArgs().Slice()
 	if err := syscall.Shutdown(hnd(fdArg(a[0])), int(a[1].Int64())); err != nil {
-		return sysErr(mrb, wsaErr(err), "")
+		return sysErr(mrb, wsaErr(err), "", "shutdown(2)")
 	}
-	return mrb.FixnumValue(0)
+	return rt.Integer(0)
 }
 
 // send(fd, data, flags, dest_sockaddr_or_nil)
@@ -339,13 +338,13 @@ func sysSend(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 			}
 			if isAgain(err) && !dontwait {
 				if werr := waitFd(mrb, fd, true); werr != nil {
-					return sysErr(mrb, werr, "")
+					return sysErr(mrb, werr, "", sendCall(a))
 				}
 				continue
 			}
-			return sysErr(mrb, err, "w")
+			return sysErr(mrb, err, "w", sendCall(a))
 		}
-		return mrb.FixnumValue(n)
+		return rt.Integer(n)
 	}
 }
 
@@ -381,7 +380,7 @@ func sysRecv(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		if errors.Is(err, windows.WSAEINVAL) && !a[3].Bool() && unbound(hnd(fd)) {
 			// nothing can reach an unbound socket: POSIX recv waits
 			if werr := waitUnbound(mrb, hnd(fd)); werr != nil {
-				return sysErr(mrb, werr, "")
+				return sysErr(mrb, werr, "", recvCall(a))
 			}
 			continue
 		}
@@ -392,14 +391,14 @@ func sysRecv(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 			}
 			if isAgain(err) && !a[3].Bool() {
 				if werr := waitFd(mrb, fd, false); werr != nil {
-					return sysErr(mrb, werr, "")
+					return sysErr(mrb, werr, "", recvCall(a))
 				}
 				continue
 			}
 			if a[3].Bool() {
-				return sysErr(mrb, err, "r")
+				return sysErr(mrb, err, "r", recvCall(a))
 			}
-			return sysErr(mrb, err, "")
+			return sysErr(mrb, err, "", recvCall(a))
 		}
 		from := rawSockaddr(&rsa)
 		if u, ok := from.(*syscall.SockaddrUnix); from == nil || ok && u.Name == "" {
@@ -452,7 +451,7 @@ func sysSocketpair(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		fds, err = streamPair(family, typ, proto)
 	}
 	if err != nil {
-		return sysErr(mrb, wsaErr(err), "")
+		return sysErr(mrb, wsaErr(err), "", "socketpair(2)")
 	}
 	for _, h := range fds {
 		_ = rio.SocketSetNonblock(uintptr(h), true)
@@ -576,6 +575,6 @@ func servicesFile() string {
 // defines no Socket::AncillaryData there
 func platformInit(mrb *oruby.MrbState, sock oruby.RClass) {
 	if sock.ConstDefinedAt("AncillaryData") {
-		mrb.ConstRemove(sock.Value(), mrb.Intern("AncillaryData"))
+		_, _ = rt.Funcall(mrb, sock.Value(), "remove_const", mrb.SymbolValue(mrb.Intern("AncillaryData")))
 	}
 }

@@ -177,6 +177,10 @@ func (mrb *MrbState) initErrno() {
 		if e := self.exc(); e.hasErrno {
 			return IntValue(e.errno)
 		}
+		// raised by Go code, without initialize: its class's
+		if n := mrb.constGetOpt(mrb.ClassOf(self), mrb.Intern("Errno")); n.IsInt() {
+			return n
+		}
 		return nilValue
 	}, ArgsNone())
 	// SystemCallError.new(msg, errno): an instance of errno's class (MRI

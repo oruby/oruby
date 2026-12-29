@@ -311,7 +311,7 @@ func popenStart(mrb *pure.MrbState, self pure.Value, statusCls *pure.RClass) (pu
 		}
 		return fail(err)
 	}
-	err = spec.cmd.Start()
+	err = spec.start()
 	spec.close()
 	if err != nil {
 		mrb.GVSet(mrb.Intern("$?"), processStatus(mrb, statusCls, 0, exitedWith(127)))

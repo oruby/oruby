@@ -96,7 +96,15 @@ func init() {
 			// number or "-NAME" signals the process groups (MRI)
 			var sig syscall.Signal
 			group := false
-			switch v := args[0]; {
+			name0 := args[0]
+			if !name0.IsInt() && !name0.IsSym() && !name0.IsString() && mrb.RespondTo(name0, mrb.Intern("to_str")) {
+				s, err := mrb.Funcall(name0, "to_str")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				name0 = s
+			}
+			switch v := name0; {
 			case v.IsInt():
 				n := v.Int()
 				if n < 0 {
@@ -122,10 +130,11 @@ func init() {
 			}
 			sent := 0
 			for _, p := range args[1:] {
-				if !p.IsInt() {
-					return mrb.Raise(mrb.ETypeError(), "no implicit conversion into Integer")
+				n, err := rb.Int(mrb, p)
+				if err != nil {
+					return rb.TypeError(mrb, err)
 				}
-				pid := int(p.Int())
+				pid := int(n)
 				if group {
 					pid = -pid
 				}
@@ -193,7 +202,15 @@ func init() {
 			completion := make(chan waitResult, 1)
 			body := mrb.ProcNewCFunc(func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 				var result waitResult
-				mrb.Blocking(func() { result = <-completion })
+				for wake, waiting := mrb.SignalWake(), true; waiting; {
+					mrb.Blocking(func() {
+						select {
+						case result = <-completion:
+							waiting = false
+						case <-wake: // Thread#kill or #raise: Blocking raises
+						}
+					})
+				}
 				if errors.Is(result.err, syscall.ECHILD) {
 					return mrb.NilValue()
 				}

@@ -3,6 +3,7 @@
 package file
 
 import (
+	"context"
 	_ "embed"
 	"time"
 
@@ -33,9 +34,15 @@ func evalFileHelper(mrb *rt.MrbState, name string, _ string) error {
 	return nil
 }
 
-func waitFlock(_ *rt.MrbState, d time.Duration) error {
-	time.Sleep(d)
-	return nil
+// waitFlock waits d, while other threads run (Windows' flock)
+func waitFlock(mrb *rt.MrbState, d time.Duration) error {
+	rt.BlockingCtx(mrb, func(ctx context.Context) {
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+		}
+	})
+	return rt.Interrupted(mrb)
 }
 
 func atExit(mrb *rt.MrbState, handler rt.RProc) { mrb.AtExit(handler) }

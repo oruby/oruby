@@ -29,6 +29,16 @@ type execSpec struct {
 	name      string // the program, for error messages
 	exception bool
 	closers   []io.Closer
+	// closeOthers is close_others: true
+	closeOthers bool
+}
+
+// start starts the command.
+func (s *execSpec) start() error {
+	if s.closeOthers {
+		defer closeOthers(nil)()
+	}
+	return s.cmd.Start()
 }
 
 func (s *execSpec) close() {
@@ -136,7 +146,12 @@ func parseExecWith(mrb *pure.MrbState, args []pure.Value, base execBase) (*execS
 					spec.closers = append(spec.closers, f)
 				}
 				for _, fd := range targets {
-					if fromChild[fd] = child; child == 0 {
+					if fd > 2 && child != 0 {
+						spec.close()
+						return nil, pure.EArgumentError("wrong exec redirect action")
+					} else if fd > 2 {
+						setStream(cmd, fd, f)
+					} else if fromChild[fd] = child; child == 0 {
 						setStream(cmd, fd, f)
 					}
 				}
@@ -165,7 +180,9 @@ func parseExecWith(mrb *pure.MrbState, args []pure.Value, base execBase) (*execS
 					setPgroup(cmd, 0)
 				}
 			case "close_others":
-				// os/exec passes the child only its stdio and ExtraFiles
+				// ours are close-on-exec: this is for one that a program
+				// inherited or opened to its children (close_on_exec = false)
+				spec.closeOthers = v.Truthy()
 			default:
 				spec.close()
 				return nil, pure.EArgumentError("wrong exec option symbol: %s", key)
@@ -201,10 +218,16 @@ func parseExecWith(mrb *pure.MrbState, args []pure.Value, base execBase) (*execS
 	return spec, nil
 }
 
-// setStream gives the child f as its descriptor fd (0 to 2); a nil f leaves
-// it unset (a nil interface, not a nil *os.File): the child gets /dev/null.
+// setStream gives the child f as its descriptor fd; a nil f leaves a
+// standard stream unset (a nil interface, not a nil *os.File), so that the
+// child gets /dev/null, and another one closed.
 func setStream(cmd *exec.Cmd, fd int, f *os.File) {
 	switch {
+	case fd > 2:
+		for len(cmd.ExtraFiles) <= fd-3 {
+			cmd.ExtraFiles = append(cmd.ExtraFiles, nil)
+		}
+		cmd.ExtraFiles[fd-3] = f
 	case fd == 0 && f == nil:
 		cmd.Stdin = nil
 	case fd == 0:
@@ -266,7 +289,7 @@ func redirectTargets(mrb *pure.MrbState, k pure.Value) (fds []int, isStream bool
 			}
 			return nil, false, pure.EArgumentError("wrong exec redirect action")
 		}
-		if fd > 2 {
+		if fd > 2 && runtime.GOOS == "windows" { // no ExtraFiles there
 			return nil, false, pure.EArgumentError("redirecting file descriptor %d is not supported", fd)
 		}
 		fds = append(fds, fd)
@@ -366,7 +389,7 @@ func removeEnv(env []string, name string) []string {
 // starting.
 func runExec(mrb *pure.MrbState, statusCls *pure.RClass, spec *execSpec) (waitStatus, error) {
 	defer spec.close()
-	if err := spec.cmd.Start(); err != nil {
+	if err := spec.start(); err != nil {
 		// as MRI: a command that cannot run leaves $? at exit 127
 		mrb.GVSet(mrb.Intern("$?"), processStatus(mrb, statusCls, 0, exitedWith(127)))
 		return 0, err
@@ -462,7 +485,7 @@ func initExec(mrb *pure.MrbState, statusCls *pure.RClass) {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		err = spec.cmd.Start()
+		err = spec.start()
 		spec.close() // the child has its own copies
 		if err != nil {
 			name := spec.name

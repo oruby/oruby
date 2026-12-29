@@ -524,8 +524,8 @@ func (mrb *MrbState) initKernel() {
 	}, ArgsArg(2, 1))
 	requireFile := func(mrb *MrbState, req, relDir string) (bool, error) {
 		if relDir == "" {
-			if _, ok := mrb.features[req]; ok {
-				return false, nil
+			if loaded, err := mrb.featureLoaded(req); loaded || err != nil {
+				return false, err
 			}
 			if req == "nokogiri" && mrb.ClassDefined("Nokogiri") {
 				mrb.features[req] = struct{}{}
@@ -537,22 +537,26 @@ func (mrb *MrbState) initKernel() {
 			tryFile := func(p string) (bool, error, bool) {
 				if st, err := os.Stat(p); err == nil && !st.IsDir() {
 					abs, _ := filepath.Abs(p)
-					if _, ok := mrb.features[abs]; ok {
-						return false, nil, true
-					}
-					mrb.features[abs] = struct{}{}
-					if relDir == "" {
-						mrb.features[req] = struct{}{}
+					if loaded, err := mrb.featureLoaded(abs); loaded || err != nil {
+						return false, err, true
 					}
 					src, err := os.ReadFile(abs)
 					if err != nil {
 						return false, err, true
 					}
+					names := []string{abs}
+					if relDir == "" {
+						names = append(names, req)
+					}
+					err = mrb.loadFeature(names, func() error {
+						_, err := mrb.EvalString(string(src), abs, 1, mrb.topSelf, mrb.objectClass)
+						return err
+					})
+					if err != nil {
+						return false, err, true
+					}
 					if lf := mrb.GetGV("$LOADED_FEATURES"); lf.Type() == MrbTTArray {
 						mrb.AryPush(lf, mrb.StrNew(abs))
-					}
-					if _, err := mrb.EvalString(string(src), abs, 1, mrb.topSelf, mrb.objectClass); err != nil {
-						return false, err, true
 					}
 					return true, nil, true
 				}
@@ -2294,7 +2298,9 @@ func collectAllCallerFrames(mrb *MrbState) []rubySourceFrame {
 		}
 		frames = append(frames, f)
 	}
-	if !compiledRoot(items) && c.ci >= 0 && (c.cis[0].proc == nil || c.cis[0].proc.irep == nil) {
+	frames = hideInternalFrames(frames)
+	// a thread or fiber starts at its block, not in <main>
+	if c == mrb.rootC && !compiledRoot(items) && c.ci >= 0 && (c.cis[0].proc == nil || c.cis[0].proc.irep == nil) {
 		wd, _ := os.Getwd()
 		frames = append(frames, rubySourceFrame{file: filepath.Join(wd, "app.rb"), line: 1, label: "<main>"})
 	}
@@ -2358,6 +2364,19 @@ func collectCallerFramesBounded(mrb *MrbState, start, length int, hasLen bool) [
 			if !ok {
 				continue
 			}
+			if internalFrame(f) { // see hideInternalFrames
+				j, next := i-1, rubySourceFrame{}
+				for ; j >= 0; j-- {
+					if next, ok = mrb.vmSourceFrame(j); ok {
+						break
+					}
+				}
+				if j >= 0 && internalFrame(next) {
+					continue
+				} else if j >= 0 {
+					f.file, f.line = next.file, next.line
+				}
+			}
 			if idx >= start {
 				if frames == nil {
 					frames = make([]rubySourceFrame, 0, capHint)
@@ -2375,7 +2394,7 @@ func collectCallerFramesBounded(mrb *MrbState, start, length int, hasLen bool) [
 				return frames
 			}
 		}
-		if c.ci >= 0 && (c.cis[0].proc == nil || c.cis[0].proc.irep == nil) {
+		if c == mrb.rootC && c.ci >= 0 && (c.cis[0].proc == nil || c.cis[0].proc.irep == nil) {
 			if idx >= start && (limit < 0 || idx < limit) {
 				wd, _ := os.Getwd()
 				frames = append(frames, rubySourceFrame{file: filepath.Join(wd, "app.rb"), line: 1, label: "<main>"})
