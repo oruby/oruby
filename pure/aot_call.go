@@ -136,13 +136,13 @@ func (mrb *MrbState) aotCallGoBlock(fn MrbFuncV, recv Value, mid MrbSym, args []
 
 // aotCallGo calls Go method fn frameless with args (in the argument buffer
 // or the caller's own slice).
-func (mrb *MrbState) aotCallGo(fn MrbFuncV, recv Value, args []Value) (Value, error) {
+func (mrb *MrbState) aotCallGo(fn MrbFuncV, recv Value, mid MrbSym, args []Value) (Value, error) {
 	if opStatEnabled {
 		opStatPaths[pathCallGo]++
 	}
 	c := mrb.c
 	saved := mrb.fl
-	mrb.fl = framelessCall{c: c, ci: c.ci, args: args, active: true}
+	mrb.fl = framelessCall{c: c, ci: c.ci, args: args, mid: mid, active: true}
 	res := mrb.callGo(fn, recv)
 	mrb.fl = saved
 	if mrb.exc != nil {
@@ -803,7 +803,7 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 			}
 		}
 		if e.goArgc&1 != 0 {
-			return mrb.aotCallGo(e.m.Func, recv, nil)
+			return mrb.aotCallGo(e.m.Func, recv, mid, nil)
 		}
 
 	}
@@ -1080,7 +1080,7 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 		if e.goArgc&2 != 0 {
 			st := mrb.aot
 			args, n := st.aotArgs(a)
-			res, err := mrb.aotCallGo(e.m.Func, recv, args)
+			res, err := mrb.aotCallGo(e.m.Func, recv, mid, args)
 			st.release(n)
 			return res, err
 		}
@@ -1181,7 +1181,7 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 		}
 		if e.goArgc&4 != 0 {
 			args, n := st.aotArgs(a, b)
-			res, err := mrb.aotCallGo(e.m.Func, recv, args)
+			res, err := mrb.aotCallGo(e.m.Func, recv, mid, args)
 			st.release(n)
 			return res, err
 		}
@@ -1313,7 +1313,7 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 				if opStatEnabled {
 					opStatPaths[pathInvGo]++
 				}
-				return mrb.aotCallGo(m.Func, recv, args)
+				return mrb.aotCallGo(m.Func, recv, mid, args)
 			}
 		} else if blk.Type() == MrbTTProc && blk.proc().aot != nil && m.framelessBlock() {
 			if opStatEnabled {
@@ -2238,7 +2238,7 @@ func (mrb *MrbState) AotSuperForwarded(self Value, cx *AotCtx, stack []Value, b 
 						return mrb.aotInvokeSuperFast(self, cx.Mid, m, found, am, m1, a[0], a[1], blk)
 					}
 					if m.frameless() && blk.IsNil() && aspecFits(m.Aspec, m1) {
-						return mrb.aotCallGo(m.Func, self, append([]Value(nil), stack[1:1+m1]...))
+						return mrb.aotCallGo(m.Func, self, cx.Mid, append([]Value(nil), stack[1:1+m1]...))
 					}
 				}
 			}

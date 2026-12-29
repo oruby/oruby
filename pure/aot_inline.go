@@ -226,11 +226,11 @@ func (mrb *MrbState) arefOK(slot AotIdxSlot, id *uint32, recv Value) bool {
 // and the shape the site last saw (AotAttr0IC, which the caller goes on to).
 func (o *RObject) AotAttr(mrb *MrbState, ic *AotIC) (Value, bool) {
 	c := ic.cls
-	if o.shapeID != ic.attrShape || c == nil || o.classID != uint32(c.val>>8) || c.serial != ic.serial {
+	if o.shapeID != ic.attrShape || o.shapeID == 0 || c == nil || o.classID != uint32(c.val>>8) || c.serial != ic.serial {
 		return 0, false
 	}
 	if o.extIdx == 0 {
-		return o.slots[ic.attrIdx&(objInlineCap-1)], o.shapeID != 0
+		return o.slots[ic.attrIdx&(objInlineCap-1)], true
 	}
 	return mrb.objIVExt[o.extIdx][ic.attrIdx], true
 }

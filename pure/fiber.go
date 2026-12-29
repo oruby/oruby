@@ -61,6 +61,7 @@ type fiberStack struct {
 	aotDepth    int
 	aotDisabled int
 	aotArgs     []Value
+	aotStrict   []aotStrictFrame // its running lambdas: another's return is not to them
 	// errinfo is $!, which MRI keeps per thread and fiber (ec->errinfo)
 	errinfo Value
 	// arena is the GC arena: each fiber has its own, as each thread does
@@ -78,7 +79,7 @@ func (mrb *MrbState) fiberStack() fiberStack {
 	if aot := mrb.aot; aot != nil {
 		s.aotScope, s.aotPrivate, s.aotPublic = aot.scope, aot.scopePrivate, aot.defPublic
 		s.aotDepth, s.aotDisabled = aot.depth, aot.intDisabled
-		s.aotArgs = aot.argBuf
+		s.aotArgs, s.aotStrict = aot.argBuf, aot.directStrict
 	}
 	return s
 }
@@ -118,7 +119,7 @@ func (mrb *MrbState) setFiberStack(s fiberStack) {
 	if aot := mrb.aot; aot != nil {
 		aot.scope, aot.scopePrivate, aot.defPublic = s.aotScope, s.aotPrivate, s.aotPublic
 		aot.depth, aot.intDisabled = s.aotDepth, s.aotDisabled
-		aot.argBuf = s.aotArgs
+		aot.argBuf, aot.directStrict = s.aotArgs, s.aotStrict
 	}
 }
 

@@ -5104,6 +5104,10 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		e.w("\t{\n\t\t_sc := mrb.AotScopePush(r[%d], false)\n\t\tr[%d], err = %s(mrb, r[%d], nil, mrb.NilValue(), mrb.AotClassCtx(cx, r[%d]), nil)\n\t\tmrb.AotScopePop(_sc)\n\t}\n\t%s\n", a, a, e.childFn(ins.B), a, a, e.errChk(idx))
 
 	case OpEXCEPT:
+		// the exception is taken: err must not hold it on, as code that does
+		// its work without a call (an inlined each, an attribute) leaves err
+		// alone and is followed by the check of it
+		e.w("\terr = nil\n")
 		if e.unwind {
 			e.w("\tif _uwk != 0 {\n\t\t_pk%[1]d, _pt%[1]d, _pv%[1]d = _uwk, _uwt, _uwv\n\t\t_uwk = 0\n\t\tr[%[1]d] = oruby.AotPending\n\t} else {\n\t\tr[%[1]d] = mrb.AotExcept()\n\t}\n", a)
 		} else {

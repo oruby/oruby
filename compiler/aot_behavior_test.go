@@ -1821,3 +1821,116 @@ false
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// TestAOTInlinedAfterRescue: an inlined each, map, times and so on in a
+// rescue, which make no call that would clear the rescued error, returned nil.
+func TestAOTInlinedAfterRescue(t *testing.T) {
+	got := strings.TrimSpace(aotRun(t, `class Holder
+  attr_reader :list, :name
+  def initialize; @list = [1, 2, 3]; @name = "n"; end
+  def attr_after(o)
+    raise "x"
+  rescue => e
+    i = 0
+    while i < 2
+      n = o.name
+      i += 1
+    end
+    n
+  end
+  def attr_ensure(o)
+    r = nil
+    begin
+      raise "x"
+    rescue => e
+      while r.nil?
+        r = o.name
+      end
+      raise e
+    end
+  end
+  def each_after
+    raise "x"
+  rescue
+    s = 0
+    @list.each { |x| s += x }
+    s
+  end
+  def map_after
+    raise "x"
+  rescue
+    @list.map { |x| x * 2 }
+  end
+  def select_after
+    raise "x"
+  rescue
+    @list.select { |x| x > 1 }
+  end
+  def times_after
+    raise "x"
+  rescue
+    s = 0
+    3.times { |x| s += x }
+    s
+  end
+  def inject_after
+    raise "x"
+  rescue
+    @list.inject(0) { |a, x| a + x }
+  end
+  def ensured
+    out = []
+    begin
+      begin
+        raise "x"
+      ensure
+        @list.each { |x| out << x }
+      end
+    rescue => e
+      out << e.message
+    end
+    out
+  end
+  def retried(n = 0)
+    raise "x" if (n += 1) < 3
+    @list.map { |x| x + n }
+  rescue
+    @list.each { |x| x }
+    retry
+  end
+end
+h = Holder.new
+3.times do
+  p h.attr_after(h), (h.attr_ensure(h) rescue $!.message)
+  p h.each_after, h.map_after, h.select_after, h.times_after, h.inject_after, h.ensured
+end
+`, 0))
+	want := strings.TrimSpace(`"n"
+"x"
+6
+[2, 4, 6]
+[2, 3]
+3
+6
+[1, 2, 3, "x"]
+"n"
+"x"
+6
+[2, 4, 6]
+[2, 3]
+3
+6
+[1, 2, 3, "x"]
+"n"
+"x"
+6
+[2, 4, 6]
+[2, 3]
+3
+6
+[1, 2, 3, "x"]
+`)
+	if got != want {
+		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
+	}
+}

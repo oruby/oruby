@@ -428,7 +428,8 @@ func TestAotInlinable(t *testing.T) {
 }
 
 // aotCopyHookTest is dup and clone finding their hooks behind the method
-// cache as the hooks come and go, and Symbol#name's one String.
+// cache as the hooks come and go, calls on a new object of a wide class, and
+// Symbol#name's one String.
 var aotCopyHookTest = struct{ name, src, want string }{"aot-copy-hook", `
 class Copied
   attr_accessor :v, :log
@@ -457,6 +458,16 @@ class Copied
   def initialize_clone(other, **kw); super; @log = [:clone]; end
 end
 p copies(o, 3)
+class Clears; attr_reader :clear; end # makes clear a possible attribute
+class WideNew # a new one has no variables yet, but room for its class's
+  def initialize
+    clear
+    @a = @b = @c = @d = @e = @f = 1
+  end
+  def clear; @g = 2; end
+  def sum = @a + @f + @g
+end
+p 5.times.map { WideNew.new.sum }
 p :name.name.equal?(:name.name), :name.name.frozen?, :"a b".name, :"".name
 s = "made#{1 + 1}".to_sym
 p s.name, s.name.equal?(s.name), s.to_s
@@ -464,6 +475,7 @@ p s.name, s.name.equal?(s.name), s.to_s
 [[:copy, 1], [:copy, 1]]
 [[:copy, 1, :dup], [:copy, 1, :clone]]
 [[:dup], [:clone]]
+[4, 4, 4, 4, 4]
 true
 true
 "a b"
@@ -474,3 +486,201 @@ true
 `}
 
 func init() { runTests = append(runTests, aotCopyHookTest) }
+
+// TestAotCallGoName: a Go method called without a frame knows the name it was
+// called by (File#size asks its File::Stat for that).
+func TestAotCallGoName(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	mrb.AotInit()
+	cls := mrb.ClassOf(mrb.TopSelf())
+	name := func(mrb *MrbState, self Value) Value { return SymbolValue(mrb.GetMID()) }
+	self := mrb.TopSelf()
+	for i, mid := range []MrbSym{mrb.Intern("name_a"), mrb.Intern("name_b"), mrb.Intern("name_c")} {
+		mrb.DefineMethodRaw(cls, mid, Method{Func: name, Aspec: ArgsReq(uint32(i))})
+		var ic AotIC
+		var v Value
+		var err error
+		switch i {
+		case 0:
+			v, err = mrb.AotCall0IC(self, self, mid, true, &ic)
+		case 1:
+			v, err = mrb.AotCall1IC(self, self, mid, IntValue(1), true, &ic)
+		case 2:
+			v, err = mrb.AotCall2IC(self, self, mid, IntValue(1), IntValue(2), true, &ic)
+		}
+		if err != nil || v != SymbolValue(mid) {
+			t.Errorf("%s: called as %s, %v", mrb.Name(mid), mrb.Name(v.Sym()), err)
+		}
+	}
+}
+
+// aotAfterRescueTest does without calls, in a rescue, what else is one: the
+// rescued error must not be taken for theirs.
+var aotAfterRescueTest = struct{ name, src, want string }{"aot-after-rescue", `
+class Holder
+  attr_reader :list, :name
+  def initialize; @list = [1, 2, 3]; @name = "n"; end
+  def attr_after(o)
+    raise "x"
+  rescue => e
+    i = 0
+    while i < 2
+      n = o.name
+      i += 1
+    end
+    n
+  end
+  def attr_ensure(o)
+    r = nil
+    begin
+      raise "x"
+    rescue => e
+      while r.nil?
+        r = o.name
+      end
+      raise e
+    end
+  end
+  def each_after
+    raise "x"
+  rescue
+    s = 0
+    @list.each { |x| s += x }
+    s
+  end
+  def map_after
+    raise "x"
+  rescue
+    @list.map { |x| x * 2 }
+  end
+  def select_after
+    raise "x"
+  rescue
+    @list.select { |x| x > 1 }
+  end
+  def times_after
+    raise "x"
+  rescue
+    s = 0
+    3.times { |x| s += x }
+    s
+  end
+  def inject_after
+    raise "x"
+  rescue
+    @list.inject(0) { |a, x| a + x }
+  end
+  def ensured
+    out = []
+    begin
+      begin
+        raise "x"
+      ensure
+        @list.each { |x| out << x }
+      end
+    rescue => e
+      out << e.message
+    end
+    out
+  end
+  def retried(n = 0)
+    raise "x" if (n += 1) < 3
+    @list.map { |x| x + n }
+  rescue
+    @list.each { |x| x }
+    retry
+  end
+end
+h = Holder.new
+3.times do
+  p h.attr_after(h), (h.attr_ensure(h) rescue $!.message)
+  p h.each_after, h.map_after, h.select_after, h.times_after, h.inject_after, h.ensured
+end
+`, `"n"
+"x"
+6
+[2, 4, 6]
+[2, 3]
+3
+6
+[1, 2, 3, "x"]
+"n"
+"x"
+6
+[2, 4, 6]
+[2, 3]
+3
+6
+[1, 2, 3, "x"]
+"n"
+"x"
+6
+[2, 4, 6]
+[2, 3]
+3
+6
+[1, 2, 3, "x"]
+`}
+
+func init() { runTests = append(runTests, aotAfterRescueTest) }
+
+// aotFiberReturnTest returns from a method in a block while a lambda of
+// another fiber or thread is paused at the same depth.
+var aotFiberReturnTest = struct{ name, src, want string }{"aot-fiber-return", `
+class Walk
+  def each_one(list) = list.each { |x| yield x }
+  def find(list, n)
+    each_one(list) { |x| return x if x == n }
+    nil
+  end
+  def step(n) = n > 0 ? step(n - 1) + 1 : 0
+end
+w = Walk.new
+paused = Fiber.new do
+  w.step(50) # its frames are younger than the caller's
+  l = ->(a) { b = Fiber.yield(a); w.each_one([b]) { |x| next x }; [:lambda, b] }
+  l.call(1)
+end
+p paused.resume
+p w.find([1, 2, 3], 2)
+p w.find([1, 2, 3], 9)
+e = Enumerator.new { |y| y << w.find([4, 5], 5); y << w.find([4, 5], 4) }
+p e.next, w.find([1, 2, 3], 3), e.next
+p paused.resume(7)
+q1, q2 = Queue.new, Queue.new
+t = Thread.new { w.step(50); ->(x) { q1 << x; [:thread, q2.pop] }.call(1) }
+q1.pop
+p w.find([1, 2, 3], 2)
+q2 << 5
+p t.value
+# both sides in fibers, and both in threads: the same depth
+other = Fiber.new do
+  w.step(80)
+  l = ->(a) { Fiber.yield(a); [:other, a] }
+  l.call(3)
+end
+other.resume
+p Fiber.new { [w.find([1, 2, 3], 2), w.find([1], 9)] }.resume
+p other.resume
+t = Thread.new { w.step(80); ->(x) { q1 << x; [:thread, q2.pop] }.call(1) }
+q1.pop
+p Thread.new { [w.find([1, 2, 3], 2), w.find([1], 9)] }.value
+q2 << 6
+p t.value
+`, `1
+2
+nil
+5
+3
+4
+[:lambda, 7]
+2
+[:thread, 5]
+[2, nil]
+[:other, 3]
+[2, nil]
+[:thread, 6]
+`}
+
+func init() { runTests = append(runTests, aotFiberReturnTest) }
