@@ -452,7 +452,7 @@ func (mrb *MrbState) prepareMissing(ci *CallInfo, recv Value, mid MrbSym, isSupe
 	m, owner := mrb.FindMethod(mrb.ClassOf(recv), mm)
 	if !m.Defined() || m.Func != nil && owner == mrb.basicObjectClass {
 		if isSuper {
-			return Method{}, nil, mrb.errorf(mrb.noMethodError, "super: no superclass method '%s' for %s", mrb.Name(mid), mrb.describeForError(recv))
+			return Method{}, nil, mrb.noSuperErr(recv, mid, mrb.frameArgs(ci))
 		}
 		return Method{}, nil, mrb.noMethodErrArgs(recv, mid, mrb.frameArgs(ci))
 	}

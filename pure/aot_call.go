@@ -1388,7 +1388,7 @@ func (mrb *MrbState) aotMissing(recv Value, mid MrbSym, args []Value, blk Value,
 	mm, owner := mrb.FindMethod(mrb.ClassOf(recv), mrb.sym.methodMissing)
 	if !mm.Defined() || mm.Func != nil && owner == mrb.basicObjectClass {
 		if isSuper {
-			mrb.exc = mrb.errExc(mrb.errorf(mrb.noMethodError, "super: no superclass method '%s' for %s", mrb.Name(mid), mrb.describeForError(recv)))
+			mrb.exc = mrb.errExc(mrb.noSuperErr(recv, mid, args))
 		} else {
 			mrb.exc = mrb.errExc(mrb.noMethodErr(recv, mid))
 		}
@@ -2115,11 +2115,16 @@ func (mrb *MrbState) AotSuperForwarded(self Value, cx *AotCtx, stack []Value, b 
 			if owner.super != nil {
 				m, found := mrb.FindMethod(owner.super, cx.Mid)
 				if m.Defined() {
+					// the callee gets the values, or a copy of them: a slice
+					// of stack would move the register file of every method
+					// with a bare super to the heap (TestSuperForwardedKeepsRegsOnStack)
 					if am := m.aot; am != nil && !am.r2kw {
-						return mrb.aotInvokeSuperFast(self, cx.Mid, m, found, am, stack[1:1+m1], blk)
+						var a [2]Value
+						copy(a[:], stack[1:1+m1])
+						return mrb.aotInvokeSuperFast(self, cx.Mid, m, found, am, m1, a[0], a[1], blk)
 					}
 					if m.frameless() && blk.IsNil() && aspecFits(m.Aspec, m1) {
-						return mrb.aotCallGo(m.Func, self, stack[1:1+m1])
+						return mrb.aotCallGo(m.Func, self, append([]Value(nil), stack[1:1+m1]...))
 					}
 				}
 			}
@@ -2135,7 +2140,8 @@ func (mrb *MrbState) AotSuperForwarded(self Value, cx *AotCtx, stack []Value, b 
 	return mrb.AotSuper(self, cx, args, block, kw)
 }
 
-func (mrb *MrbState) aotInvokeSuperFast(self Value, mid MrbSym, m Method, owner *RClass, am *aotMethod, args []Value, blk Value) (Value, error) {
+// aotInvokeSuperFast calls compiled method am with n (at most 2) arguments.
+func (mrb *MrbState) aotInvokeSuperFast(self Value, mid MrbSym, m Method, owner *RClass, am *aotMethod, n int, a0, a1, blk Value) (Value, error) {
 	st := mrb.aot
 	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
 		if err := mrb.aotEnterSlow(st); err != nil {
@@ -2153,19 +2159,21 @@ func (mrb *MrbState) aotInvokeSuperFast(self Value, mid MrbSym, m Method, owner 
 	st.depth++
 	var res Value
 	var err error
-	if blk.IsNil() {
-		switch {
-		case len(args) == 0 && am.fn0 != nil:
-			res, err = am.fn0(mrb, self, nilValue, cx)
-		case len(args) == 1 && am.fn1 != nil:
-			res, err = am.fn1(mrb, self, nilValue, cx, args[0])
-		case len(args) == 2 && am.fn2 != nil:
-			res, err = am.fn2(mrb, self, nilValue, cx, args[0], args[1])
-		default:
-			mrb.setEnterKw(args, false)
-			res, err = am.fn(mrb, self, args, nilValue, cx, nil)
+	switch {
+	case n == 0 && blk.IsNil() && am.fn0 != nil:
+		res, err = am.fn0(mrb, self, nilValue, cx)
+	case n == 1 && blk.IsNil() && am.fn1 != nil:
+		res, err = am.fn1(mrb, self, nilValue, cx, a0)
+	case n == 2 && blk.IsNil() && am.fn2 != nil:
+		res, err = am.fn2(mrb, self, nilValue, cx, a0, a1)
+	default:
+		var args []Value
+		switch n {
+		case 1:
+			args = []Value{a0}
+		case 2:
+			args = []Value{a0, a1}
 		}
-	} else {
 		mrb.setEnterKw(args, false)
 		res, err = am.fn(mrb, self, args, blk, cx, nil)
 	}

@@ -11,6 +11,70 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// bare super, which compiled code runs through AotSuperForwarded
+	{"super-forwarded", `
+class A
+  def none = [:none, block_given?]
+  def one(a) = [a, block_given?]
+  def two(a, b) = [a, b]
+  def three(a, b, c) = [a, b, c]
+  def opt(a, b = :dflt) = [a, b]
+  def rest(*a) = a
+  def kw(a, k: 1) = [a, k]
+  def blk(a) = yield(a)
+  def change(a) = a = [a, :changed]
+  def hsh(a, b) = [a, b]
+end
+class B < A
+  def none = super
+  def one(a) = super
+  def two(a, b)
+    a = "new #{a}"
+    super
+  end
+  def three(a, b, c) = super
+  def opt(a, b = 5) = super
+  def rest(a, b) = super
+  def kw(a, k: 2) = super
+  def blk(a) = super
+  def change(a)
+    x = super
+    [a, x]
+  end
+  def hsh(a, b = {}) = super
+  def respond_to?(m, priv = false) = super || m == :magic
+  def ==(o) = super
+  def method_missing(m, *a) = m == :magic ? a : super
+  def respond_to_missing?(m, p) = super
+  def to_s = super[0, 6]
+end
+b = B.new
+3.times do |i|
+  r = [b.none, b.none { }, b.one(1), b.one(2) { }, b.two(1, 2), b.three(1, 2, 3), b.opt(1), b.opt(1, 2),
+       b.rest(1, 2), b.kw(1), b.kw(1, k: 3), b.blk(4) { |x| x * 2 }, b.change(1), b.hsh(1), b.hsh(1, { a: 2 })]
+  p r if i == 2
+end
+p b.respond_to?(:magic), b.respond_to?(:nope), b.respond_to?(:one), b == b, b == 1, b.magic(1, 2), b.to_s
+begin; b.nope(1); rescue NoMethodError => e; p e.name; end
+begin
+  Class.new { def lost(a) = super }.new.lost(1)
+rescue NoMethodError => e
+  p e.name, e.args, e.receiver.class.name, e.message[0, 38]
+end
+`, `[[:none, false], [:none, true], [1, false], [2, true], ["new 1", 2], [1, 2, 3], [1, 5], [1, 2], [1, 2], [1, 2], [1, 3], 8, [1, [1, :changed]], [1, {}], [1, {a: 2}]]
+true
+false
+true
+true
+false
+[1, 2]
+"#<B:0x"
+:nope
+:lost
+[1]
+nil
+"super: no superclass method 'lost' for"
+`},
 	// a ruby2_keywords Hash is keywords where *args is written, not elsewhere
 	{"ruby2-keywords", `def t(n); r = begin; yield.inspect; rescue Exception => e; "#{e.class}: #{e.message}"; end; puts "#{n}: #{r}"; end
 class R

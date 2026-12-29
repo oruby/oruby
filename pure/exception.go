@@ -586,6 +586,13 @@ func (mrb *MrbState) noMethodErrArgs(recv Value, mid MrbSym, args []Value) error
 	return mrb.rubyError(exc.basic())
 }
 
+// noSuperErr is the NoMethodError of a super in mid that finds no method.
+func (mrb *MrbState) noSuperErr(recv Value, mid MrbSym, args []Value) error {
+	err := mrb.noMethodErrArgs(recv, mid, args)
+	(*RException)(unsafe.Pointer(mrb.errExc(err))).mesg = mrb.StrNew("super: no superclass method '" + mrb.Name(mid) + "' for " + mrb.describeForError(recv))
+	return err
+}
+
 // visibilityErr is the NoMethodError of calling recv's private or protected
 // method mid from outside.
 func (mrb *MrbState) visibilityErr(recv Value, mid MrbSym, vis uint8, args []Value) error {
