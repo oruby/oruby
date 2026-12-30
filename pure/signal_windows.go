@@ -17,3 +17,5 @@ func goDefault(sig syscall.Signal) bool {
 func signalLost(syscall.Signal) bool { return false }
 
 func signalExec(syscall.Signal) {}
+
+func signalUnignore(syscall.Signal) {}

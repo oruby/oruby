@@ -87,6 +87,7 @@ t("handler in fiber") { trap("USR1") { $k = Fiber.current.class }; Process.kill(
 t("handle_interrupt") { trap("USR1", "DEFAULT"); a = []; begin; Thread.handle_interrupt(SignalException => :never) { Process.kill("USR1", $$); a << :in }; rescue SignalException => e; a << e.message end; a }
 
 t("list order") { [Signal.list.keys.first(5), Signal.list.keys.map(&:object_id) == Signal.list.keys.map(&:object_id)] }
+t("trapped again") { %w[PIPE USR1].map { |s| %w[IGNORE DEFAULT SYSTEM_DEFAULT].map { |c| trap(s, c); $k = nil; trap(s) { |n| $k = n }; Process.kill(s, $$); trap(s, "DEFAULT"); $k == Signal.list[s] } } }
 t("lost") { %w[PIPE PROF].map { |s| $k = nil; trap(s) { |n| $k = n }; Process.kill(s, $$); trap(s, "DEFAULT"); $k == Signal.list[s] } }
 module Later; end
 class UsesLater; include Later; end

@@ -78,15 +78,15 @@ end
 t("spawn descriptor") do
   r, w = IO.pipe
   Process.wait spawn("echo to 7 >&7", 7 => w)
-  Process.wait spawn("echo same >&#{w.fileno}", w => w)
+  Process.wait spawn("echo same >/dev/fd/#{w.fileno}", w => w)
   w.close
   r.read
 end
 t("close_others") do
   r, w = IO.pipe
   w.close_on_exec = false
-  Process.wait spawn("(echo leaked >&#{w.fileno}) 2>/dev/null", close_others: true)
-  Process.wait spawn("(echo kept >&#{w.fileno}) 2>/dev/null")
+  Process.wait spawn("(echo leaked >/dev/fd/#{w.fileno}) 2>/dev/null", close_others: true)
+  Process.wait spawn("(echo kept >/dev/fd/#{w.fileno}) 2>/dev/null")
   w.close
   r.read
 end

@@ -14,7 +14,7 @@ W = '$stdout.sync = true; puts "up"; '
 %w[INT TERM HUP QUIT ALRM USR1 USR2].each do |s|
   r("raise #{s}", "at_exit { puts :ae }; raise SignalException, '#{s}'")
   r("self #{s}", "at_exit { puts :ae }; Process.kill('#{s}', $$); puts :no")
-  r("sleep #{s}", W + "begin; sleep; ensure; puts :ens; end", s)
+  r("sleep #{s}", "$stdout.sync = true; begin; puts :up; sleep; ensure; puts :ens; end", s)
   r("sysdef #{s}", W + "trap('#{s}', 'SYSTEM_DEFAULT'); at_exit { puts :ae }; puts :r; sleep 0.05; Process.kill('#{s}', $$); sleep 1; puts :alive")
 end
 %w[XCPU PROF TRAP SYS XFSZ PIPE CHLD WINCH URG CONT ABRT TTIN].each do |s|
@@ -23,7 +23,7 @@ end
   r("default #{s}", "trap('#{s}', 'DEFAULT'); Process.kill('#{s}', $$); sleep 0.3; puts :alive") unless s == "TTIN"
   r("trapped #{s}", "trap('#{s}') { puts :got }; Process.kill('#{s}', $$); sleep 0.05; puts :alive") unless s == "URG" # Go sends it to itself
 end
-r("raise 100", "raise SignalException.new(20)")
+r("raise CHLD", "raise SignalException.new(Signal.list['CHLD'])")
 r("raise WINCH", "raise SignalException, 'WINCH'")
 r("raise KILL", "raise SignalException, 'KILL'")
 r("raise 0", "raise SignalException.new(0)")
@@ -41,7 +41,13 @@ r("thread join", "$stdout.sync = true; t = Thread.new { sleep }; trap('TERM') { 
 r("gets", W + "begin; r, w = IO.pipe; r.gets; rescue SignalException => e; p e.message; end", "TERM")
 r("cpu loop", W + "i = 0; i += 1 while true", "TERM")
 r("recursion", W + "def f(n) = n < 2 ? n : f(n-1) + f(n-2); f(60)", "TERM")
+%w[INT TERM HUP QUIT USR1].each do |s|
+  r("unignored #{s}", "trap('#{s}', 'IGNORE'); trap('#{s}', 'SYSTEM_DEFAULT'); system('sh', '-c', 'kill -#{s} $$; echo alive'); $stdout.flush; Process.kill('#{s}', $$); sleep 0.3; puts :alive")
+  r("default again #{s}", "trap('#{s}', 'IGNORE'); trap('#{s}', 'DEFAULT'); at_exit { puts :ae }; Process.kill('#{s}', $$); puts :alive")
+end
 r("ignored inherit", "trap('TERM','IGNORE'); system('sh', '-c', 'kill -TERM $$; echo alive')")
+r("pipe default inherit", "trap('PIPE', 'DEFAULT'); system('sh', '-c', 'kill -PIPE $$; echo alive'); p $?.termsig")
+r("pipe ignored inherit", "trap('PIPE', 'IGNORE'); system('sh', '-c', 'kill -PIPE $$; echo alive'); p $?.termsig")
 r("trapped inherit", "trap('TERM') { }; system('sh', '-c', 'kill -TERM $$; echo alive'); p $?.termsig")
 r("pipe sysdef write", "p trap('PIPE', 'SYSTEM_DEFAULT'); r, w = IO.pipe; r.close; loop { w.write('a' * 1024) }")
 r("pipe write", "r, w = IO.pipe; r.close; begin; w.write('a'); w.flush; rescue SystemCallError => e; p e.class; end")

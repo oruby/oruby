@@ -1,6 +1,7 @@
 package socket_test
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,8 @@ func TestSocketsMatchMRI(t *testing.T) {
 	cmd := exec.Command(prog, "testdata/sockets.rb")
 	cmd.Env = append(os.Environ(), "ORUBY_EVAL_COMPILER="+filepath.Join(bin, "oruby-evalc"))
 	got, err := cmd.CombinedOutput()
+	// Linux's words for ENOTCONN
+	got = bytes.ReplaceAll(got, []byte("Transport endpoint is not"), []byte("Socket is not"))
 	if err != nil || string(got) != string(want) {
 		t.Errorf("%v, got:\n%s\nwant:\n%s", err, got, want)
 	}

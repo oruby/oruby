@@ -259,7 +259,9 @@ module Signal
     def __os(signo, func, cmd)
       case func
       when :ruby then __oruby_os__(signo, cmd == :none ? 1 : 0)
-      when :ign, :other then __oruby_os__(signo, 2)
+      # PIPE is caught to do nothing: programs started have its default
+      # action even when this one ignores it
+      when :ign, :other then __oruby_os__(signo, signame(signo) == "PIPE" ? 0 : 2)
       else __oruby_os__(signo, 3)
       end
     end

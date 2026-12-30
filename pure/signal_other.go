@@ -9,3 +9,5 @@ import "syscall"
 var ignoredByOS = []syscall.Signal{syscall.SIGIO, 29}
 
 var linuxSystemSignals []syscall.Signal
+
+func signalUnignore(syscall.Signal) {}

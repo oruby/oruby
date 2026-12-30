@@ -4,7 +4,6 @@ package pure
 
 import (
 	"os"
-	"os/signal"
 	"runtime"
 	"slices"
 	"strconv"
@@ -65,6 +64,6 @@ func signalLost(sig syscall.Signal) bool {
 // itself. It returns where there is no shell.
 func signalExec(sig syscall.Signal) {
 	// an ignored signal would stay so through exec
-	signal.Notify(make(chan os.Signal, 1), sig)
+	signalNotify(make(chan os.Signal, 1), sig)
 	_ = syscall.Exec("/bin/sh", []string{"sh", "-c", "kill -" + strconv.Itoa(int(sig)) + " $$"}, []string{})
 }

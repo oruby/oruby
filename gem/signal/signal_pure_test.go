@@ -37,8 +37,8 @@ func TestSignalPure(t *testing.T) {
 }
 
 const signalScript = `r = []
-r << Signal.list.values_at("EXIT", "INT", "TERM", "KILL", "HUP", "USR1", "CHLD", "CLD")
-r << [Signal.signame(15), Signal.signame(20), Signal.signame(99)]
+r << Signal.list.values_at("EXIT", "INT", "TERM", "KILL", "HUP") << (Signal.list["CHLD"] == Signal.list["CLD"])
+r << [Signal.signame(15), Signal.signame(Signal.list["CLD"]), Signal.signame(99)]
 a = Signal.trap("USR1") { }
 b = Signal.trap(:USR1, "IGNORE")
 c = Signal.trap("SIGUSR1", "DEFAULT")
@@ -49,7 +49,7 @@ r << Signal.trap("TERM", nil) << Signal.trap("TERM", "SYSTEM_DEFAULT") << trap("
 r.inspect
 `
 
-const signalWant = `[[0, 2, 15, 9, 1, 30, 20, 20], ["TERM", "CHLD", nil], ["DEFAULT", Proc, "IGNORE"], [ArgumentError, "unsupported signal 'SIGBOGUS'"], [Errno::EINVAL, "Invalid argument - SIGKILL"], "DEFAULT", nil, "DEFAULT", "IGNORE"]`
+const signalWant = `[[0, 2, 15, 9, 1], true, ["TERM", "CHLD", nil], ["DEFAULT", Proc, "IGNORE"], [ArgumentError, "unsupported signal 'SIGBOGUS'"], [Errno::EINVAL, "Invalid argument - SIGKILL"], "DEFAULT", nil, "DEFAULT", "IGNORE"]`
 
 // TestTrapPureKeepsHandler: nothing but the trap holds the handler between
 // two calls.

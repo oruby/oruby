@@ -31,6 +31,9 @@ var signalProc struct {
 	// that Go's runtime would drop or answer with a goroutine dump: received
 	// here, they end the process
 	system map[syscall.Signal]bool
+	// ignored are those ignored at some time: signal.Reset takes SIG_IGN for
+	// the handler to put back (SIGHUP, SIGINT)
+	ignored map[syscall.Signal]bool
 	// exit is the signal whose uncaught SignalException ended a program
 	exit syscall.Signal
 }
@@ -125,7 +128,7 @@ func (mrb *MrbState) SignalCatch(sig syscall.Signal, raising bool) {
 	}
 	p.states[sig][mrb] = raising
 	delete(p.system, sig)
-	signal.Notify(p.ch, sig)
+	signalNotify(p.ch, sig)
 }
 
 // SignalIgnore makes the process ignore sig, unless another state catches it.
@@ -133,9 +136,31 @@ func (mrb *MrbState) SignalIgnore(sig syscall.Signal) {
 	signalProc.Lock()
 	defer signalProc.Unlock()
 	if mrb.signalDrop(sig) {
+		signalStart()
 		delete(signalProc.system, sig)
+		signalProc.ignored[sig] = true
 		signal.Ignore(sig)
 	}
+}
+
+// SignalNothing receives sig and does nothing: programs the process starts
+// have its default action, while one it ignores they ignore too.
+func (mrb *MrbState) SignalNothing(sig syscall.Signal) {
+	signalProc.Lock()
+	defer signalProc.Unlock()
+	if mrb.signalDrop(sig) {
+		signalStart()
+		delete(signalProc.system, sig)
+		signalNotify(signalProc.ch, sig)
+	}
+}
+
+// signalNotify is signal.Notify, for a signal ignored before as well.
+func signalNotify(ch chan<- os.Signal, sig syscall.Signal) {
+	if signal.Ignored(sig) {
+		signalUnignore(sig)
+	}
+	signal.Notify(ch, sig)
 }
 
 // SignalSystemDefault gives sig back the OS default action.
@@ -144,13 +169,18 @@ func (mrb *MrbState) SignalSystemDefault(sig syscall.Signal) {
 	defer signalProc.Unlock()
 	if mrb.signalDrop(sig) {
 		signalStart()
-		// Reset alone leaves an ignored signal ignored
-		signal.Notify(signalProc.ch, sig)
-		if goDefault(sig) {
-			signal.Reset(sig)
-		} else {
-			signalProc.system[sig] = true
-		}
+		signalSystem(sig)
+	}
+}
+
+// signalSystem gives sig the OS default action; signalProc is locked.
+func signalSystem(sig syscall.Signal) {
+	// Reset alone leaves an ignored signal ignored
+	signalNotify(signalProc.ch, sig)
+	if goDefault(sig) && !(signalProc.ignored[sig] && endsProcess(sig)) {
+		signal.Reset(sig)
+	} else {
+		signalProc.system[sig] = true
 	}
 }
 
@@ -176,7 +206,11 @@ func (mrb *MrbState) signalRelease() {
 	defer signalProc.Unlock()
 	for sig, states := range signalProc.states {
 		if _, ok := states[mrb]; ok && mrb.signalDrop(sig) {
-			signal.Reset(sig)
+			if signalProc.ignored[sig] {
+				signalSystem(sig)
+			} else {
+				signal.Reset(sig)
+			}
 		}
 	}
 }
@@ -187,6 +221,7 @@ func signalStart() {
 		signalProc.ch = make(chan os.Signal, 16)
 		signalProc.states = map[syscall.Signal]map[*MrbState]bool{}
 		signalProc.system = map[syscall.Signal]bool{}
+		signalProc.ignored = map[syscall.Signal]bool{}
 		go signalLoop(signalProc.ch)
 	}
 }
@@ -440,7 +475,10 @@ func ExitProcess(code int) {
 
 // SignalKillSelf ends the process with sig, so that its parent sees which.
 func SignalKillSelf(sig syscall.Signal) {
-	if goDefault(sig) {
+	signalProc.Lock()
+	reset := goDefault(sig) && !signalProc.ignored[sig]
+	signalProc.Unlock()
+	if reset {
 		signal.Reset(sig)
 		if p, err := os.FindProcess(os.Getpid()); err == nil && p.Signal(sig) == nil {
 			time.Sleep(200 * time.Millisecond)

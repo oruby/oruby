@@ -261,6 +261,11 @@ func (t *traps) trap(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 	case howRuby:
 		mrb.SignalCatch(syscall.Signal(signo), !keep)
 	case howIgnore, howOther:
+		if signals["PIPE"] == signo {
+			// programs started have its default action even so (MRI)
+			mrb.SignalNothing(syscall.Signal(signo))
+			break
+		}
 		mrb.SignalIgnore(syscall.Signal(signo))
 	default:
 		mrb.SignalSystemDefault(syscall.Signal(signo))

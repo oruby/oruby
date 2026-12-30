@@ -110,6 +110,7 @@ exit in handler: 3
 handler in fiber: Fiber
 handle_interrupt: [:in, "SIGUSR1"]
 list order: [["EXIT", "HUP", "INT", "QUIT", "ILL"], true]
+trapped again: [[true, true, true], [true, true, true]]
 lost: [true, true]
 constant set after include: 1
 group: [true, 1]
