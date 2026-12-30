@@ -785,6 +785,43 @@ module ORubyVMCompat
         return v;
       }
 
+      /* mrb_ary_push without the call where there is room, as in map's result */
+      static inline void
+      oruby_iter_push(mrb_state *mrb, mrb_value ary, mrb_value v)
+      {
+        struct RArray *a = mrb_ary_ptr(ary);
+        mrb_int len = ARY_LEN(a);
+        if (mrb_unlikely(ARY_SHARED_P(a) || mrb_frozen_p(a) || len >= ARY_CAPA(a))) {
+          mrb_ary_push(mrb, ary, v);
+          return;
+        }
+        ARY_PTR(a)[len] = v;
+        ARY_SET_LEN(a, len + 1);
+        mrb_field_write_barrier_value(mrb, (struct RBasic*)a, v);
+      }
+
+      /* each_cons, out of line: inside oruby_vm_iter_next it slowed the loops that
+         do little else (map by 10%) */
+      static ORB_NOINLINE mrb_bool
+      oruby_iter_ary_cons(mrb_state *mrb, struct oruby_vm_iter *iter, mrb_bool first, mrb_value *arg0)
+      {
+        iter->result = iter->src;
+        if (first) {
+          if (RARRAY_LEN(iter->src) < iter->step_n) return FALSE;
+          iter->out2 = oruby_iter_ary_slice(mrb, iter);
+        }
+        else { /* the elements read so far stay as they were read (out2) */
+          if (iter->i + iter->step_n >= RARRAY_LEN(iter->src)) return FALSE;
+          mrb_value *w = RARRAY_PTR(iter->out2), e = RARRAY_PTR(iter->src)[iter->i + iter->step_n];
+          memmove(w, w + 1, sizeof(mrb_value) * (size_t)(iter->step_n - 1));
+          w[iter->step_n - 1] = e;
+          mrb_field_write_barrier_value(mrb, mrb_basic_ptr(iter->out2), e);
+          iter->i++;
+        }
+        *arg0 = mrb_ary_new_from_values(mrb, iter->step_n, RARRAY_PTR(iter->out2));
+        return TRUE;
+      }
+
       /* Takes the block's value of the last call (none yet when first) and gives the
          arguments of the next one; FALSE when done, with iter->result set. The one
          place that knows the kinds: the start (oruby_vm_iter_run), each step in the
@@ -819,14 +856,14 @@ module ORubyVMCompat
           return TRUE;
         case ORB_ITER_ARY_MAP:
         case ORB_ITER_ARY_MAP_INDEX:
-          if (!first) mrb_ary_push(mrb, iter->out, retval);
+          if (!first) oruby_iter_push(mrb, iter->out, retval);
           iter->result = iter->out;
           if (!oruby_iter_ary_next(iter, first, 1)) return FALSE;
           *arg0 = RARRAY_PTR(iter->src)[iter->i];
           if (iter->kind == ORB_ITER_ARY_MAP_INDEX) *arg1 = mrb_int_value(mrb, iter->count + iter->i);
           return TRUE;
         case ORB_ITER_ARY_SLICE_MAP:
-          if (!first) mrb_ary_push(mrb, iter->out, retval);
+          if (!first) oruby_iter_push(mrb, iter->out, retval);
           iter->result = iter->out;
           if (!first && iter->count < iter->step_n) return FALSE; /* a short slice is the last */
           if (!oruby_iter_ary_next(iter, first, iter->step_n)) return FALSE;
@@ -837,7 +874,7 @@ module ORubyVMCompat
           if (!first) {
             mrb_bool ok = mrb_test(retval);
             if (iter->mode == 2) mrb_ary_push(mrb, ok ? iter->out : iter->out2, iter->cur_elem);
-            else if (ok == (iter->mode == 0)) mrb_ary_push(mrb, iter->out, iter->cur_elem);
+            else if (ok == (iter->mode == 0)) oruby_iter_push(mrb, iter->out, iter->cur_elem);
           }
           if (iter->kind == ORB_ITER_RANGE_FILTER ? iter->done : !oruby_iter_ary_next(iter, first, 1)) {
             iter->result = iter->mode == 2 ? mrb_assoc_new(mrb, iter->out, iter->out2) : iter->out;
@@ -892,21 +929,7 @@ module ORubyVMCompat
           *arg0 = oruby_iter_ary_slice(mrb, iter);
           return TRUE;
         case ORB_ITER_ARY_EACH_CONS:
-          iter->result = iter->src;
-          if (first) {
-            if (RARRAY_LEN(iter->src) < iter->step_n) return FALSE;
-            iter->out2 = oruby_iter_ary_slice(mrb, iter);
-          }
-          else { /* the elements read so far stay as they were read (out2) */
-            if (iter->i + iter->step_n >= RARRAY_LEN(iter->src)) return FALSE;
-            mrb_value *w = RARRAY_PTR(iter->out2), e = RARRAY_PTR(iter->src)[iter->i + iter->step_n];
-            memmove(w, w + 1, sizeof(mrb_value) * (size_t)(iter->step_n - 1));
-            w[iter->step_n - 1] = e;
-            mrb_field_write_barrier_value(mrb, mrb_basic_ptr(iter->out2), e);
-            iter->i++;
-          }
-          *arg0 = mrb_ary_new_from_values(mrb, iter->step_n, RARRAY_PTR(iter->out2));
-          return TRUE;
+          return oruby_iter_ary_cons(mrb, iter, first, arg0);
         case ORB_ITER_ARY_INJECT:
           if (!first) iter->out = retval;
           iter->result = iter->out;
@@ -915,7 +938,7 @@ module ORubyVMCompat
           *arg1 = RARRAY_PTR(iter->src)[iter->i];
           return TRUE;
         case ORB_ITER_RANGE_MAP:
-          if (!first) mrb_ary_push(mrb, iter->out, retval);
+          if (!first) oruby_iter_push(mrb, iter->out, retval);
           iter->result = iter->out;
           if (iter->done) return FALSE;
           *arg0 = oruby_iter_range_next(mrb, iter);
@@ -924,7 +947,7 @@ module ORubyVMCompat
         case ORB_ITER_RANGE_MAP_INDEX:
           iter->result = iter->src;
           if (iter->kind == ORB_ITER_RANGE_MAP_INDEX) {
-            if (!first) mrb_ary_push(mrb, iter->out, retval);
+            if (!first) oruby_iter_push(mrb, iter->out, retval);
             iter->result = iter->out;
           }
           if (iter->done) return FALSE;
@@ -942,7 +965,7 @@ module ORubyVMCompat
         case ORB_ITER_RANGE_SLICE_MAP:
           iter->result = iter->src;
           if (iter->kind == ORB_ITER_RANGE_SLICE_MAP) {
-            if (!first) mrb_ary_push(mrb, iter->out, retval);
+            if (!first) oruby_iter_push(mrb, iter->out, retval);
             iter->result = iter->out;
           }
           if (iter->done) return FALSE;
