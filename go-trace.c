@@ -157,6 +157,9 @@ static void fire(mrb_state *mrb, orb_trace *t, const char *event, mrb_value self
   mrb_sym errsym = mrb_intern_lit(mrb, "$!");
   mrb_value err = mrb_gv_get(mrb, errsym);
   struct RObject *pending = mrb->exc;
+  /* only held here while the handler runs */
+  mrb_gc_protect(mrb, err);
+  if (pending) mrb_gc_protect(mrb, mrb_obj_value(pending));
   mrb->exc = NULL;
   mrb_gv_set(mrb, errsym, mrb_nil_value());
   const struct mrb_context *ev_c = t->ev_c;

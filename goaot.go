@@ -2156,7 +2156,7 @@ func (mrb *MrbState) AotBlkPush(stack []Value, b uint32) (Value, error) {
 	kd := int((b >> 4) & 0x1)
 	off := m1 + rest + m2 + kd + 1
 	if off >= len(stack) || stack[off].IsNil() {
-		return nilValue, mrb.AotSetExc(mrb.ExcNew(mrb.ELocalJumpError(), "unexpected yield"))
+		return nilValue, mrb.AotSetExc(mrb.ExcNew(mrb.ELocalJumpError(), "no block given (yield)"))
 	}
 	return stack[off], nil
 }

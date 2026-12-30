@@ -139,6 +139,16 @@ enum oruby_vm_iter_kind {
   ORB_ITER_RANGE_MAP_INDEX
 };
 
+/* where an iteration over a Hash is in its entries (hash.c, oruby_hash_iter_value) */
+struct oruby_hash_cursor {
+  const void *ea;
+  uint32_t used;
+  uint32_t entry;
+  mrb_int key;
+};
+mrb_bool oruby_hash_iter_value(mrb_state *mrb, mrb_value hash, mrb_value keys, mrb_int i, struct oruby_hash_cursor *cur, mrb_value *valp);
+void oruby_hash_cursor_at(mrb_value hash, struct oruby_hash_cursor *cur, uint32_t entry, mrb_int key);
+
 struct oruby_vm_iter {
   int kind;
   int mode;
@@ -160,6 +170,7 @@ struct oruby_vm_iter {
   mrb_value out2;
   mrb_value keys;
   mrb_value vals;
+  struct oruby_hash_cursor hcur;
   mrb_value cur_elem;
   mrb_value self;
   mrb_value result;

@@ -360,6 +360,9 @@ module Enumerable
         Float === sz ? sz : (sz + n - 1) / n
       end
     end
+    # as MRI, slices no larger than the receiver is at the start
+    sz = respond_to?(:size) ? size : nil
+    n = sz if Integer === sz && sz > 0 && sz < n
     buf = []
     each_entry do |v|
       buf << v

@@ -473,7 +473,6 @@ module ORubyVMCompat
             ci = (mrb)->c->ci; \
           } \
         } \
-        ORB_CHECK_HOOK_HANDOFF(mrb); \
       } while (0)
     C
 
@@ -503,6 +502,18 @@ module ORubyVMCompat
       "  int ai = mrb_gc_arena_save(mrb);\n",
       "  int ai = mrb_gc_arena_save(mrb);\n  int base_ai = ai;\n"
     )
+    # The other places the hot VM hands over to the hooked one: at a jump and
+    # at a method's first instruction. Never at CHECK_VM_INTERRUPT, where
+    # ci->pc is already past the jump or send that has not run yet: the hooked
+    # VM would go on after it.
+    %w[a b].each do |reg|
+      n = 0
+      hot_fn.gsub!(/^( *)REDUCE\(mrb\);\n *ci->pc \+= \(int16_t\)#{reg};\n/) { n += 1; "#{$&}#{$1}ORB_CHECK_HOOK_HANDOFF(mrb);\n" }
+      raise "ORubyVMCompat.split_vm_exec: jumps" unless n == { "a" => 1, "b" => 3 }[reg]
+    end
+    replace(hot_fn, "          RETURN_IF_TASK_STOPPED(mrb);\n          JUMP;\n        }\n        else {\n          if (MRB_PROC_NOARG_P(p)",
+      "          ORB_CHECK_HOOK_HANDOFF(mrb);\n" \
+      "          RETURN_IF_TASK_STOPPED(mrb);\n          JUMP;\n        }\n        else {\n          if (MRB_PROC_NOARG_P(p)")
     replace(hot_fn, "      ci = cipop(mrb);\n      RETURN_IF_TASK_STOPPED(mrb);\n      JUMP;",
       "      ci = cipop(mrb);\n" \
       "      ORB_CHECK_HOOK_HANDOFF(mrb);\n" \
@@ -615,6 +626,7 @@ module ORubyVMCompat
                 if (mrb_unlikely((next_i & 63) == 0)) {
                   CHECK_VM_INTERRUPT(mrb);
                 }
+                ORB_CHECK_HOOK_HANDOFF(mrb);
                 JUMP;
               }
               mrb->jmp = prev_jmp;
@@ -637,6 +649,7 @@ module ORubyVMCompat
                 if (mrb_unlikely((next_i & 63) == 0)) {
                   CHECK_VM_INTERRUPT(mrb);
                 }
+                ORB_CHECK_HOOK_HANDOFF(mrb);
                 JUMP;
               }
               mrb->jmp = prev_jmp;
@@ -654,6 +667,7 @@ module ORubyVMCompat
               CHECK_VM_INTERRUPT(mrb);
             }
             ci->pc = iter->start_pc;
+            ORB_CHECK_HOOK_HANDOFF(mrb);
             JUMP;
           }
           mrb_value res = iter->result;
@@ -695,7 +709,9 @@ module ORubyVMCompat
             *vp = RARRAY_PTR(iter->vals)[idx];
             return TRUE;
           }
-          mrb_value v = mrb_hash_fetch(mrb, iter->src, k, mrb_undef_value());
+          mrb_value v = mrb_undef_value();
+          if (f & ORUBY_HASH_ITERATING) oruby_hash_iter_value(mrb, iter->src, iter->keys, idx, &iter->hcur, &v);
+          else v = mrb_hash_fetch(mrb, iter->src, k, v);
           if (!mrb_undef_p(v)) {
             *kp = k;
             *vp = v;
@@ -756,7 +772,8 @@ module ORubyVMCompat
       oruby_iter_ary_slice(mrb_state *mrb, struct oruby_vm_iter *iter)
       {
         mrb_int rem = RARRAY_LEN(iter->src) - iter->i;
-        return mrb_ary_new_from_values(mrb, rem < iter->step_n ? rem : iter->step_n, RARRAY_PTR(iter->src) + iter->i);
+        iter->count = rem < iter->step_n ? rem : iter->step_n;
+        return mrb_ary_new_from_values(mrb, iter->count, RARRAY_PTR(iter->src) + iter->i);
       }
 
       static inline mrb_value
@@ -811,6 +828,7 @@ module ORubyVMCompat
         case ORB_ITER_ARY_SLICE_MAP:
           if (!first) mrb_ary_push(mrb, iter->out, retval);
           iter->result = iter->out;
+          if (!first && iter->count < iter->step_n) return FALSE; /* a short slice is the last */
           if (!oruby_iter_ary_next(iter, first, iter->step_n)) return FALSE;
           *arg0 = oruby_iter_ary_slice(mrb, iter);
           return TRUE;
@@ -869,13 +887,25 @@ module ORubyVMCompat
           return TRUE;
         case ORB_ITER_ARY_EACH_SLICE:
           iter->result = iter->src;
+          if (!first && iter->count < iter->step_n) return FALSE; /* a short slice is the last */
           if (!oruby_iter_ary_next(iter, first, iter->step_n)) return FALSE;
           *arg0 = oruby_iter_ary_slice(mrb, iter);
           return TRUE;
         case ORB_ITER_ARY_EACH_CONS:
           iter->result = iter->src;
-          if (!oruby_iter_ary_next(iter, first, 1) || RARRAY_LEN(iter->src) - iter->i < iter->step_n) return FALSE;
-          *arg0 = oruby_iter_ary_slice(mrb, iter);
+          if (first) {
+            if (RARRAY_LEN(iter->src) < iter->step_n) return FALSE;
+            iter->out2 = oruby_iter_ary_slice(mrb, iter);
+          }
+          else { /* the elements read so far stay as they were read (out2) */
+            if (iter->i + iter->step_n >= RARRAY_LEN(iter->src)) return FALSE;
+            mrb_value *w = RARRAY_PTR(iter->out2), e = RARRAY_PTR(iter->src)[iter->i + iter->step_n];
+            memmove(w, w + 1, sizeof(mrb_value) * (size_t)(iter->step_n - 1));
+            w[iter->step_n - 1] = e;
+            mrb_field_write_barrier_value(mrb, mrb_basic_ptr(iter->out2), e);
+            iter->i++;
+          }
+          *arg0 = mrb_ary_new_from_values(mrb, iter->step_n, RARRAY_PTR(iter->out2));
           return TRUE;
         case ORB_ITER_ARY_INJECT:
           if (!first) iter->out = retval;
@@ -921,6 +951,7 @@ module ORubyVMCompat
         case ORB_ITER_HASH_EACH: {
           mrb_value k, v;
           iter->result = iter->src;
+          if (first) memset(&iter->hcur, 0, sizeof(iter->hcur));
           if (!oruby_iter_hash_next(mrb, iter, &k, &v)) return FALSE;
           switch (iter->mode) {
           case 0: *arg0 = mrb_assoc_new(mrb, k, v); break;
@@ -961,6 +992,9 @@ module ORubyVMCompat
           break;
         case ORB_ITER_ARY_INJECT:
           if (!mrb_immediate_p(iter->out)) mrb_gc_protect(mrb, iter->out);
+          break;
+        case ORB_ITER_ARY_EACH_CONS:
+          mrb_gc_protect(mrb, iter->out2);
           break;
         }
       }
@@ -1136,6 +1170,10 @@ module ORubyVMCompat
       #define ORB_CHECK_HOOK_HANDOFF(mrb) do { } while (0)
     C
     source[start_idx...end_pos] = replacement
+    # as MRI words it
+    n = 0
+    source.gsub!('"unexpected yield"') { n += 1; '"no block given (yield)"' }
+    raise "ORubyVMCompat.split_vm_exec: yield's message" unless n == 2
   end
 
   # "#{a}#{b}": a BINARY and a UTF-8 string, both with other than ASCII, do
@@ -1310,21 +1348,73 @@ module ORubyVMCompat
   # Adding a key to a Hash that a block is iterating over raises, as MRI's
   # iter_lev check does: go-fast.c sets ORUBY_HASH_ITERATING around Hash#each
   # and the Enumerable methods over it. A Hash without the flag pays one bit
-  # test per store; one with it, a lookup, and a store to a key it has sets
+  # test per store; one with it stores into the entry the key has, and sets
   # ORUBY_HASH_ITER_WRITTEN (the iteration's value snapshot is stale then).
   # hash.c has its own pipeline (mruby_hash_keys.rb), which calls this.
   def self.hash_iteration(source)
     replace(source, "#include <mruby/internal.h>\n", "#include <mruby/internal.h>\n#include \"oruby-vm-compat.h\"\n")
     replace(source, "MRB_API void\nmrb_hash_set(mrb_state *mrb, mrb_value hash, mrb_value key, mrb_value val)\n{\n  hash_modify(mrb, hash);\n",
       <<~'C')
-      static void
-      oruby_hash_iter_add_check(mrb_state *mrb, struct RHash *h, mrb_value key)
+      static hash_entry*
+      oruby_hash_find(mrb_state *mrb, struct RHash *h, mrb_value key)
       {
-        mrb_value v;
-        if (!h_get(mrb, h, key, &v)) {
-          mrb_raise(mrb, E_RUNTIME_ERROR, "can't add a new key into hash during iteration");
+        if (h_ar_p(h)) return ea_get_by_key(mrb, ar_ea(h), ar_ea_capa(h), ar_size(h), key, h);
+        if (!ht_size(h)) return NULL;
+        if (ht_needs_mixed_lookup(h, key)) return ea_get_by_key(mrb, ht_ea(h), ht_ea_capa(h), ht_size(h), key, h);
+        IB_FIND_BY_KEY(mrb, h, key, it) {
+          return ib_it_entry(it);
         }
+        return NULL;
+      }
+
+      /* a store during an iteration: only to a key it has, whose entry stays
+         where it is (h_set might move entries), with one lookup */
+      static void
+      oruby_hash_iter_store(mrb_state *mrb, struct RHash *h, mrb_value key, mrb_value val)
+      {
+        hash_entry *e = oruby_hash_find(mrb, h, key);
+        if (!e) mrb_raise(mrb, E_RUNTIME_ERROR, "can't add a new key into hash during iteration");
+        e->val = val;
         h->flags |= ORUBY_HASH_ITER_WRITTEN;
+      }
+
+      /* The value now of keys[i], keys being those h had when its iteration
+         began; FALSE when it was deleted. It walks the entries beside the keys,
+         as neither is reordered while h is ORUBY_HASH_ITERATING, instead of
+         looking the key up: MRI does not call its #hash either. */
+      mrb_bool
+      oruby_hash_iter_value(mrb_state *mrb, mrb_value hash, mrb_value keys, mrb_int i, struct oruby_hash_cursor *cur, mrb_value *valp)
+      {
+        struct RHash *h = mrb_hash_ptr(hash);
+        hash_entry *ea = h_ar_p(h) ? ar_ea(h) : ht_ea(h);
+        uint32_t used = h_ar_p(h) ? ar_ea_n_used(h) : ht_ea_n_used(h);
+        if (cur->ea != ea || cur->used != used) {
+          cur->ea = ea;
+          cur->used = used;
+          cur->entry = 0;
+          cur->key = 0;
+        }
+        for (; cur->entry < used; cur->entry++) {
+          hash_entry *e = ea + cur->entry;
+          if (entry_deleted_p(e)) continue;
+          while (cur->key < RARRAY_LEN(keys) && RARRAY_PTR(keys)[cur->key].w != e->key.w) cur->key++;
+          if (cur->key < i) continue;
+          if (cur->key > i) return FALSE;
+          *valp = e->val;
+          return TRUE;
+        }
+        return FALSE;
+      }
+
+      /* a cursor over hash as it is, put at entry and key */
+      void
+      oruby_hash_cursor_at(mrb_value hash, struct oruby_hash_cursor *cur, uint32_t entry, mrb_int key)
+      {
+        struct RHash *h = mrb_hash_ptr(hash);
+        cur->ea = h_ar_p(h) ? ar_ea(h) : ht_ea(h);
+        cur->used = h_ar_p(h) ? ar_ea_n_used(h) : ht_ea_n_used(h);
+        cur->entry = entry;
+        cur->key = key;
       }
 
       MRB_API void
@@ -1332,12 +1422,16 @@ module ORubyVMCompat
       {
         hash_modify(mrb, hash);
         if (mrb_unlikely(mrb_hash_ptr(hash)->flags & ORUBY_HASH_ITERATING)) {
-          oruby_hash_iter_add_check(mrb, mrb_hash_ptr(hash), key);
+          oruby_hash_iter_store(mrb, mrb_hash_ptr(hash), key, val);
+          mrb_field_write_barrier_value(mrb, mrb_basic_ptr(hash), val);
+          return;
         }
     C
     replace(source, "    H_CHECK_MODIFIED(mrb, h2) {h_set(mrb, h1, key, val);}",
-      "    if (mrb_unlikely(h1->flags & ORUBY_HASH_ITERATING)) oruby_hash_iter_add_check(mrb, h1, key);\n" \
-      "    H_CHECK_MODIFIED(mrb, h2) {h_set(mrb, h1, key, val);}")
+      "    if (mrb_unlikely(h1->flags & ORUBY_HASH_ITERATING)) {\n" \
+      "      H_CHECK_MODIFIED(mrb, h2) {oruby_hash_iter_store(mrb, h1, key, val);}\n" \
+      "    }\n" \
+      "    else H_CHECK_MODIFIED(mrb, h2) {h_set(mrb, h1, key, val);}")
     # as in MRI, nor can its keys be replaced or rehashed: with keys only
     # deleted, a Hash's iteration may take an unchanged size for an unchanged
     # key set (go-fast.c hash_each_kv)

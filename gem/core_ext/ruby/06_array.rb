@@ -836,25 +836,6 @@ class Array
   end
   alias collect_concat flat_map
 
-  # the windows are native slices (Enumerable#each_cons keeps and dups a buffer
-  # for every element)
-  def each_cons(n, &block)
-    n = Kernel.__to_int(n)
-    raise ArgumentError, "invalid size" if n <= 0
-    unless block
-      return to_enum(:each_cons, n) do
-        sz = size
-        sz < n ? 0 : sz - n + 1
-      end
-    end
-    i = 0
-    while i + n <= size
-      yield self[i, n]
-      i += 1
-    end
-    self
-  end
-
   alias __orig_sample sample
   def sample(*args)
     opts = {}
@@ -955,8 +936,11 @@ class Array
   def reject(&block)
     return to_enum(:reject) { size } unless block_given?
     res = []
-    each do |x|
+    i = 0
+    while i < length
+      x = self[i]
       res << x unless yield(x)
+      i += 1
     end
     res
   end
@@ -1006,8 +990,11 @@ class Array
   def select(&block)
     return to_enum(:select) { size } unless block_given?
     res = []
-    each do |x|
+    i = 0 # not #each, which a subclass may define
+    while i < length
+      x = self[i]
       res << x if yield(x)
+      i += 1
     end
     res
   end

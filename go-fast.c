@@ -335,6 +335,7 @@ typedef struct {
   mrb_value src, keys, vals; /* a Hash's keys and values at the start */
   mrb_value k, v, val; /* a Hash's key and value; the element */
   mrb_int i, cur, last;
+  struct oruby_hash_cursor hcur;
 } eiter;
 
 /* a block that takes a yielded [key, value] as it takes key, value: a proc
@@ -362,6 +363,7 @@ static void eiter_init(mrb_state *mrb, eiter *it, mrb_value self, int kind) {
   if (kind == EK_HASH) {
     it->keys = mrb_hash_keys(mrb, self);
     it->vals = mrb_hash_values(mrb, self);
+    memset(&it->hcur, 0, sizeof(it->hcur));
   }
   if (kind == EK_RANGE) {
     struct RRange *r = mrb_range_raw_ptr(self);
@@ -377,8 +379,8 @@ static void eiter_init(mrb_state *mrb, eiter *it, mrb_value self, int kind) {
 /* a Hash iterated over (hash_iter_call) that has its keys and values of
    the start: with a key added, replaced or rehashed raising, a size of the
    start means none was deleted, and ORUBY_HASH_ITER_WRITTEN tells of a value
-   stored (hash.c, ORubyVMCompat.hash_iteration). Otherwise each key is
-   looked up. */
+   stored (hash.c, ORubyVMCompat.hash_iteration). Otherwise each key's value
+   is read again. */
 static inline mrb_bool hash_unchanged(mrb_state *mrb, mrb_value h, mrb_int n) {
   uint32_t f = mrb_hash_ptr(h)->flags;
   return (f & (ORUBY_HASH_ITERATING | ORUBY_HASH_ITER_WRITTEN)) == ORUBY_HASH_ITERATING && mrb_hash_size(mrb, h) == n;
@@ -397,7 +399,9 @@ static __attribute__((noinline)) mrb_bool eiter_hash_step(mrb_state *mrb, eiter 
       it->has_val = FALSE;
       return TRUE;
     }
-    mrb_value v = mrb_hash_fetch(mrb, it->src, k, mrb_undef_value());
+    mrb_value v = mrb_undef_value();
+    if (mrb_hash_ptr(it->src)->flags & ORUBY_HASH_ITERATING) oruby_hash_iter_value(mrb, it->src, it->keys, i, &it->hcur, &v);
+    else v = mrb_hash_fetch(mrb, it->src, k, v);
     if (!mrb_undef_p(v)) {
       it->k = k;
       it->v = v;
@@ -583,6 +587,20 @@ static mrb_value hash_iter_lock_m(mrb_state *mrb, mrb_value self) {
 static mrb_value hash_iter_unlock_m(mrb_state *mrb, mrb_value self) {
   mrb_hash_ptr(self)->flags &= ~(ORUBY_HASH_ITERATING | ORUBY_HASH_ITER_WRITTEN);
   return mrb_nil_value();
+}
+/* __oruby_iter_value(keys, i, cur): keys[i]'s value now, or cur when it was
+   deleted; cur keeps the place in the entries (oruby_hash_iter_value) */
+static mrb_value hash_iter_value_m(mrb_state *mrb, mrb_value self) {
+  mrb_value keys, cur, v;
+  mrb_int i;
+  mrb_get_args(mrb, "AiA", &keys, &i, &cur);
+  if (!(mrb_hash_ptr(self)->flags & ORUBY_HASH_ITERATING)) return mrb_hash_fetch(mrb, self, mrb_ary_ref(mrb, keys, i), cur);
+  struct oruby_hash_cursor c = {NULL, 0, 0, 0};
+  oruby_hash_cursor_at(self, &c, (uint32_t)mrb_integer(mrb_ary_ref(mrb, cur, 0)), mrb_integer(mrb_ary_ref(mrb, cur, 1)));
+  mrb_bool found = oruby_hash_iter_value(mrb, self, keys, i, &c, &v);
+  mrb_ary_set(mrb, cur, 0, mrb_fixnum_value(c.entry));
+  mrb_ary_set(mrb, cur, 1, mrb_fixnum_value(c.key));
+  return found ? v : cur;
 }
 static mrb_value d_range_each(mrb_state *mrb, mrb_value self) {
   mrb_value blk = cur_blk(mrb);
@@ -960,6 +978,12 @@ static mrb_value e_by(mrb_state *mrb, mrb_value self, int dir) {
 static mrb_value d_e_min_by(mrb_state *mrb, mrb_value self) { return e_by(mrb, self, -1); }
 static mrb_value d_e_max_by(mrb_state *mrb, mrb_value self) { return e_by(mrb, self, 1); }
 
+/* as MRI, an Array's slices are no larger than it is at the start (which only
+   shows when the block adds to it) */
+static mrb_int slice_size(mrb_value ary, mrb_int n) {
+  mrb_int len = RARRAY_LEN(ary);
+  return len > 0 && n > len ? len : n;
+}
 /* each_slice(n): n at a time, a new Array each; the rest last */
 static mrb_value d_e_each_slice(mrb_state *mrb, mrb_value self) {
   mrb_value blk = cur_blk(mrb), e;
@@ -967,6 +991,7 @@ static mrb_value d_e_each_slice(mrb_state *mrb, mrb_value self) {
   mrb_int n = mrb_integer(mrb_get_argv(mrb)[0]);
   int kind = enum_kind(mrb, self);
   if (kind == EK_ARY) {
+    n = slice_size(self, n);
     if (!sym) {
       struct oruby_vm_iter vit;
       mrb_value res;
@@ -979,9 +1004,9 @@ static mrb_value d_e_each_slice(mrb_state *mrb, mrb_value self) {
       if (oruby_vm_iter_run(mrb, blk, &vit, &res)) return res;
     }
     int ai = mrb_gc_arena_save(mrb);
-    for (mrb_int i = 0; i < RARRAY_LEN(self); i += n) {
+    for (mrb_int i = 0, chunk = n; chunk == n && i < RARRAY_LEN(self); i += n) {
       mrb_int rem = RARRAY_LEN(self) - i;
-      mrb_int chunk = rem < n ? rem : n;
+      chunk = rem < n ? rem : n;
       yield1(mrb, blk, sym, mrb_ary_new_from_values(mrb, chunk, RARRAY_PTR(self) + i));
       mrb_gc_arena_restore(mrb, ai);
     }
@@ -1031,28 +1056,8 @@ static mrb_value d_e_each_cons(mrb_state *mrb, mrb_value self) {
   mrb_value blk = cur_blk(mrb), e;
   mrb_sym sym = blk_sym(blk);
   mrb_int n = mrb_integer(mrb_get_argv(mrb)[0]);
-  eiter it;
-  eiter_init(mrb, &it, self, enum_kind(mrb, self));
-  mrb_value buf = mrb_ary_new(mrb);
-  int ai = mrb_gc_arena_save(mrb);
-  while (eiter_next(mrb, &it, &e)) {
-    mrb_ary_push(mrb, buf, e);
-    if (RARRAY_LEN(buf) > n) mrb_ary_shift(mrb, buf);
-    if (RARRAY_LEN(buf) == n) yield1(mrb, blk, sym, mrb_ary_new_from_values(mrb, n, RARRAY_PTR(buf)));
-    mrb_gc_arena_restore(mrb, ai);
-  }
-  return self;
-}
-/* Array#each_cons (06_array.rb): self[i, n] while there are n from i */
-static mrb_bool p_ary_each_cons(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
-  return argc == 1 && mrb_fixnum_p(argv[0]) && mrb_integer(argv[0]) > 0 && mrb_proc_p(blk) && root_fiber(mrb) &&
-         mrb_obj_class(mrb, self) == mrb->array_class;
-}
-static mrb_value d_ary_each_cons(mrb_state *mrb, mrb_value self) {
-  mrb_value blk = cur_blk(mrb);
-  mrb_sym sym = blk_sym(blk);
-  mrb_int n = mrb_integer(mrb_get_argv(mrb)[0]);
-  if (!sym) {
+  int kind = enum_kind(mrb, self);
+  if (kind == EK_ARY && !sym) {
     struct oruby_vm_iter vit;
     mrb_value res;
     vit.kind = ORB_ITER_ARY_EACH_CONS;
@@ -1063,14 +1068,18 @@ static mrb_value d_ary_each_cons(mrb_state *mrb, mrb_value self) {
     vit.cur_elem = vit.out = vit.out2 = mrb_nil_value();
     if (oruby_vm_iter_run(mrb, blk, &vit, &res)) return res;
   }
+  eiter it;
+  eiter_init(mrb, &it, self, kind);
+  mrb_value buf = mrb_ary_new(mrb);
   int ai = mrb_gc_arena_save(mrb);
-  for (mrb_int i = 0; i + n <= RARRAY_LEN(self); i++) {
-    yield1(mrb, blk, sym, mrb_ary_new_from_values(mrb, n, RARRAY_PTR(self) + i));
+  while (eiter_next(mrb, &it, &e)) {
+    mrb_ary_push(mrb, buf, e);
+    if (RARRAY_LEN(buf) > n) mrb_ary_shift(mrb, buf);
+    if (RARRAY_LEN(buf) == n) yield1(mrb, blk, sym, mrb_ary_new_from_values(mrb, n, RARRAY_PTR(buf)));
     mrb_gc_arena_restore(mrb, ai);
   }
   return self;
 }
-
 static mrb_bool p_int_times(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
   return argc == 0 && mrb_proc_p(blk) && root_fiber(mrb) && mrb_fixnum_p(self);
 }
@@ -2526,6 +2535,7 @@ static mrb_value d_enum_map(mrb_state *mrb, mrb_value self) {
     mrb_int n = mrb_integer(RARRAY_PTR(args)[0]);
     if (mrb_array_p(obj)) {
       mrb_int len = RARRAY_LEN(obj);
+      n = slice_size(obj, n);
       mrb_int capa = len > 0 ? (len - 1) / n + 1 : 0;
       if (capa > 1000000) capa = 1000000;
       mrb_value out = mrb_ary_new_capa(mrb, capa);
@@ -2556,9 +2566,9 @@ static mrb_value d_enum_map(mrb_state *mrb, mrb_value self) {
         if (oruby_vm_iter_run(mrb, blk, &vit, &res)) return res;
       }
       int ai = mrb_gc_arena_save(mrb);
-      for (mrb_int i = 0; i < RARRAY_LEN(obj); i += n) {
+      for (mrb_int i = 0, chunk = n; chunk == n && i < RARRAY_LEN(obj); i += n) {
         mrb_int rem = RARRAY_LEN(obj) - i;
-        mrb_int chunk = rem < n ? rem : n;
+        chunk = rem < n ? rem : n;
         mrb_value slice = mrb_ary_new_from_values(mrb, chunk, RARRAY_PTR(obj) + i);
         mrb_ary_push(mrb, out, yield1(mrb, blk, sym, slice));
         mrb_gc_arena_restore(mrb, ai);
@@ -2624,10 +2634,13 @@ static mrb_value d_enum_map(mrb_state *mrb, mrb_value self) {
   mrb_int n = mrb_integer(RARRAY_PTR(args)[0]);
   if (mrb_array_p(obj)) {
     mrb_value out = mrb_ary_new(mrb);
+    mrb_value buf = mrb_ary_new(mrb); /* the last n read, whatever the block does to obj */
     int ai = mrb_gc_arena_save(mrb);
-    for (mrb_int i = 0; i + n <= RARRAY_LEN(obj); i++) {
-      mrb_value cons = mrb_ary_new_from_values(mrb, n, RARRAY_PTR(obj) + i);
-      mrb_ary_push(mrb, out, yield1(mrb, blk, sym, cons));
+    for (mrb_int i = 0; i < RARRAY_LEN(obj); i++) {
+      mrb_ary_push(mrb, buf, RARRAY_PTR(obj)[i]);
+      if (RARRAY_LEN(buf) > n) mrb_ary_shift(mrb, buf);
+      if (RARRAY_LEN(buf) < n) continue;
+      mrb_ary_push(mrb, out, yield1(mrb, blk, sym, mrb_ary_new_from_values(mrb, n, RARRAY_PTR(buf))));
       mrb_gc_arena_restore(mrb, ai);
     }
     return out;
@@ -3175,7 +3188,7 @@ static const fast_def fast_defs[] = {
   {"Array", 0, "inject", p_ary_inject, d_ary_inject, -1},
   {"Array", 0, "tally", p_enum_none0, d_ary_tally, -1},
   {"Array", 0, "group_by", p_enum_blk0, d_ary_group_by, -1},
-  {"Array", 0, "each_cons", p_ary_each_cons, d_ary_each_cons, -1},
+  {"Array", 0, "each_cons", p_e_n, d_e_each_cons, -1},
   {"Array", 0, "each_slice", p_e_n, d_e_each_slice, -1},
   {"Array", 0, "partition", p_e_blk, d_e_partition, -1},
   {"Array", 0, "each_with_object", p_e_obj, d_e_each_with_object, -1},
@@ -3495,9 +3508,9 @@ void _orb_fast_install(mrb_state *mrb) {
     if (d->direct == d_set_add) set_add_fn = fast_fns[n];
     if (d->direct == d_int_times) int_times_fn = fast_fns[n];
     if (d->direct == d_ary_map) ary_map_fn = fast_fns[n];
-    if (d->direct == d_ary_each_cons) ary_each_cons_fn = fast_fns[n];
     if (strcmp(d->cls, "Array") == 0) {
       if (strcmp(d->name, "each_slice") == 0) ary_each_slice_fn = fast_fns[n];
+      else if (strcmp(d->name, "each_cons") == 0) ary_each_cons_fn = fast_fns[n];
       else if (strcmp(d->name, "first") == 0) { ary_first_fn = fast_fns[n]; ary_first_builtin = fast_builtin[n]; }
       else if (strcmp(d->name, "last") == 0) { ary_last_fn = fast_fns[n]; ary_last_builtin = fast_builtin[n]; }
     }
@@ -3734,4 +3747,5 @@ void _orb_fast_init(mrb_state *mrb) {
   mrb_define_private_method(mrb, mrb->proc_class, "__oruby_symproc_sym", proc_symproc_sym_m, MRB_ARGS_NONE());
   mrb_define_private_method(mrb, mrb->hash_class, "__oruby_iter_lock", hash_iter_lock_m, MRB_ARGS_NONE());
   mrb_define_private_method(mrb, mrb->hash_class, "__oruby_iter_unlock", hash_iter_unlock_m, MRB_ARGS_NONE());
+  mrb_define_private_method(mrb, mrb->hash_class, "__oruby_iter_value", hash_iter_value_m, MRB_ARGS_REQ(3));
 }

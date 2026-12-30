@@ -21,14 +21,14 @@ class Hash
     return to_enum(:each) { size } unless block
     ks = __oruby_hash_keys
     own = __oruby_iter_lock
+    cur = [0, 0] # where __oruby_iter_value is; what it returns for a deleted key
     begin
       i = 0
       len = ks.length
       while i < len
         k = ks[i]
-        if __oruby_hash_key_p(k)
-          yield [k, __oruby_hash_aref(k)]
-        end
+        v = __oruby_iter_value(ks, i, cur)
+        yield [k, v] unless cur.equal?(v)
         i += 1
       end
     ensure
@@ -42,12 +42,13 @@ class Hash
     return to_enum(:each_key) { size } unless block
     ks = __oruby_hash_keys
     own = __oruby_iter_lock
+    cur = [0, 0] # where __oruby_iter_value is; what it returns for a deleted key
     begin
       i = 0
       len = ks.length
       while i < len
         k = ks[i]
-        yield k if __oruby_hash_key_p(k)
+        yield k unless cur.equal?(__oruby_iter_value(ks, i, cur))
         i += 1
       end
     ensure
@@ -60,12 +61,13 @@ class Hash
     return to_enum(:each_value) { size } unless block
     ks = __oruby_hash_keys
     own = __oruby_iter_lock
+    cur = [0, 0] # where __oruby_iter_value is; what it returns for a deleted key
     begin
       i = 0
       len = ks.length
       while i < len
-        k = ks[i]
-        yield __oruby_hash_aref(k) if __oruby_hash_key_p(k)
+        v = __oruby_iter_value(ks, i, cur)
+        yield v unless cur.equal?(v)
         i += 1
       end
     ensure

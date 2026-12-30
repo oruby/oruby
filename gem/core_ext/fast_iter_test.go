@@ -324,6 +324,76 @@ true
 `,
 		},
 		{
+			name: "source_changed_by_the_block",
+			code: `
+own = [1, 2]
+def own.each; yield 9; end
+r = []
+own.each_cons(1) { |x| r << x }
+raise "own each_cons" unless r == [[9]] && own.each_cons(1).to_a == [[9]] && own.each_cons(1).map(&:first) == [9]
+a = [1, 2, 3]
+r = []
+a.each_cons(2) { |w| r << w.dup; a[1] = 9; w[0] = :mine }
+raise "each_cons window #{r}" unless r == [[1, 2], [2, 3]]
+own = Class.new(Array) { def each; yield 9; end }[1, 2]
+f = -> { [own.select { |x| x > 1 }, own.reject { |x| x > 1 }] }
+raise "own select" unless f.() == [[2], [1]] && Fiber.new(&f).resume == [[2], [1]]
+a = [1, 2, 3]
+raise "each_cons map" unless a.each_cons(2).map { |w| a[1] = 9; w.sum } == [3, 5]
+a = [0]
+r = []
+a.each_slice(2) { |w| r << w; a << 5 if a.size < 3 }
+raise "each_slice growing #{r}" unless r == [[0], [5], [5]]
+true
+`,
+		},
+		{
+			name: "hash_changed_by_the_block",
+			code: `
+key = Class.new do
+  attr_reader :i
+  def initialize(i) = @i = i
+  def hash
+    $hashed << @i
+    raise "hash" if $hash_raises
+    @i.hash
+  end
+  def eql?(o) = @i == o.i
+end
+$hashed = []
+$hash_raises = false
+[3, 40].each do |n|
+  h = (1..n).to_h { |i| [key.new(i), i] }
+  $hashed = []
+  h.each { |k, v| h[k] = -v }
+  raise "one #hash a store: #{$hashed}" unless $hashed == (1..n).to_a && h.values == (1..n).map { |i| -i }
+  $hashed = []
+  r = []
+  h.each { |k, v| r << v; h[k] = 0 if v == -1 }
+  raise "none to go on: #{$hashed}" unless $hashed == [1]
+  $hashed = []
+  Fiber.new { h.each { |k, v| h[k] = v }; h.each_value { }; h.each_key { } }.resume
+  raise "in a Fiber: #{$hashed}" unless $hashed == (1..n).to_a
+  raise "values" unless r == (1..n).map { |i| -i }
+  ks = h.keys
+  h.delete(ks[0])
+  r = []
+  h.each { |k, v| r << k.i; h.delete(ks[2]) if k.i == 2; h[ks[1]] = :new }
+  raise "deleted #{r}" unless r == [2, *(4..n)]
+  raise "stored" unless h[ks[1]] == :new && h.size == n - 2
+  h.each { |k, v| h.clear }
+  raise "cleared" unless h.empty?
+end
+h = { a: 1, b: 2 }
+raise "add" unless begin; h.each { h[:c] = 3 }; rescue => e; e.message; end == "can't add a new key into hash during iteration"
+h.each { |k, v| h.merge!(b: 5) }
+raise "merge!" unless h == { a: 1, b: 5 }
+def no_block = yield
+raise "yield" unless begin; no_block; rescue LocalJumpError => e; e.message; end == "no block given (yield)"
+true
+`,
+		},
+		{
 			name: "nested_and_recursive",
 			code: `
 def rec_sum(ary, depth)
@@ -490,5 +560,65 @@ func TestFastIterTwoStates(t *testing.T) {
 		if i == 0 {
 			second.Close()
 		}
+	}
+}
+
+// TestTraceEnabledMidway: a TracePoint enabled while code runs in the hot VM
+// moves it to the hooked one without losing the jump or call it is at. Each
+// case has a state of its own: once moved, a frame stays in the hooked VM.
+func TestTraceEnabledMidway(t *testing.T) {
+	run := func(name, code, want string) {
+		t.Helper()
+		mrb := oruby.MrbOpen()
+		defer mrb.Close()
+		v, err := mrb.Eval(code)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		} else if got := v.String(); got != want {
+			t.Errorf("%s: %s, want %s", name, got, want)
+		}
+	}
+	run("rescue clause", `
+def f(tp)
+  [1].each { tp.enable; raise "q" }
+rescue ArgumentError
+  "ArgumentError"
+rescue RuntimeError
+  "RuntimeError"
+end
+tp = TracePoint.new(:line) { }
+begin
+  f(tp)
+ensure
+  tp.disable
+end`, "RuntimeError")
+	run("rescue modifier", `
+tp = TracePoint.new(:line) { }
+r = ([1].map { tp.enable; raise "q" } rescue $!.message)
+tp.disable
+r`, "q")
+	run("GC in the handler while an exception is pending", `
+tp = TracePoint.new(:line) { 3.times { GC.start; Array.new(3000) { Object.new } } }
+r = 20.times.map { |i| begin; [1].each { tp.enable; raise "q#{i}" }; rescue => e; e.message; end }
+tp.disable
+r = (([1].map { tp.enable; raise "z" }) rescue $!.inspect); tp.disable
+r`, "#<RuntimeError: z>")
+	// another thread enables it wherever the loop is when it gets its turn
+	for i := 0; i < 6; i++ {
+		run("from a thread", `
+def add(a, b) = a + b
+tp = TracePoint.new(:class) { }
+on = false
+th = Thread.new { sleep 0.001; tp.enable; on = true }
+s = i = n = 0
+until on && n > 50
+  if i.odd? then s = add(s, i) else s = add(s, 1) end
+  i = add(i, 1)
+  n += 1 if on
+end
+th.join
+tp.disable
+want = (i / 2) * (i / 2) + (i + 1) / 2
+(s == want).to_s`, "true")
 	}
 }
