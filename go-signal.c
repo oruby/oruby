@@ -198,9 +198,29 @@ static void orb_vm_hook(mrb_state *mrb, const struct mrb_irep *irep, const mrb_c
 // default (a SIGUSR1 nobody waits for is dropped, SIGPIPE only ends the
 // program on stdout/stderr), so after signal.Ignore releases it from the Go
 // runtime this installs SIG_DFL itself, as MRI's SYSTEM_DEFAULT does.
+#ifndef _WIN32
+// Go's handlers _orb_sig_dfl replaced: signal.Notify does not install those
+// of the signals Go has for crashes (SIGTRAP on macOS) again
+static struct sigaction orb_go_handler[64];
+static uint64_t orb_go_replaced;
+#endif
+
+void _orb_sig_go_handler(int signo) {
+#ifndef _WIN32
+  if (signo > 0 && signo < 64 && (orb_go_replaced >> signo & 1)) {
+    sigaction(signo, &orb_go_handler[signo], NULL);
+    orb_go_replaced &= ~((uint64_t)1 << signo);
+  }
+#endif
+}
+
 void _orb_sig_dfl(int signo) {
 #ifndef _WIN32
   struct sigaction sa;
+  if (signo > 0 && signo < 64 && sigaction(signo, NULL, &sa) == 0 && (sa.sa_flags & SA_SIGINFO)) {
+    orb_go_handler[signo] = sa;
+    orb_go_replaced |= (uint64_t)1 << signo;
+  }
   memset(&sa, 0, sizeof(sa));
   sa.sa_handler = SIG_DFL;
   sigemptyset(&sa.sa_mask);
@@ -208,6 +228,25 @@ void _orb_sig_dfl(int signo) {
 #else
   signal(signo, SIG_DFL);
 #endif
+}
+
+// the signals ignored when the process started, read before Go's runtime
+// replaces their handlers
+static uint64_t orb_sig_ignored;
+
+#ifndef _WIN32
+__attribute__((constructor)) static void orb_sig_inherited(void) {
+  for (int signo = 1; signo < 64; signo++) {
+    struct sigaction sa;
+    if (sigaction(signo, NULL, &sa) == 0 && !(sa.sa_flags & SA_SIGINFO) && sa.sa_handler == SIG_IGN) {
+      orb_sig_ignored |= (uint64_t)1 << signo;
+    }
+  }
+}
+#endif
+
+int _orb_sig_was_ignored(int signo) {
+  return signo > 0 && signo < 64 && (orb_sig_ignored >> signo & 1);
 }
 
 // End the process with signo, as an uncaught SignalException does in MRI.

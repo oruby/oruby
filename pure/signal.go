@@ -27,6 +27,10 @@ var signalProc struct {
 	// states are those that catch a signal; true when the handler is the
 	// default one, which raises
 	states map[syscall.Signal]map[*MrbState]bool
+	// system are the signals left to the OS default action (SYSTEM_DEFAULT)
+	// that Go's runtime would drop or answer with a goroutine dump: received
+	// here, they end the process
+	system map[syscall.Signal]bool
 	// exit is the signal whose uncaught SignalException ended a program
 	exit syscall.Signal
 }
@@ -38,8 +42,12 @@ type signalState struct {
 	pending atomic.Uint64
 	// wake is signalled with it, for a main thread that waits
 	wake chan struct{}
+	// deferred are those Thread.handle_interrupt holds back
+	deferred uint64
 	// held > 0: a handler runs, or HoldSignals; signals stay pending
 	held int
+	// trapping: the main thread runs a trap handler
+	trapping bool
 	// trap runs signo's Signal.trap handler; false when it has none
 	trap func(signo int) (bool, error)
 	// exitTrap is trap("EXIT")'s handler
@@ -63,6 +71,25 @@ func (mrb *MrbState) SignalDefaults() {
 			mrb.SignalCatch(sig, true)
 		}
 	}
+	for _, sig := range systemSignals {
+		mrb.SignalSystemDefault(sig)
+	}
+	for _, sig := range ignoredSignals {
+		mrb.SignalIgnore(sig)
+	}
+}
+
+// inTrap: the running thread runs a trap handler, where taking a Mutex or a
+// Monitor raises (MRI: the code it interrupted may hold it).
+func (mrb *MrbState) inTrap() bool {
+	return mrb.threads.sig.trapping && mrb.c.thread == mrb.threads.main
+}
+
+func (mrb *MrbState) checkTrap() error {
+	if mrb.inTrap() {
+		return mrb.errorf(mrb.ClassGet("ThreadError"), "can't be called from trap context")
+	}
+	return nil
 }
 
 // SignalDefaultsOn reports whether SignalDefaults was called.
@@ -97,6 +124,7 @@ func (mrb *MrbState) SignalCatch(sig syscall.Signal, raising bool) {
 		p.states[sig] = map[*MrbState]bool{}
 	}
 	p.states[sig][mrb] = raising
+	delete(p.system, sig)
 	signal.Notify(p.ch, sig)
 }
 
@@ -105,11 +133,12 @@ func (mrb *MrbState) SignalIgnore(sig syscall.Signal) {
 	signalProc.Lock()
 	defer signalProc.Unlock()
 	if mrb.signalDrop(sig) {
+		delete(signalProc.system, sig)
 		signal.Ignore(sig)
 	}
 }
 
-// SignalSystemDefault gives sig back its default action, Go's.
+// SignalSystemDefault gives sig back the OS default action.
 func (mrb *MrbState) SignalSystemDefault(sig syscall.Signal) {
 	signalProc.Lock()
 	defer signalProc.Unlock()
@@ -117,14 +146,27 @@ func (mrb *MrbState) SignalSystemDefault(sig syscall.Signal) {
 		signalStart()
 		// Reset alone leaves an ignored signal ignored
 		signal.Notify(signalProc.ch, sig)
-		signal.Reset(sig)
+		if goDefault(sig) {
+			signal.Reset(sig)
+		} else {
+			signalProc.system[sig] = true
+		}
 	}
+}
+
+// SignalAtSystemDefault reports whether sig was given to the OS default
+// action (trap's SYSTEM_DEFAULT) and that is to end the process.
+func SignalAtSystemDefault(sig syscall.Signal) bool {
+	signalProc.Lock()
+	defer signalProc.Unlock()
+	return signalProc.system[sig]
 }
 
 // signalDrop stops passing sig to mrb; true when no state catches it then.
 func (mrb *MrbState) signalDrop(sig syscall.Signal) bool {
 	delete(signalProc.states[sig], mrb)
 	mrb.threads.sig.pending.And(^(uint64(1) << sig))
+	mrb.threads.sig.deferred &^= uint64(1) << sig
 	return len(signalProc.states[sig]) == 0
 }
 
@@ -144,6 +186,7 @@ func signalStart() {
 	if signalProc.ch == nil {
 		signalProc.ch = make(chan os.Signal, 16)
 		signalProc.states = map[syscall.Signal]map[*MrbState]bool{}
+		signalProc.system = map[syscall.Signal]bool{}
 		go signalLoop(signalProc.ch)
 	}
 }
@@ -170,10 +213,20 @@ func (mrb *MrbState) SignalSelf(sig syscall.Signal) {
 	signalArrived(sig)
 }
 
+// SignalDirect is for a signal the process sends itself that Go's runtime
+// does not pass on (signalLost): it arrives here. False for another one.
+func (mrb *MrbState) SignalDirect(sig syscall.Signal) bool {
+	if !signalLost(sig) {
+		return false
+	}
+	signalArrived(sig)
+	return true
+}
+
 // signalArrived marks sig pending in the states that catch it.
 func signalArrived(sig syscall.Signal) {
-	stuck := false
 	signalProc.Lock()
+	stuck := signalProc.system[sig] && len(signalProc.states[sig]) == 0
 	for mrb, raising := range signalProc.states[sig] {
 		st := &mrb.threads.sig
 		if st.pending.Or(1<<sig)&(1<<sig) != 0 && raising {
@@ -240,8 +293,10 @@ func (mrb *MrbState) rearmSignals() {
 
 // runSignals runs the handlers of the pending signals, in the main thread;
 // what one raises is returned, to raise where the thread was.
-func (mrb *MrbState) runSignals() error {
+// blocking: at a wait, where handle_interrupt's :on_blocking ones are taken.
+func (mrb *MrbState) runSignals(blocking bool) error {
 	s := &mrb.threads.sig
+	var deferred uint64
 	if !s.ready() || mrb.c.thread != mrb.threads.main {
 		return nil
 	}
@@ -255,9 +310,14 @@ func (mrb *MrbState) runSignals() error {
 		mrb.GCProtect(objValue(exc))
 	}
 	defer mrb.rearmSignals()
+	defer func() { s.deferred |= deferred }()
 	for s.pending.Load() != 0 {
 		signo := bits.TrailingZeros64(s.pending.Load())
 		s.pending.And(^(uint64(1) << signo))
+		if mrb.signalMasked(signo, blocking) {
+			deferred |= uint64(1) << signo
+			continue
+		}
 		if err := mrb.runSignal(signo); err != nil {
 			mrb.exc = nil
 			raised := mrb.errExc(err)
@@ -271,12 +331,60 @@ func (mrb *MrbState) runSignals() error {
 	return nil
 }
 
+// signalMasked: Thread.handle_interrupt holds back the exception signo's
+// default handler raises. A trap handler runs all the same, as in MRI.
+func (mrb *MrbState) signalMasked(signo int, blocking bool) bool {
+	masks := mrb.threads.main.masks
+	if len(masks) == 0 {
+		return false
+	}
+	signalProc.Lock()
+	raising := signalProc.states[syscall.Signal(signo)][mrb]
+	signalProc.Unlock()
+	if !raising {
+		return false
+	}
+	name := "SignalException"
+	if syscall.Signal(signo) == syscall.SIGINT {
+		name = "Interrupt"
+	}
+	cls := mrb.ClassGet(name)
+	for i := len(masks) - 1; i >= 0; i-- {
+		timing := ""
+		masks[i].hash().each(func(k, v Value) bool {
+			if le, err := mrb.Funcall(cls.Value(), "<=", k); err == nil && le.Truthy() {
+				timing = mrb.Name(v.Sym())
+			}
+			return timing == ""
+		})
+		if timing != "" {
+			return timing == "never" || timing == "on_blocking" && !blocking
+		}
+	}
+	return false
+}
+
+// retryDeferred makes what handle_interrupt held back pending again: its
+// masks changed, or a wait begins.
+func (mrb *MrbState) retryDeferred() {
+	s := &mrb.threads.sig
+	if s.deferred != 0 {
+		s.pending.Or(s.deferred)
+		s.deferred = 0
+		mrb.rearmSignals()
+	}
+}
+
 func (mrb *MrbState) runSignal(signo int) error {
 	s := &mrb.threads.sig
 	s.held++
 	defer func() { s.held-- }()
 	if s.trap != nil {
-		if done, err := s.trap(signo); done || err != nil {
+		was := s.trapping
+		s.trapping = true
+		done, err := s.trap(signo)
+		s.trapping = was
+		if done || err != nil {
 			return err
 		}
 	}
@@ -302,8 +410,11 @@ func (mrb *MrbState) signalExit(exc Value) (int, bool) {
 		return 0, false
 	}
 	v := mrb.GetIV(exc, "@signo")
-	if !v.IsInt() || v.Int() <= 0 || v.Int() >= 64 {
+	if !v.IsInt() || v.Int() < 0 || v.Int() >= 64 {
 		return 0, false
+	}
+	if v.Int() == 0 {
+		return 1, true
 	}
 	if !endsProcess(syscall.Signal(v.Int())) {
 		return 1, true
@@ -327,14 +438,15 @@ func ExitProcess(code int) {
 	os.Exit(code)
 }
 
-// SignalKillSelf ends the process with sig. Go passes only some signals on to
-// the OS default action; for the others the status is the one a shell reports.
+// SignalKillSelf ends the process with sig, so that its parent sees which.
 func SignalKillSelf(sig syscall.Signal) {
-	if sig == syscall.SIGINT || sig == syscall.SIGTERM || sig == syscall.SIGHUP {
+	if goDefault(sig) {
 		signal.Reset(sig)
 		if p, err := os.FindProcess(os.Getpid()); err == nil && p.Signal(sig) == nil {
 			time.Sleep(200 * time.Millisecond)
 		}
+	} else {
+		signalExec(sig)
 	}
 	os.Exit(128 + int(sig))
 }

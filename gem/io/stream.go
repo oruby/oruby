@@ -1582,6 +1582,7 @@ func ioSymsOf(mrb *rt.MrbState) *ioSyms {
 // raiseWriteErr raises what a write of self failed with
 func raiseWriteErr(mrb *rt.MrbState, self rt.Value, err error) rt.MrbValue {
 	if errors.Is(err, syscall.EPIPE) {
+		rt.SigPipe() // ends the process under trap("PIPE", "SYSTEM_DEFAULT")
 		// MRI's FMODE_SIGNAL_ON_EPIPE: a closed stdout or stderr ends
 		// the program as SIGPIPE would
 		if f, ok := mrb.Data(self).(*os.File); ok && (f == os.Stdout || f == os.Stderr) {
@@ -1622,6 +1623,9 @@ func sysWrite(mrb *rt.MrbState, self rt.Value, text bool) rt.MrbValue {
 	}
 	n, err := writeOnce(mrb, f, b)
 	if err != nil {
+		if errors.Is(err, syscall.EPIPE) {
+			rt.SigPipe()
+		}
 		return mrb.RaiseError(mapWriteErr(err))
 	}
 	if n == len(b) {

@@ -2752,6 +2752,9 @@ func (mrb *MrbState) implicitInt(v Value) (int64, error) {
 	}
 }
 
+// ImplicitInt is implicitInt for Go code building on the package.
+func (mrb *MrbState) ImplicitInt(v Value) (int64, error) { return mrb.implicitInt(v) }
+
 // aryAset is Array#[]= (rb_ary_aset): ary[i] = v, ary[start, len] = v and
 // ary[range] = v, the last two replacing that slice by v's elements
 // (v.to_ary) or by v.

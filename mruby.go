@@ -106,6 +106,7 @@ type MrbState struct {
 	// the exit status an at_exit handler decided (RunAtExitHandlers)
 	atExitStatus    int
 	atExitStatusSet bool
+	exitTrapRan     bool // trap("EXIT")'s handler ran
 
 	funcIndex map[unsafe.Pointer]int // registerMrbFuncT: a funcval's index
 
@@ -168,6 +169,7 @@ func NewCore() (*MrbState, error) {
 		nil,
 		Nil,
 		0,
+		false,
 		false,
 		nil,
 		false,

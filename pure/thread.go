@@ -31,6 +31,8 @@ type rubyThread struct {
 	wake   chan struct{}
 	wait   *threadWait
 	result Value
+	// masks are the Hashes of the Thread.handle_interrupt blocks it is in
+	masks []Value
 	// start holds the block, arguments and keywords the thread runs, as GC
 	// roots until its frame holds them (it may wait for its turn across a GC)
 	start []Value
@@ -167,7 +169,7 @@ func (mrb *MrbState) safepointSignal() error {
 	s := &mrb.threads
 	current := mrb.c.thread
 	if current == s.main {
-		return mrb.runSignals()
+		return mrb.runSignals(false)
 	}
 	if current == nil || s.closing || s.main.dead || s.main.wait != nil && s.main.wait.event != nil {
 		return nil // it runs them when its wait ends (switchThreadRaw)
@@ -181,8 +183,7 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 	// Thread.handle_interrupt(ExceptionClass => :immediate | :on_blocking |
 	// :never) { }: pure's Thread#raise is delivered only where the thread
 	// switches (as a sleep or a wait would see it) and Timeout's deadline is
-	// the cgo build's, so the masks defer nothing: MRI's checks, then the
-	// block.
+	// the cgo build's, so the masks defer only what a signal raises.
 	// Port of: thread.c (rb_thread_s_handle_interrupt) of MRI 4.1.
 	mrb.DefineClassMethodV(threadCls, "handle_interrupt", func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
@@ -202,7 +203,18 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 		if !valid {
 			return mrb.Raisef(mrb.argumentError, "unknown mask signature")
 		}
+		t := mrb.c.thread
+		mrb.GCProtect(h)
+		t.masks = append(t.masks, h)
+		mrb.retryDeferred()
 		v, err := mrb.Yield(blk, nilValue)
+		t.masks = t.masks[:len(t.masks)-1]
+		if t == mrb.threads.main && mrb.threads.sig.deferred != 0 {
+			mrb.retryDeferred()
+			if e := mrb.runSignals(false); e != nil {
+				err = e
+			}
+		}
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -750,13 +762,16 @@ func (mrb *MrbState) waitThreadFor(w threadWait) (bool, error) {
 	if w.isReady() {
 		return true, nil
 	}
+	if current == s.main {
+		mrb.retryDeferred()
+	}
 	current.wait = &w
 	defer func() { current.wait = nil }()
 	for {
 		if w.event == nil && current == s.main && s.sig.ready() {
 			// as MRI: the handler runs and the wait goes on
 			current.wait = nil
-			if err := mrb.runSignals(); err != nil {
+			if err := mrb.runSignals(true); err != nil {
 				return false, err
 			}
 			current.wait = &w

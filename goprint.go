@@ -63,7 +63,11 @@ func (mrb *MrbState) RunAtExitHandlers() {
 	// trap(:EXIT, "DEFAULT"/"IGNORE"/...) leaves a command, not a handler
 	if exitTrap.Type() == MrbTTProc {
 		mrb.SetGV("$__exit_trap_proc__", mrb.NilValue())
-		mrb.Yield(exitTrap, mrb.NilValue())
+		// one set by the handler does not run (MRI's rb_vm_trap_exit)
+		if !mrb.exitTrapRan {
+			mrb.exitTrapRan = true
+			mrb.Yield(exitTrap, mrb.FixnumValue(0))
+		}
 	}
 
 	listVal := mrb.GetGV("$__at_exit_list__")

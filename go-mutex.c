@@ -110,9 +110,34 @@ mx_slow(mrb_state *mrb, mrb_value self, mrb_sym slow, mrb_value blk)
   return mrb_funcall_with_block(mrb, self, slow, 0, NULL, blk);
 }
 
+// the thread that runs a trap handler (Signal.trap), 0 when none: only the
+// main thread of the state that catches signals does
+static mrb_int trap_thread;
+
+mrb_bool
+_orb_trap_context(mrb_state *mrb, mrb_bool on)
+{
+  mrb_int t = _orb_thread_token(mrb);
+  mrb_bool was = trap_thread == t;
+  if (on) trap_thread = t;
+  else if (was) trap_thread = 0;
+  return was;
+}
+
+// a handler that waits for a lock the code it interrupted holds would never
+// end: MRI refuses, held or not
+static void
+mx_check_trap(mrb_state *mrb)
+{
+  if (trap_thread && trap_thread == _orb_thread_token(mrb)) {
+    mrb_raise(mrb, mrb_class_get_id(mrb, MRB_SYM(ThreadError)), "can't be called from trap context");
+  }
+}
+
 static mrb_value
 mx_lock(mrb_state *mrb, mrb_value self)
 {
+  mx_check_trap(mrb);
   if (mx_free(mrb, self)) {
     _orb_mutex_take(mrb, self, mx_cur_fiber(mrb));
     return self;
@@ -161,6 +186,7 @@ mx_synchronize(mrb_state *mrb, mrb_value self)
 {
   mrb_value blk;
   mrb_get_args(mrb, "&", &blk);
+  mx_check_trap(mrb);
   if (mrb_nil_p(blk) || !mx_free(mrb, self)) {
     return mx_slow(mrb, self, MRB_SYM(__oruby_mx_slow_synchronize), blk);
   }

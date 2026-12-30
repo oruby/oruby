@@ -258,12 +258,8 @@ func setPgroup(cmd *exec.Cmd, _ int) {
 	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_PROCESS_GROUP
 }
 
-var signalNumbers = map[string]syscall.Signal{
-	"EXIT": 0, "HUP": syscall.SIGHUP, "INT": syscall.SIGINT, "QUIT": syscall.SIGQUIT,
-	"ILL": syscall.SIGILL, "TRAP": syscall.SIGTRAP, "ABRT": syscall.SIGABRT, "BUS": syscall.SIGBUS,
-	"FPE": syscall.SIGFPE, "KILL": syscall.SIGKILL, "SEGV": syscall.SIGSEGV, "PIPE": syscall.SIGPIPE,
-	"ALRM": syscall.SIGALRM, "TERM": syscall.SIGTERM, "BREAK": sigBreak,
-}
+// extraSignals are names only Process.kill knows
+var extraSignals = map[string]syscall.Signal{"BREAK": sigBreak}
 
 // hasRedirection is MRI's win32.c has_redirection: < > | & or a newline
 // outside quotes, or a %VAR% reference

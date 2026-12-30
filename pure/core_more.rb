@@ -446,7 +446,35 @@ module Kernel
   end
 end
 
+class ThreadGroup
+  Default = new
+
+  def add(thread)
+    raise TypeError, "wrong argument type #{thread.class} (expected VM/thread)" unless Thread === thread
+    raise ThreadError, "can't move to the enclosed thread group" if enclosed?
+    old = thread.group
+    raise ThreadError, "can't move from the enclosed thread group" if old&.enclosed?
+    thread.__send__(:__group=, self)
+    self
+  end
+
+  def list = Thread.list.select { |t| t.group.equal?(self) }
+
+  def enclose
+    @__enclosed = true
+    self
+  end
+
+  def enclosed? = @__enclosed ? true : false
+end
+
 class Thread
+  def group = @__group || ThreadGroup::Default
+
+  private def __group=(g)
+    @__group = g
+  end
+
   def fetch(key, *default)
     warn("block supersedes default value argument", uplevel: 1) if block_given? && !default.empty?
     return self[key] if key?(key)

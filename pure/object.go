@@ -485,6 +485,18 @@ func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value,
 	return r, nil
 }
 
+// CheckString is v itself or what its #to_str gives, nil without one
+// (rb_check_string_type).
+func (mrb *MrbState) CheckString(v Value) (Value, error) {
+	if v.IsString() || v.IsNil() || !mrb.RespondTo(v, mrb.Intern("to_str")) {
+		if v.IsString() {
+			return v, nil
+		}
+		return nilValue, nil
+	}
+	return mrb.convertType(v, MrbTTString, "String", "to_str")
+}
+
 // respondToMissing is respond_to_missing?(mid, true) for an object whose
 // class defines one (rb_check_funcall's fallback: method_missing answers
 // for it); false without calling anything otherwise.

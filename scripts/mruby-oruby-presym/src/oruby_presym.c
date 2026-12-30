@@ -1060,6 +1060,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__label__");
   (void)mrb_intern_lit(mrb, "__linear");
   (void)mrb_intern_lit(mrb, "__lineno__");
+  (void)mrb_intern_lit(mrb, "__list");
   (void)mrb_intern_lit(mrb, "__load");
   (void)mrb_intern_lit(mrb, "__log");
   (void)mrb_intern_lit(mrb, "__match_raw");
@@ -1165,6 +1166,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_gvcheck");
   (void)mrb_intern_lit(mrb, "__oruby_gvget");
   (void)mrb_intern_lit(mrb, "__oruby_id");
+  (void)mrb_intern_lit(mrb, "__oruby_ignored__");
   (void)mrb_intern_lit(mrb, "__oruby_implicit_c");
   (void)mrb_intern_lit(mrb, "__oruby_implicit_params");
   (void)mrb_intern_lit(mrb, "__oruby_implicit_rest");
@@ -1321,6 +1323,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_trace_exc");
   (void)mrb_intern_lit(mrb, "__oruby_trace_fire");
   (void)mrb_intern_lit(mrb, "__oruby_transfer_raw");
+  (void)mrb_intern_lit(mrb, "__oruby_trap__");
   (void)mrb_intern_lit(mrb, "__oruby_tsym");
   (void)mrb_intern_lit(mrb, "__oruby_unpack");
   (void)mrb_intern_lit(mrb, "__oruby_wait_one");

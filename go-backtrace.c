@@ -314,6 +314,8 @@ static bt_data *bt_walk(mrb_state *mrb, ptrdiff_t top, mrb_int *rawp, mrb_value 
     if (ci->proc && !MRB_PROC_CFUNC_P(ci->proc)) {
       if (!pos[i].valid) continue;
       raw++;
+      /* a signal's delivery: what it raises is raised where it arrived */
+      if (pos[i].internal && ci->mid == MRB_SYM(__oruby_signal__)) continue;
       bt_label(mrb, cibase, i, &f);
       at = i;
       if (pos[i].internal) {

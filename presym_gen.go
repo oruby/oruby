@@ -10,7 +10,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "8c51f4ef63c39a40"
+const presymTable = "9decc6eaecce5c46"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -1319,6 +1319,7 @@ const (
 	Sym___label__                             MrbSym = C.MRB_SYM____label__                             // "__label__"
 	Sym___linear                              MrbSym = C.MRB_SYM____linear                              // "__linear"
 	Sym___lineno__                            MrbSym = C.MRB_SYM____lineno__                            // "__lineno__"
+	Sym___list                                MrbSym = C.MRB_SYM____list                                // "__list"
 	Sym___load                                MrbSym = C.MRB_SYM____load                                // "__load"
 	Sym___log                                 MrbSym = C.MRB_SYM____log                                 // "__log"
 	Sym___match_raw                           MrbSym = C.MRB_SYM____match_raw                           // "__match_raw"
@@ -1417,6 +1418,7 @@ const (
 	Sym___oruby_gvcheck                       MrbSym = C.MRB_SYM____oruby_gvcheck                       // "__oruby_gvcheck"
 	Sym___oruby_gvget                         MrbSym = C.MRB_SYM____oruby_gvget                         // "__oruby_gvget"
 	Sym___oruby_id                            MrbSym = C.MRB_SYM____oruby_id                            // "__oruby_id"
+	Sym___oruby_ignored__                     MrbSym = C.MRB_SYM____oruby_ignored__                     // "__oruby_ignored__"
 	Sym___oruby_implicit_c                    MrbSym = C.MRB_SYM____oruby_implicit_c                    // "__oruby_implicit_c"
 	Sym___oruby_implicit_params               MrbSym = C.MRB_SYM____oruby_implicit_params               // "__oruby_implicit_params"
 	Sym___oruby_implicit_rest                 MrbSym = C.MRB_SYM____oruby_implicit_rest                 // "__oruby_implicit_rest"
@@ -1564,6 +1566,7 @@ const (
 	Sym___oruby_trace_exc                     MrbSym = C.MRB_SYM____oruby_trace_exc                     // "__oruby_trace_exc"
 	Sym___oruby_trace_fire                    MrbSym = C.MRB_SYM____oruby_trace_fire                    // "__oruby_trace_fire"
 	Sym___oruby_transfer_raw                  MrbSym = C.MRB_SYM____oruby_transfer_raw                  // "__oruby_transfer_raw"
+	Sym___oruby_trap__                        MrbSym = C.MRB_SYM____oruby_trap__                        // "__oruby_trap__"
 	Sym___oruby_tsym                          MrbSym = C.MRB_SYM____oruby_tsym                          // "__oruby_tsym"
 	Sym___oruby_unpack                        MrbSym = C.MRB_SYM____oruby_unpack                        // "__oruby_unpack"
 	Sym___oruby_wait_one                      MrbSym = C.MRB_SYM____oruby_wait_one                      // "__oruby_wait_one"

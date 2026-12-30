@@ -68,6 +68,9 @@ func (mrb *MrbState) ReportException(prog string, err error) (code int, done boo
 		if v := mrb.Call(exc.Value(), "signo"); v.IsInteger() {
 			signo = v.Int()
 		}
+		if signo == 0 {
+			return 1, true
+		}
 		if !exc.IsKindOf(mrb.ClassGet("Interrupt")) {
 			mrb.SetGV("$__oruby_top_exc__", mrb.NilValue())
 			mrb.LoadString("$stdout.flush rescue nil; $stderr.flush rescue nil")

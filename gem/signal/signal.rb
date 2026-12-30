@@ -47,6 +47,10 @@ module Signal
   # others SignalException
   RUBY_DEFAULT = %w[INT HUP QUIT TERM ALRM USR1 USR2].freeze
   RESERVED = %w[SEGV BUS ILL FPE VTALRM].freeze
+  # signals whose handler stays Go's until a trap: ABRT reports a crash (as
+  # MRI's handler for it does), PROF is the profiler's
+  GO_KEEPS = [*RESERVED, "KILL", "STOP", "PIPE", "ABRT", "PROF"].freeze
+  private_constant :GO_KEEPS
 
   # signo => command: a callable, a String to evaluate, nil (ignored, reported
   # as nil), :ignore, :exit, or :none (no command: the handler is @func's)
@@ -58,18 +62,22 @@ module Signal
   @exit_cmd = nil
 
   class << self
+    # the names are the same objects each time, as MRI's
     def list
-      __oruby_list__
+      (@list ||= __oruby_list__).dup
     end
 
     def signame(signo)
-      list.key(__int(signo))
+      signo = __int(signo)
+      raise RangeError, "bignum too big to convert into 'long'" unless signo.between?(-0x8000000000000000, 0x7fffffffffffffff)
+      (@list ||= __oruby_list__).key(signo)
     end
 
-    def trap(sig, *cmd, &block)
-      if cmd.size > 1
-        raise ArgumentError, "wrong number of arguments (given #{cmd.size + 1}, expected 1..2)"
+    def trap(*args, &block)
+      if args.empty? || args.size > 2
+        raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)"
       end
+      sig, *cmd = args
       signo = __trap_signo(sig)
       if cmd.empty?
         raise ArgumentError, "tried to create Proc object without a block" unless block
@@ -94,31 +102,45 @@ module Signal
     def __oruby_signal__(signo)
       cmd = @cmd.fetch(signo, :none)
       case cmd
-      when :ignore, nil
-        nil
+      when :ignore, nil, true, false, Integer, Float
+        nil # MRI runs no immediate
       when :none
         return unless __func(signo) == :ruby
         exc = signo == 2 ? Interrupt.new("") : SignalException.new(signo)
         if defined?(Thread) && Thread.respond_to?(:__oruby_timing) && Thread.__oruby_timing(Thread.current, exc.class) != :immediate
           return Thread.current.__send__(:__oruby_post, exc)
         end
-        # raised where the signal arrived, without the delivery frames
-        raise exc, exc.message, caller(1).reject { |l| l.include?("'Signal.__oruby_") }
+        raise exc
       when :exit
         ::Kernel.exit
       when String
         ::Kernel.eval(cmd, TOPLEVEL_BINDING)
       else
-        cmd.call(signo)
+        in_trap = __oruby_trap__(true)
+        begin
+          cmd.call(signo)
+        ensure
+          __oruby_trap__(in_trap)
+        end
       end
     end
 
     def __oruby_install_defaults__
       return if @defaults
       @defaults = true
-      RUBY_DEFAULT.each do |name|
-        signo = list[name]
-        __os(signo, :ruby, :none) if signo && !@func.key?(signo)
+      list.each do |name, signo|
+        next if signo == 0 || @func.key?(signo)
+        if __oruby_ignored__(signo)
+          # by the parent process (nohup, a shell's background job)
+          @func[signo] = :ign
+          __os(signo, :ign, nil)
+        elsif RUBY_DEFAULT.include?(name)
+          __os(signo, :ruby, :none)
+        elsif name == "SYS"
+          __os(signo, :other, :none)
+        elsif !GO_KEEPS.include?(name)
+          __oruby_os__(signo, 4)
+        end
       end
       nil
     end
@@ -143,6 +165,7 @@ module Signal
           raise ArgumentError, "bad signal type #{sig.class}" unless s
           s
         end
+      raise ArgumentError, "signal name with null byte" if name.include?("\0")
       neg = name.start_with?("-")
       if neg
         raise ArgumentError, "negative signal name: #{name}" unless negative
@@ -190,7 +213,8 @@ module Signal
 
     # before any trap: MRI's handlers once installed, the OS's otherwise
     def __initial_func(signo)
-      @defaults ? __default_func(signo) : :dfl
+      return :dfl unless @defaults
+      signame(signo) == "ABRT" ? :other : __default_func(signo)
     end
 
     # what "DEFAULT" means for signo (MRI default_handler)
@@ -198,7 +222,7 @@ module Signal
       name = signame(signo)
       if RUBY_DEFAULT.include?(name) then :ruby
       elsif name == "CHLD" then :chld
-      elsif name == "PIPE" then :other
+      elsif name == "PIPE" || name == "SYS" then :other
       else :dfl
       end
     end
@@ -213,7 +237,7 @@ module Signal
       when "SYSTEM_DEFAULT" then [:dfl, :none]
       when "SIG_DFL", "DEFAULT" then [__default_func(signo), :none]
       when "EXIT" then [:ruby, :exit]
-      else [:ruby, str.dup.freeze]
+      else [:ruby, str]
       end
     end
 
@@ -245,10 +269,10 @@ module Signal
       prev = @exit_cmd
       str = Symbol === cmd ? cmd.to_s : __str(cmd)
       if cmd.nil? || %w[SIG_IGN IGNORE SIG_DFL DEFAULT SYSTEM_DEFAULT EXIT].include?(str) || str == ""
-        @exit_cmd = nil
+        @exit_cmd = str == "EXIT" ? str : nil
         $__exit_trap_proc__ = nil
       elsif str
-        @exit_cmd = str.dup.freeze
+        @exit_cmd = str
         $__exit_trap_proc__ = proc { ::Kernel.eval(str, TOPLEVEL_BINDING) }
       else
         @exit_cmd = cmd

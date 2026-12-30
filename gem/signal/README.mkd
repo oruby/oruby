@@ -1,8 +1,8 @@
 # Signal gem for ORuby
 
 Ruby's `Signal` module (`trap`, `list`, `signame`), `SignalException` and
-`Interrupt`, as MRI 4.1 has them (ruby/spec core/signal and core/exception pass,
-except the examples that need Ruby threads). The process gem loads it.
+`Interrupt`, as MRI 4.1 has them, on both runtimes (`signal.rb` over the C API,
+`signal_pure.go` on pure). The process gem loads it.
 
 ## Install
 
@@ -26,10 +26,9 @@ for Windows, Linux and macOS, plus SIGINT and SIGKILL which are supported on all
 ## Implementation
 
 Go receives OS signals on a goroutine (`signal.Notify`). That goroutine never
-runs Ruby: it marks the signal pending and arms a one-shot mruby
-`code_fetch_hook` (`go-signal.c`, `signal.go` in the root package). The VM calls
-the hook before its next instruction, on the goroutine that runs Ruby, and the
-hook calls `Signal.__oruby_signal__(signo)`, which runs the trap handler or
+runs Ruby: it marks the signal pending and asks the VM to poll (`go-signal.c`,
+`signal.go` in the root package). The VM polls at its next call or jump, on the
+goroutine that runs Ruby, and that calls `Signal.__oruby_signal__(signo)`, which runs the trap handler or
 raises `SignalException` / `Interrupt` right there, like any raise. No API call
 is made from the signal goroutine, so no locking is needed.
 
@@ -45,6 +44,20 @@ twice works even when a Go call blocks.
 `Interrupt`, SIGHUP/QUIT/TERM/ALRM/USR1/USR2 raise `SignalException`); the
 `oruby` command calls it. Without it, untrapped signals keep the OS default.
 Signals are process-wide: the state that traps a signal last receives it.
+
+What Go's runtime keeps different from MRI:
+
+* SIGPROF, and SIGPIPE on macOS, sent by another process do not reach a trap;
+  sent by the program itself they do.
+* SIGURG is Go's own too (preemption): a trap may run without one being sent.
+* Without a trap, SIGPROF does nothing, and SIGABRT on pure prints the
+  goroutines and exits with 2.
+
+## Tests
+
+`go test ./gem/signal`, and with `CGO_ENABLED=0 -tags oruby_pure` for pure.
+`testdata/*.rb` run as programs of their own (`run_test.go`), and what they
+print is compared with Ruby 4.1's output beside them.
 
 ## Usage
 

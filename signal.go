@@ -262,6 +262,7 @@ func (mrb *MrbState) SignalCatch(sig syscall.Signal, raising bool) {
 	sigState.owner = mrb
 	sigState.caught[sig] = true
 	sigState.raising[sig] = raising
+	C._orb_sig_go_handler(C.int(sig))
 	signal.Notify(sigState.ch, sig)
 }
 
@@ -289,7 +290,14 @@ func (mrb *MrbState) SignalIgnore(sig syscall.Signal) {
 	defer sigState.Unlock()
 	delete(sigState.caught, sig)
 	delete(sigState.raising, sig)
+	C._orb_sig_go_handler(C.int(sig))
 	signal.Ignore(sig)
+}
+
+// SignalWasIgnored: the parent process started this one with sig ignored
+// (nohup, a shell's background job), and it stays so, as in MRI
+func SignalWasIgnored(sig syscall.Signal) bool {
+	return C._orb_sig_was_ignored(C.int(sig)) != 0
 }
 
 // SignalSystemDefault gives sig the OS default action (MRI's SYSTEM_DEFAULT)
@@ -305,6 +313,12 @@ func (mrb *MrbState) SignalSystemDefault(sig syscall.Signal) {
 	}
 	signal.Ignore(sig) // releases it from the Go runtime
 	C._orb_sig_dfl(C.int(sig))
+}
+
+// TrapContext tells that the running thread runs a trap handler, or no longer
+// does; it returns what it was before.
+func (mrb *MrbState) TrapContext(on bool) bool {
+	return bool(C._orb_trap_context(mrb.p, C.mrb_bool(on)))
 }
 
 // SignalCaught tells whether sig is passed to this state
@@ -390,7 +404,7 @@ func (mrb *MrbState) CheckSignals() error {
 func SignalKillSelf(sig syscall.Signal) {
 	C._orb_sig_kill_self(C.int(sig))
 	time.Sleep(200 * time.Millisecond)
-	os.Exit(128 + int(sig))
+	os.Exit(1) // its default action is not to end the process
 }
 
 func sigLoop(ch chan os.Signal) {

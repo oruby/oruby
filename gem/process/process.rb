@@ -14,9 +14,12 @@ module Process
     raise ArgumentError, "wrong number of arguments (given 1, expected 2+)" if pids.empty?
     signo = Integer === sig ? sig : Signal.__oruby_signo(sig, true, false)
     pids = pids.map { |pid| Integer === pid ? pid : Signal.send(:__int, pid) }
-    to_self = false
-    pids.each { |pid| to_self = true if __oruby_kill__(signo, pid) }
-    Signal.__oruby_deliver__(signo.abs) if to_self && signo != 0
+    i = 0
+    while i < pids.size # a block's frame would show in the handler's backtrace
+      to_self = __oruby_kill__(signo, pids[i])
+      Signal.__oruby_deliver__(signo.abs) if to_self && signo != 0
+      i += 1
+    end
     pids.size
   end
 end

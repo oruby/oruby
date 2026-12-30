@@ -273,3 +273,12 @@ func SetIOFlusher(func(mrb *MrbState, all bool)) {}
 
 // FlushStdIO: nothing is buffered in the pure runtime
 func FlushStdIO(*MrbState) {}
+
+// SigPipe is what a write to a broken pipe does before it raises: under
+// trap("PIPE", "SYSTEM_DEFAULT") it ends the process, which the OS, Go's
+// runtime having the signal, does not.
+func SigPipe() {
+	if pure.SignalAtSystemDefault(syscall.SIGPIPE) {
+		pure.SignalKillSelf(syscall.SIGPIPE)
+	}
+}

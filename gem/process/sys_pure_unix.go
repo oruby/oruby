@@ -52,7 +52,12 @@ func leaveChild(p *os.Process) {
 	_ = p.Release()
 }
 
-func kill(_ *pure.MrbState, pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) }
+func kill(mrb *pure.MrbState, pid int, sig syscall.Signal) error {
+	if pid == os.Getpid() && mrb.SignalDirect(sig) {
+		return nil
+	}
+	return syscall.Kill(pid, sig)
+}
 
 // killsSelf: a signal to pid reaches this process.
 func killsSelf(pid int) bool {
@@ -120,13 +125,5 @@ func sameEnvName(a, b string) bool { return a == b }
 // textOutput is a command's output as #` gives it.
 func textOutput(s string) string { return s }
 
-var signalNumbers = map[string]syscall.Signal{
-	"EXIT": 0, "HUP": syscall.SIGHUP, "INT": syscall.SIGINT, "QUIT": syscall.SIGQUIT,
-	"ILL": syscall.SIGILL, "TRAP": syscall.SIGTRAP, "ABRT": syscall.SIGABRT, "IOT": syscall.SIGIOT,
-	"BUS": syscall.SIGBUS, "FPE": syscall.SIGFPE, "KILL": syscall.SIGKILL, "USR1": syscall.SIGUSR1,
-	"SEGV": syscall.SIGSEGV, "USR2": syscall.SIGUSR2, "PIPE": syscall.SIGPIPE, "ALRM": syscall.SIGALRM,
-	"TERM": syscall.SIGTERM, "CHLD": syscall.SIGCHLD, "CLD": syscall.SIGCHLD, "CONT": syscall.SIGCONT,
-	"STOP": syscall.SIGSTOP, "TSTP": syscall.SIGTSTP, "TTIN": syscall.SIGTTIN, "TTOU": syscall.SIGTTOU,
-	"URG": syscall.SIGURG, "XCPU": syscall.SIGXCPU, "XFSZ": syscall.SIGXFSZ, "VTALRM": syscall.SIGVTALRM,
-	"PROF": syscall.SIGPROF, "WINCH": syscall.SIGWINCH, "IO": syscall.SIGIO, "SYS": syscall.SIGSYS,
-}
+// extraSignals are names only Process.kill knows (Windows)
+var extraSignals map[string]syscall.Signal

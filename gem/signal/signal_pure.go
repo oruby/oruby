@@ -4,11 +4,10 @@ package signal
 
 import (
 	"fmt"
-	"sort"
+	ossignal "os/signal"
 	"strings"
 	"syscall"
 
-	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/pure"
 )
 
@@ -21,8 +20,8 @@ func init() {
 		sig.DefineModuleFunction("list", sigListPure, mrb.ArgsNone())
 		sig.DefineModuleFunction("signame", sigNamePure, mrb.ArgsReq(1))
 		t := &traps{cmd: map[int]pure.Value{}, how: map[int]trapHow{}}
-		sig.DefineModuleFunction("trap", t.trap, mrb.ArgsArg(1, 1))
-		mrb.KernelModule().DefineModuleFunction("trap", t.trap, mrb.ArgsArg(1, 1))
+		sig.DefineModuleFunction("trap", t.trap, mrb.ArgsAny())
+		mrb.KernelModule().DefineModuleFunction("trap", t.trap, mrb.ArgsAny())
 		mrb.SignalTraps(func(signo int) (bool, error) { return t.run(mrb, signo) })
 
 		exc := mrb.ClassGet("SignalException")
@@ -63,78 +62,73 @@ func sigExcInit(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 		}
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected %s)", len(args), want)
 	}
-	if !isName(args[0]) {
-		if n, err := rb.Int(mrb, args[0]); err == nil {
-			if n < 0 || n > platformNSIG {
-				return mrb.Raisef(mrb.EArgumentError(), "invalid signal number (%d)", n)
-			}
-			msg := mrb.StrNew(fmt.Sprintf("SIG%d", n))
-			if len(args) > 1 {
-				msg = args[1]
-			} else if name, ok := signame(int(n)); ok {
-				msg = mrb.StrNew("SIG" + name)
-			}
-			return setSigExc(mrb, self, int(n), msg)
+	if n, ok, err := toInt(mrb, args[0]); err != nil {
+		return mrb.RaiseError(err)
+	} else if ok {
+		if n < 0 || n > platformNSIG {
+			return mrb.Raisef(mrb.EArgumentError(), "invalid signal number (%d)", n)
 		}
+		msg := mrb.StrNew(fmt.Sprintf("SIG%d", n))
+		if len(args) > 1 {
+			msg = args[1]
+		} else if name, ok := signame(int(n)); ok {
+			msg = mrb.StrNew("SIG" + name)
+		}
+		return setSigExc(mrb, self, int(n), msg)
 	}
 	if len(args) > 1 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given 2, expected 1)")
 	}
-	n, name, err := sigNumber(args[0], mrb)
-	if err == "" && n == 0 {
-		err = "unsupported signal 'SIG" + name + "'"
+	n, err := Number(mrb, args[0], false, false)
+	if err != nil {
+		return mrb.RaiseError(err)
 	}
-	if err != "" {
-		return mrb.Raisef(mrb.EArgumentError(), "%s", err)
-	}
-	name, _ = signame(n)
+	name, _ := signame(n)
 	return setSigExc(mrb, self, n, mrb.StrNew("SIG"+name))
+}
+
+// toInt is v as an Integer, through #to_int for what is not a name; false
+// for a name or what has none.
+func toInt(mrb *pure.MrbState, v pure.Value) (int64, bool, error) {
+	if v.IsNil() || isName(v) || !v.IsInt() && !mrb.RespondTo(v, mrb.Intern("to_int")) {
+		return 0, false, nil
+	}
+	n, err := mrb.ImplicitInt(v)
+	return n, err == nil, err
 }
 
 func isName(v pure.Value) bool { return v.IsString() || v.IsSym() }
 
-func sigListPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-	names := make([]string, 0, len(signals))
-	for k := range signals {
-		names = append(names, k)
+// sigListPure gives a copy of one Hash: the names are the same objects each
+// time, as MRI's.
+func sigListPure(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+	h := mrb.GetIV(self, "__list")
+	if h.IsNil() {
+		h = mrb.HashNew()
+		eachSignal(func(name string, signo int) {
+			mrb.HashSet(h, mrb.StrNew(name).Freeze(), pure.IntValue(int64(signo)))
+		})
+		_ = mrb.SetIV(self, "__list", h)
 	}
-	sort.Slice(names, func(i, j int) bool {
-		a, b := names[i], names[j]
-		if signals[a] != signals[b] {
-			return signals[a] < signals[b]
-		}
-		if aliases[a] != aliases[b] {
-			return !aliases[a]
-		}
-		return a < b
-	})
-	h := mrb.HashNew()
-	for _, k := range names {
-		mrb.HashSet(h, mrb.StrNew(k), pure.IntValue(int64(signals[k])))
-	}
-	return h
+	return mrb.Call(h, "dup")
 }
 
-// signame is the canonical name of signal number n.
+// signame is the name of signal number n.
 func signame(n int) (string, bool) {
-	best, found := "", false
-	for k, v := range signals {
-		if v != n {
-			continue
-		}
-		if !found || aliases[best] && !aliases[k] || aliases[best] == aliases[k] && k < best {
-			best, found = k, true
+	for _, name := range order {
+		if signo, ok := signals[name]; ok && signo == n {
+			return name, true
 		}
 	}
-	return best, found
+	return "", false
 }
 
 func sigNamePure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-	n := mrb.GetArgsFirst()
-	if !n.IsInt() {
-		return mrb.Raisef(mrb.ETypeError(), "no implicit conversion into Integer")
+	n, err := mrb.ImplicitInt(mrb.GetArgsFirst())
+	if err != nil {
+		return mrb.RaiseError(err)
 	}
-	if name, ok := signame(int(n.Int())); ok {
+	if name, ok := signame(int(n)); ok {
 		return mrb.StrNew(name)
 	}
 	return pure.NilValue()
@@ -149,7 +143,7 @@ const (
 	howIgnore
 	howSystem // the OS default action
 	howChild  // MRI's SIGCHLD handler: nothing visible
-	howOther  // MRI's SIGPIPE one: ignored, a write raises EPIPE
+	howOther  // MRI's own that shows as nil: SIGPIPE's, where a write raises EPIPE, and SIGSYS's
 )
 
 // traps are a state's handlers: a callable, a String to evaluate, nil
@@ -167,7 +161,7 @@ func defaultHow(signo int) trapHow {
 		return howRuby
 	case name == "CHLD":
 		return howChild
-	case name == "PIPE":
+	case name == "PIPE" || name == "SYS":
 		return howOther
 	}
 	return howSystem
@@ -183,6 +177,12 @@ func (t *traps) report(mrb *pure.MrbState, signo int) pure.Value {
 		how = howSystem
 		if mrb.SignalDefaultsOn() {
 			how = defaultHow(signo)
+			if ossignal.Ignored(syscall.Signal(signo)) && how == howRuby {
+				how = howIgnore // by the parent process (nohup)
+			}
+			if signo == int(syscall.SIGABRT) {
+				how = howOther // the crash report's
+			}
 		}
 	}
 	switch how {
@@ -201,9 +201,9 @@ func (t *traps) trap(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 	if len(args) == 0 || len(args) > 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1..2)", len(args))
 	}
-	signo, name, msg := sigNumber(args[0], mrb)
-	if msg != "" {
-		return mrb.Raisef(mrb.EArgumentError(), "%s", msg)
+	signo, err := trapNumber(mrb, args[0])
+	if err != nil {
+		return mrb.RaiseError(err)
 	}
 	cmd := mrb.GetArgsBlock()
 	if len(args) > 1 {
@@ -211,7 +211,7 @@ func (t *traps) trap(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 	} else if cmd.IsNil() {
 		return mrb.Raisef(mrb.EArgumentError(), "tried to create Proc object without a block")
 	}
-	switch name, _ = signame(signo); name {
+	switch name, _ := signame(signo); name {
 	case "SEGV", "BUS", "ILL", "FPE", "VTALRM":
 		return mrb.Raisef(mrb.EArgumentError(), "can't trap reserved signal: SIG%s", name)
 	case "KILL", "STOP":
@@ -221,22 +221,29 @@ func (t *traps) trap(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 
 	// what the command means (MRI's trap_handler)
 	how, keep := howRuby, true // keep: cmd is the command itself
+	name := cmd
+	if !isName(cmd) {
+		if name, err = mrb.CheckString(cmd); err != nil {
+			return mrb.RaiseError(err)
+		}
+	}
 	if cmd.IsNil() {
 		how = howIgnore
-	} else if isName(cmd) {
-		switch s := mrb.String(cmd); s {
+	} else if isName(name) {
+		if cmd = name; name.IsSym() {
+			cmd = mrb.StrNew(mrb.String(name))
+		}
+		switch mrb.String(cmd) {
 		case "", "SIG_IGN", "IGNORE":
 			how, keep = howIgnore, false
 		case "SYSTEM_DEFAULT":
 			how, keep = howSystem, false
 		case "SIG_DFL", "DEFAULT":
 			how, keep = defaultHow(signo), false
-		default:
-			cmd = mrb.StrNew(s).Freeze()
 		}
 	}
 	if signo == 0 {
-		return t.trapExit(mrb, cmd, keep && how == howRuby && !(isName(cmd) && mrb.String(cmd) == "EXIT"))
+		return t.trapExit(mrb, cmd, keep && how == howRuby)
 	}
 	prev := t.report(mrb, signo)
 	if old, ok := t.cmd[signo]; ok {
@@ -276,6 +283,10 @@ func (t *traps) trapExit(mrb *pure.MrbState, cmd pure.Value, set bool) pure.MrbV
 	}
 	mrb.GCRegister(cmd)
 	t.exitCmd = cmd
+	if cmd.IsString() && mrb.String(cmd) == "EXIT" {
+		mrb.SetExitTrap(nil)
+		return prev
+	}
 	mrb.SetExitTrap(func() error { return call(mrb, cmd, 0) })
 	return prev
 }
@@ -286,8 +297,8 @@ func (t *traps) run(mrb *pure.MrbState, signo int) (bool, error) {
 	if !ok {
 		return false, nil
 	}
-	if cmd.IsNil() {
-		return true, nil
+	if cmd.IsNil() || cmd.IsInt() || cmd.IsFloat() || cmd.IsTrue() || cmd.IsFalse() {
+		return true, nil // MRI runs no immediate
 	}
 	mrb.GCProtect(cmd) // the handler may set another one
 	return true, call(mrb, cmd, signo)
@@ -306,27 +317,46 @@ func call(mrb *pure.MrbState, cmd pure.Value, signo int) error {
 	return err
 }
 
-// sigNumber resolves "INT", "SIGINT", :INT or 2; err is ArgumentError's
-// message for an unknown one.
-func sigNumber(v pure.Value, mrb *pure.MrbState) (int, string, string) {
-	if v.IsInt() {
-		n := int(v.Int())
-		if n < 0 || n >= platformNSIG {
-			return 0, "", fmt.Sprintf("invalid signal number (%d)", n)
-		}
-		name, _ := signame(n)
-		return n, name, ""
+// trapNumber is the signal trap is given: a number, or a name.
+func trapNumber(mrb *pure.MrbState, v pure.Value) (int, error) {
+	if !v.IsInt() {
+		return Number(mrb, v, false, true)
 	}
+	if n := v.Int(); n >= 0 && n < platformNSIG {
+		return int(n), nil
+	}
+	return 0, mrb.Errorf(mrb.EArgumentError(), "invalid signal number (%s)", mrb.String(v))
+}
+
+// Number resolves a signal's name, "INT", "SIGINT", :INT or a #to_str
+// (MRI's signm2signo). negative: "-INT", for Process.kill, gives -2;
+// exitOK: "EXIT" is one, 0. The error is a Ruby one.
+func Number(mrb *pure.MrbState, v pure.Value, negative, exitOK bool) (int, error) {
 	if !isName(v) {
-		str, err := rb.Str(mrb, v)
+		s, err := mrb.CheckString(v)
 		if err != nil {
-			return 0, "", "bad signal type " + mrb.ClassName(mrb.ClassOf(v))
+			return 0, err
 		}
-		v = mrb.StrNew(str)
+		if s.IsNil() {
+			return 0, mrb.Errorf(mrb.EArgumentError(), "bad signal type %s", mrb.ClassName(mrb.ObjClass(v)))
+		}
+		v = s
 	}
-	s := strings.TrimPrefix(mrb.String(v), "SIG")
-	if n, ok := signals[s]; ok {
-		return n, s, ""
+	name := mrb.String(v)
+	if strings.Contains(name, "\x00") {
+		return 0, mrb.Errorf(mrb.EArgumentError(), "signal name with null byte")
 	}
-	return 0, "", "unsupported signal 'SIG" + s + "'"
+	base, group := strings.CutPrefix(name, "-")
+	if group && !negative {
+		return 0, mrb.Errorf(mrb.EArgumentError(), "negative signal name: %s", name)
+	}
+	base = strings.TrimPrefix(base, "SIG")
+	n, ok := signals[base]
+	if !ok || n == 0 && !exitOK {
+		return 0, mrb.Errorf(mrb.EArgumentError(), "unsupported signal 'SIG%s'", base)
+	}
+	if group {
+		n = -n
+	}
+	return n, nil
 }

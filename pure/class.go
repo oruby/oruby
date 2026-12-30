@@ -1463,6 +1463,9 @@ func (mrb *MrbState) insertModules(c, ins, m *RClass, prepend bool) {
 		if orig.mt == nil {
 			orig.mt = newMethodTable()
 		}
+		if orig.iv == nil { // shared, so that a constant set later is seen
+			orig.iv = &ivTable{}
+		}
 		ic := mrb.allocClass(MrbTTIClass, mod, ins.super)
 		ic.mt = orig.mt
 		ic.iv = orig.iv

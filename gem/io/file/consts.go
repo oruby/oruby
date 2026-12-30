@@ -68,6 +68,7 @@ func initFileConsts(mrb *rt.MrbState, cIO, fileClass rt.RClass) rt.RClass {
 	consts.Const("FNM_GLOB_NOSORT", fnmGlobNosort)
 
 	initPlatformConsts(consts)
+	mrb.IncludeModule(mrb.ClassGet("IO"), consts)
 
 	return consts
 }

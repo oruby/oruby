@@ -9,7 +9,6 @@ package signal
 import (
 	_ "embed"
 	"runtime"
-	"sort"
 	"syscall"
 	"time"
 
@@ -26,6 +25,7 @@ const (
 	osCatchRaise = 1 // pass to Ruby, the default handler raises SignalException
 	osIgnore     = 2
 	osDefault    = 3 // the OS default action (SYSTEM_DEFAULT)
+	osProgram    = 4 // osDefault as a program starts with it, if Go changed it
 )
 
 func init() {
@@ -36,6 +36,15 @@ func init() {
 		mSignal.DefineModuleFunction("__oruby_nsig__", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 			return mrb.FixnumValue(platformNSIG)
 		}, mrb.ArgsNone())
+		// Signal.__oruby_ignored__(signo): the parent process had it ignored
+		mSignal.DefineModuleFunction("__oruby_ignored__", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+			return mrb.BoolValue(oruby.SignalWasIgnored(syscall.Signal(mrb.GetArgsFirst().Int())))
+		}, mrb.ArgsReq(1))
+		// Signal.__oruby_trap__(on): this thread runs a trap handler, where
+		// Mutex#lock raises; what it was before
+		mSignal.DefineModuleFunction("__oruby_trap__", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+			return mrb.BoolValue(mrb.TrapContext(mrb.GetArgsFirst().Bool()))
+		}, mrb.ArgsReq(1))
 		mSignal.DefineModuleFunction("__oruby_os__", sigOS, mrb.ArgsReq(2))
 		mSignal.DefineModuleFunction("__oruby_deliver__", sigDeliver, mrb.ArgsReq(1))
 		rb.LoadRuby(mrb, "<internal:signal>", signalRb)
@@ -55,26 +64,12 @@ func InstallDefaults(mrb *oruby.MrbState) error {
 	return err
 }
 
-// sigList: name => number, in MRI's order (by number, canonical name first)
+// sigList: name => number, in MRI's order
 func sigList(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	names := make([]string, 0, len(signals))
-	for k := range signals {
-		names = append(names, k)
-	}
-	sort.Slice(names, func(i, j int) bool {
-		a, b := names[i], names[j]
-		if signals[a] != signals[b] {
-			return signals[a] < signals[b]
-		}
-		if aliases[a] != aliases[b] {
-			return !aliases[a]
-		}
-		return a < b
+	ret := mrb.HashNewCapa(len(signals))
+	eachSignal(func(name string, signo int) {
+		ret.Set(mrb.StrNew(name), mrb.FixnumValue(signo))
 	})
-	ret := mrb.HashNewCapa(len(names))
-	for _, k := range names {
-		ret.Set(mrb.StrNew(k), mrb.FixnumValue(signals[k]))
-	}
 	return ret
 }
 
@@ -89,6 +84,10 @@ func sigOS(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		mrb.SignalCatch(sig, true)
 	case osIgnore:
 		mrb.SignalIgnore(sig)
+	case osProgram:
+		if oruby.SignalChanged(sig) {
+			mrb.SignalSystemDefault(sig)
+		}
 	default:
 		mrb.SignalSystemDefault(sig)
 	}
@@ -99,9 +98,9 @@ func sigOS(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 // the handler before kill returns, as MRI does
 func sigDeliver(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	sig := syscall.Signal(mrb.GetArgsFirst().Int())
-	if runtime.GOOS == "windows" {
-		// no OS signal was sent (gem/process): Ruby's handling is the
-		// delivery, as MRI's there
+	if runtime.GOOS == "windows" || oruby.SignalLost(sig) {
+		// no OS signal was sent (gem/process), or Go's runtime keeps it:
+		// Ruby's handling is the delivery, as MRI's on Windows
 		mrb.SignalPost(sig)
 	}
 	mrb.SignalWait(sig, time.Second)

@@ -171,6 +171,9 @@ func (mrb *MrbState) initConcurrency() {
 		return mx
 	}
 	lockMutex := func(mrb *MrbState, mx *pureMutex) error {
+		if err := mrb.checkTrap(); err != nil {
+			return err
+		}
 		if mx.locked() && mx.owner.thread == mrb.c.thread {
 			return mrb.errorf(threadErr, "deadlock; recursive locking")
 		}
@@ -437,6 +440,9 @@ func initMonitorGem(mrb *MrbState) any {
 	}
 
 	enterMonitor := func(mrb *MrbState, pm *pureMonitor) error {
+		if err := mrb.checkTrap(); err != nil {
+			return err
+		}
 		if pm.enter(mrb.c.fib) {
 			return nil
 		}

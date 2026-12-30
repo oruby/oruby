@@ -279,3 +279,7 @@ func SetIOFlusher(f func(mrb *MrbState, all bool)) { oruby.SetIOFlusher(f) }
 
 // FlushStdIO writes out what $stdout and $stderr hold (before a child starts)
 func FlushStdIO(mrb *MrbState) { mrb.FlushStdIO() }
+
+// SigPipe is for the pure runtime: here the OS ends a process whose SIGPIPE
+// has its default action.
+func SigPipe() {}

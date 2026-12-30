@@ -32,7 +32,7 @@ make                                          # builds mruby/build/host/lib/libm
 
 ```sh
 make test          # root package + each gem/* package (see Makefile list)
-go test ./...      # alternative; gem/signal is excluded in Makefile
+go test ./...      # alternative
 go test -run TestName .            # single test, root package
 (cd gem/json && go test -run X)    # single gem
 ```

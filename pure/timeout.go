@@ -84,7 +84,7 @@ func (mrb *MrbState) ContextErr(context.Context) error { return mrb.CheckSignals
 // CheckSignals runs the handlers of pending OS signals (signal.go) and raises the outermost Timeout deadline that passed
 // (Timeout.__oruby_expire); nil when none did
 func (mrb *MrbState) CheckSignals() error {
-	if err := mrb.runSignals(); err != nil {
+	if err := mrb.runSignals(true); err != nil {
 		return err
 	}
 	for _, e := range mrb.timeouts {

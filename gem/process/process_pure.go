@@ -5,10 +5,10 @@ package process
 import (
 	"errors"
 	"os"
-	"strings"
 	"syscall"
 
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/gem/signal"
 	"github.com/oruby/oruby/pure"
 )
 
@@ -52,44 +52,27 @@ func init() {
 		proc.DefineModuleFunction("kill", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			args := mrb.GetArgs()
 			if len(args) < 2 {
-				return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments")
+				return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 2+)", len(args))
 			}
 			// a signal number, or a name with or without SIG; a negative
 			// number or "-NAME" signals the process groups (MRI)
-			var sig syscall.Signal
-			group := false
-			name0 := args[0]
-			if !name0.IsInt() && !name0.IsSym() && !name0.IsString() && mrb.RespondTo(name0, mrb.Intern("to_str")) {
-				s, err := mrb.Funcall(name0, "to_str")
+			var signo int
+			if v := args[0]; v.IsInt() {
+				signo = int(v.Int())
+			} else if n, ok := extraSignals[mrb.String(v)]; ok {
+				signo = int(n)
+			} else {
+				n, err := signal.Number(mrb, v, true, false)
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
-				name0 = s
+				signo = n
 			}
-			switch v := name0; {
-			case v.IsInt():
-				n := v.Int()
-				if n < 0 {
-					group, n = true, -n
-				}
-				sig = syscall.Signal(n)
-			case v.IsSym() || v.IsString():
-				name := v.String()
-				if v.IsSym() {
-					name = mrb.Name(v.Sym())
-				}
-				if strings.HasPrefix(name, "-") {
-					group, name = true, name[1:]
-				}
-				name = strings.TrimPrefix(name, "SIG")
-				n, ok := signalNumber(name)
-				if !ok {
-					return mrb.Raise(mrb.EArgumentError(), "unsupported signal 'SIG"+name+"'")
-				}
-				sig = syscall.Signal(n)
-			default:
-				return mrb.Raise(mrb.EArgumentError(), "bad signal type "+mrb.String(mrb.Call(mrb.Call(v, "class"), "name")))
+			group := signo < 0
+			if group {
+				signo = -signo
 			}
+			sig := syscall.Signal(signo)
 			sent := 0
 			for _, p := range args[1:] {
 				n, err := rb.Int(mrb, p)
@@ -248,10 +231,4 @@ func processStatus(mrb *pure.MrbState, cls *pure.RClass, pid int64, raw waitStat
 		}
 	}
 	return obj.Freeze()
-}
-
-// signalNumber is the number of signal name (without SIG), 0 being EXIT.
-func signalNumber(name string) (int64, bool) {
-	n, ok := signalNumbers[name]
-	return int64(n), ok
 }

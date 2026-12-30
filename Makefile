@@ -111,7 +111,8 @@ test:
 	(cd gem/rbs && go test)
 	(cd gem/regexp && go test)
 	(cd gem/regexp/full && go test)
-#	(cd gem/signal && go test)
+	(cd gem/signal && go test)
+	CGO_ENABLED=0 go test -tags oruby_pure ./gem/signal ./tools/purerun
 	(cd gem/socket && go test)
 	(cd gem/strscan && go test)
 	(cd gem/thread && go test)
