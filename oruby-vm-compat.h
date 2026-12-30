@@ -108,4 +108,69 @@ struct RData;
 extern void (*oruby_gc_root_hook)(mrb_state *);
 extern size_t (*oruby_gc_cdata_mark_hook)(mrb_state *, struct RData *);
 
+/* In-VM single-setjmp / single-cipush block runner (vm.c, ORubyVMCompat.split_vm_exec) */
+enum oruby_vm_iter_kind {
+  ORB_ITER_ARY_EACH = 1,
+  ORB_ITER_INT_TIMES,
+  ORB_ITER_INT_UPTO,
+  ORB_ITER_INT_DOWNTO,
+  ORB_ITER_ARY_MAP,
+  ORB_ITER_ARY_FILTER,       /* mode: 0=select, 1=reject, 2=partition */
+  ORB_ITER_ARY_FIND,
+  ORB_ITER_ARY_COUNT,
+  ORB_ITER_ARY_QUANT,        /* mode: 0=any?, 1=all?, 2=none? */
+  ORB_ITER_ARY_EACH_INDEX,
+  ORB_ITER_ARY_EACH_OBJ,
+  ORB_ITER_ARY_EACH_SLICE,
+  ORB_ITER_ARY_EACH_CONS,
+  ORB_ITER_ARY_INJECT,
+  ORB_ITER_RANGE_MAP,
+  ORB_ITER_RANGE_FILTER,     /* mode: 0=select, 1=reject, 2=partition */
+  ORB_ITER_RANGE_FIND,
+  ORB_ITER_RANGE_QUANT,      /* mode: 0=any?, 1=all?, 2=none? */
+  ORB_ITER_RANGE_EACH_INDEX,
+  ORB_ITER_RANGE_EACH_OBJ,
+  ORB_ITER_RANGE_EACH_SLICE,
+  ORB_ITER_HASH_EACH,        /* mode: 0=pair1, 1=pair2, 2=key, 3=value */
+  ORB_ITER_HASH_FILTER,      /* mode: 0=select, 1=reject */
+  ORB_ITER_ARY_SLICE_MAP,
+  ORB_ITER_RANGE_SLICE_MAP,
+  ORB_ITER_ARY_MAP_INDEX,
+  ORB_ITER_RANGE_MAP_INDEX
+};
+
+struct oruby_vm_iter {
+  int kind;
+  int mode;
+  int yield_argc;
+  uint8_t m1;
+  mrb_bool done;
+  mrb_bool handoff;
+  uint16_t clear_from;
+  uint16_t clear_n;
+  uint32_t poll_ctr;
+  mrb_int cioff;
+  mrb_int i;
+  mrb_int cur;
+  mrb_int last;
+  mrb_int step_n;
+  mrb_int count;
+  mrb_value src;
+  mrb_value out;
+  mrb_value out2;
+  mrb_value keys;
+  mrb_value vals;
+  mrb_value cur_elem;
+  mrb_value self;
+  mrb_value result;
+  struct RClass *tc;
+  const mrb_code *start_pc;
+};
+
+mrb_bool oruby_vm_iter_run(mrb_state *mrb, mrb_value blk, struct oruby_vm_iter *iter, mrb_value *result_out);
+
+/* Struct accessor function pointers captured by go-fast.c for inline OP_SEND dispatch */
+extern mrb_func_t oruby_struct_ref_fn;
+extern mrb_func_t oruby_struct_set_fn;
+
 #endif

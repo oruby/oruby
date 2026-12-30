@@ -488,17 +488,622 @@ module ORubyVMCompat
     fn_text = source[start_idx...end_pos]
     hooked_fn = fn_text.sub(sig, "static mrb_value\nmrb_vm_exec_hooked(mrb_state *mrb, const struct RProc *begin_proc, const mrb_code *iseq)\n")
 
-    hot_fn = fn_text.sub(
+    hot_fn = fn_text.sub(sig,
+      "MRB_FLATTEN static ORB_NOINLINE mrb_value\n" \
+      "mrb_vm_exec_hot(mrb_state *mrb, const struct RProc *begin_proc, const mrb_code *iseq, struct oruby_vm_iter *iter)\n"
+    )
+    replace(hot_fn,
       "  const mrb_irep *irep = begin_proc->body.irep;\n",
-      "  if (mrb_unlikely(mrb->code_fetch_hook != NULL)) {\n" \
+      "  if (mrb_unlikely(mrb->code_fetch_hook != NULL && iter == NULL)) {\n" \
       "    return mrb_vm_exec_hooked(mrb, begin_proc, iseq);\n" \
       "  }\n" \
       "  const mrb_irep *irep = begin_proc->body.irep;\n"
+    )
+    replace(hot_fn,
+      "  int ai = mrb_gc_arena_save(mrb);\n",
+      "  int ai = mrb_gc_arena_save(mrb);\n  int base_ai = ai;\n"
     )
     replace(hot_fn, "      ci = cipop(mrb);\n      RETURN_IF_TASK_STOPPED(mrb);\n      JUMP;",
       "      ci = cipop(mrb);\n" \
       "      ORB_CHECK_HOOK_HANDOFF(mrb);\n" \
       "      RETURN_IF_TASK_STOPPED(mrb);\n      JUMP;")
+    replace(hot_fn, <<~'C'.chomp.gsub(/^/, "          ").gsub(/^          $/, ""), <<~'C'.chomp.gsub(/^/, "          ").gsub(/^          $/, ""))
+      if (f == mrb_attr_writer && ci->n == 1 &&
+          mrb_type(recv) == MRB_TT_OBJECT && !mrb_obj_ptr(recv)->frozen &&
+          mrb_symbol_p(name = MRB_PROC_ENV(p)->stack[0])) {
+        mrb_value va = regs[1];
+        mrb_obj_iv_set_force(mrb, mrb_obj_ptr(recv), mrb_symbol(name), va);
+        mrb->c->ci--;       /* fresh frame: no env, no blk */
+        ci = mrb->c->ci;
+        regs[a] = va;
+        NEXT;
+      }
+    C
+      if (f == mrb_attr_writer && ci->n == 1 &&
+          mrb_type(recv) == MRB_TT_OBJECT && !mrb_obj_ptr(recv)->frozen &&
+          mrb_symbol_p(name = MRB_PROC_ENV(p)->stack[0])) {
+        mrb_value va = regs[1];
+        mrb_obj_iv_set_force(mrb, mrb_obj_ptr(recv), mrb_symbol(name), va);
+        mrb->c->ci--;       /* fresh frame: no env, no blk */
+        ci = mrb->c->ci;
+        regs[a] = va;
+        NEXT;
+      }
+      if (f == oruby_struct_ref_fn && ci->n == 0 &&
+          mrb_type(recv) == MRB_TT_STRUCT &&
+          mrb_fixnum_p(name = MRB_PROC_ENV(p)->stack[0])) {
+        mrb_int si = mrb_integer(name);
+        struct RArray *sa = mrb_ary_ptr(recv);
+        mrb_value *sptr;
+        mrb_int slen;
+      #ifndef MRB_ARY_NO_EMBED
+        if (ARY_EMBED_P(sa)) {
+          slen = ARY_EMBED_LEN(sa);
+          sptr = sa->as.ary;
+        }
+        else
+      #endif
+        {
+          slen = sa->as.heap.len;
+          sptr = sa->as.heap.ptr;
+        }
+        if (mrb_likely((mrb_uint)si < (mrb_uint)slen)) {
+          mrb->c->ci--;
+          ci = mrb->c->ci;
+          regs[a] = sptr[si];
+          NEXT;
+        }
+      }
+      if (f == oruby_struct_set_fn && ci->n == 1 &&
+          mrb_type(recv) == MRB_TT_STRUCT && !mrb_frozen_p(mrb_basic_ptr(recv)) &&
+          mrb_fixnum_p(name = MRB_PROC_ENV(p)->stack[0])) {
+        mrb_int si = mrb_integer(name);
+        struct RArray *sa = mrb_ary_ptr(recv);
+        if (mrb_likely(ARY_EMBED_P(sa) || !ARY_SHARED_P(sa))) {
+          mrb_value *sptr;
+          mrb_int slen;
+      #ifndef MRB_ARY_NO_EMBED
+          if (ARY_EMBED_P(sa)) {
+            slen = ARY_EMBED_LEN(sa);
+            sptr = sa->as.ary;
+          }
+          else
+      #endif
+          {
+            slen = sa->as.heap.len;
+            sptr = sa->as.heap.ptr;
+          }
+          if (mrb_likely((mrb_uint)si < (mrb_uint)slen)) {
+            mrb_value va = regs[1];
+            sptr[si] = va;
+            mrb_field_write_barrier_value(mrb, (struct RBasic*)sa, va);
+            mrb->c->ci--;
+            ci = mrb->c->ci;
+            regs[a] = va;
+            NEXT;
+          }
+        }
+      }
+    C
+    replace(hot_fn, <<~'C'.chomp.gsub(/^/, "      ").gsub(/^      $/, ""), <<~'C'.chomp.gsub(/^/, "      ").gsub(/^      $/, ""))
+      acc = ci->cci;
+      if (acc == CINFO_SKIP || acc == CINFO_DIRECT) {
+        /* back to the C caller, whose handler takes a raise from cipop()
+           (see L_RAISE) */
+        mrb->jmp = prev_jmp;
+        cipop(mrb);
+        mrb_gc_arena_restore(mrb, ai);
+        return retval;
+      }
+    C
+      acc = ci->cci;
+      if (acc == CINFO_SKIP || acc == CINFO_DIRECT) {
+        if (mrb_unlikely(iter != NULL && ci == mrb->c->cibase + iter->cioff)) {
+          if (mrb_likely(ci->u.target_class == iter->tc)) {
+            if (iter->kind == ORB_ITER_ARY_EACH) {
+              mrb_int next_i = iter->i + 1;
+              if (next_i < RARRAY_LEN(iter->src)) {
+                mrb_value *r = ci->stack;
+                iter->i = next_i;
+                r[0] = iter->self;
+                if (iter->m1) r[1] = RARRAY_PTR(iter->src)[next_i];
+                for (uint16_t k = 0; k < iter->clear_n; k++) SET_NIL_VALUE(r[iter->clear_from + k]);
+                ci->vis = MRB_METHOD_PUBLIC_FL;
+                if (mrb_unlikely(mrb->c->svars != NULL)) mrb->c->svars[iter->cioff] = NULL;
+                mrb_gc_arena_restore(mrb, base_ai);
+                ci->pc = iter->start_pc;
+                if (mrb_unlikely((next_i & 63) == 0)) {
+                  CHECK_VM_INTERRUPT(mrb);
+                }
+                JUMP;
+              }
+              mrb->jmp = prev_jmp;
+              cipop(mrb);
+              mrb_gc_arena_restore(mrb, base_ai);
+              return iter->src;
+            }
+            if (iter->kind == ORB_ITER_INT_TIMES) {
+              mrb_int next_i = iter->i + 1;
+              if (next_i < iter->last) {
+                mrb_value *r = ci->stack;
+                iter->i = next_i;
+                r[0] = iter->self;
+                if (iter->m1) r[1] = mrb_fixnum_value(next_i);
+                for (uint16_t k = 0; k < iter->clear_n; k++) SET_NIL_VALUE(r[iter->clear_from + k]);
+                ci->vis = MRB_METHOD_PUBLIC_FL;
+                if (mrb_unlikely(mrb->c->svars != NULL)) mrb->c->svars[iter->cioff] = NULL;
+                mrb_gc_arena_restore(mrb, base_ai);
+                ci->pc = iter->start_pc;
+                if (mrb_unlikely((next_i & 63) == 0)) {
+                  CHECK_VM_INTERRUPT(mrb);
+                }
+                JUMP;
+              }
+              mrb->jmp = prev_jmp;
+              cipop(mrb);
+              mrb_gc_arena_restore(mrb, base_ai);
+              return iter->src;
+            }
+          }
+          ci->pc = iter->start_pc;
+          mrb_int step_r = oruby_vm_iter_step(mrb, iter, retval, base_ai, &ai);
+          ci = mrb->c->ci;
+          if (step_r < 0) goto L_RAISE;
+          if (step_r > 0) {
+            if (mrb_unlikely((++iter->poll_ctr & 63) == 0)) {
+              CHECK_VM_INTERRUPT(mrb);
+            }
+            ci->pc = iter->start_pc;
+            JUMP;
+          }
+          mrb_value res = iter->result;
+          if (!mrb_immediate_p(res)) mrb_gc_protect(mrb, res);
+          mrb->jmp = prev_jmp;
+          cipop(mrb);
+          mrb_gc_arena_restore(mrb, base_ai);
+          if (!mrb_immediate_p(res)) mrb_gc_protect(mrb, res);
+          return res;
+        }
+        /* back to the C caller, whose handler takes a raise from cipop()
+           (see L_RAISE) */
+        mrb->jmp = prev_jmp;
+        cipop(mrb);
+        mrb_gc_arena_restore(mrb, base_ai);
+        return retval;
+      }
+    C
+
+    iter_helpers = <<~'C'
+      #if defined(__clang__) || defined(__GNUC__)
+      #define ORB_NOINLINE __attribute__((noinline))
+      #else
+      #define ORB_NOINLINE
+      #endif
+      mrb_func_t oruby_struct_ref_fn = NULL;
+      mrb_func_t oruby_struct_set_fn = NULL;
+      static mrb_bool
+      oruby_iter_hash_next(mrb_state *mrb, struct oruby_vm_iter *iter, mrb_value *kp, mrb_value *vp)
+      {
+        mrb_int nkeys = RARRAY_LEN(iter->keys);
+        while (iter->i < nkeys) {
+          mrb_int idx = iter->i++;
+          mrb_value k = RARRAY_PTR(iter->keys)[idx];
+          uint32_t f = mrb_hash_ptr(iter->src)->flags;
+          if ((f & (ORUBY_HASH_ITERATING | ORUBY_HASH_ITER_WRITTEN)) == ORUBY_HASH_ITERATING &&
+              mrb_hash_size(mrb, iter->src) == nkeys) {
+            *kp = k;
+            *vp = RARRAY_PTR(iter->vals)[idx];
+            return TRUE;
+          }
+          mrb_value v = mrb_hash_fetch(mrb, iter->src, k, mrb_undef_value());
+          if (!mrb_undef_p(v)) {
+            *kp = k;
+            *vp = v;
+            return TRUE;
+          }
+        }
+        return FALSE;
+      }
+
+      static mrb_value
+      oruby_iter_range_slice(mrb_state *mrb, struct oruby_vm_iter *iter)
+      {
+        uint64_t rem = (uint64_t)iter->last - (uint64_t)iter->cur + 1ULL;
+        mrb_int chunk = rem < (uint64_t)iter->step_n ? (mrb_int)rem : iter->step_n;
+        mrb_value ary = mrb_ary_new_capa(mrb, chunk);
+        mrb_value *ptr = RARRAY_PTR(ary);
+        mrb_int c = iter->cur;
+        for (mrb_int j = 0; j < chunk; j++) {
+          ptr[j] = mrb_fixnum_value(c + j);
+        }
+        ARY_SET_LEN(mrb_ary_ptr(ary), chunk);
+        if (rem == (uint64_t)chunk) {
+          iter->done = TRUE;
+        }
+        else {
+          iter->cur = c + chunk;
+        }
+        return ary;
+      }
+
+      static inline void
+      oruby_iter_prepare_frame(mrb_state *mrb, struct oruby_vm_iter *iter, mrb_callinfo *ci, mrb_value arg0, mrb_value arg1)
+      {
+        mrb_value *r = ci->stack;
+        r[0] = iter->self;
+        if (iter->m1 >= 1) r[1] = arg0;
+        if (iter->m1 >= 2) r[2] = arg1;
+        for (uint16_t k = 0; k < iter->clear_n; k++) {
+          SET_NIL_VALUE(r[iter->clear_from + k]);
+        }
+        ci->vis = MRB_METHOD_PUBLIC_FL;
+        if (mrb_unlikely(mrb->c->svars != NULL)) {
+          mrb->c->svars[iter->cioff] = NULL;
+        }
+      }
+
+      /* Array kinds: moves iter->i to the next element (step apart); FALSE at the end */
+      static inline mrb_bool
+      oruby_iter_ary_next(struct oruby_vm_iter *iter, mrb_bool first, mrb_int step)
+      {
+        mrb_int i = first ? iter->i : iter->i + step;
+        if (i >= RARRAY_LEN(iter->src)) return FALSE;
+        iter->i = i;
+        return TRUE;
+      }
+
+      static inline mrb_value
+      oruby_iter_ary_slice(mrb_state *mrb, struct oruby_vm_iter *iter)
+      {
+        mrb_int rem = RARRAY_LEN(iter->src) - iter->i;
+        return mrb_ary_new_from_values(mrb, rem < iter->step_n ? rem : iter->step_n, RARRAY_PTR(iter->src) + iter->i);
+      }
+
+      static inline mrb_value
+      oruby_iter_range_next(mrb_state *mrb, struct oruby_vm_iter *iter)
+      {
+        mrb_value v = mrb_int_value(mrb, iter->cur);
+        if (iter->cur == iter->last) iter->done = TRUE;
+        else iter->cur++;
+        return v;
+      }
+
+      /* Takes the block's value of the last call (none yet when first) and gives the
+         arguments of the next one; FALSE when done, with iter->result set. The one
+         place that knows the kinds: the start (oruby_vm_iter_run), each step in the
+         VM (oruby_vm_iter_step) and the rest of a loop that a code_fetch_hook takes
+         out of the hot VM (oruby_vm_iter_finish_handoff) all use it. */
+      static inline mrb_bool
+      oruby_vm_iter_next(mrb_state *mrb, struct oruby_vm_iter *iter, mrb_bool first, mrb_value retval, mrb_value *arg0, mrb_value *arg1)
+      {
+        switch (iter->kind) {
+        case ORB_ITER_ARY_EACH:
+          iter->result = iter->src;
+          if (!oruby_iter_ary_next(iter, first, 1)) return FALSE;
+          *arg0 = RARRAY_PTR(iter->src)[iter->i];
+          return TRUE;
+        case ORB_ITER_INT_TIMES:
+          iter->result = iter->src;
+          if (!first) iter->i++;
+          if (iter->i >= iter->last) return FALSE;
+          *arg0 = mrb_fixnum_value(iter->i);
+          return TRUE;
+        case ORB_ITER_INT_UPTO:
+          iter->result = iter->src;
+          if (first ? iter->cur > iter->last : iter->cur == iter->last) return FALSE;
+          if (!first) iter->cur++;
+          *arg0 = mrb_int_value(mrb, iter->cur);
+          return TRUE;
+        case ORB_ITER_INT_DOWNTO:
+          iter->result = iter->src;
+          if (first ? iter->cur < iter->last : iter->cur == iter->last) return FALSE;
+          if (!first) iter->cur--;
+          *arg0 = mrb_int_value(mrb, iter->cur);
+          return TRUE;
+        case ORB_ITER_ARY_MAP:
+        case ORB_ITER_ARY_MAP_INDEX:
+          if (!first) mrb_ary_push(mrb, iter->out, retval);
+          iter->result = iter->out;
+          if (!oruby_iter_ary_next(iter, first, 1)) return FALSE;
+          *arg0 = RARRAY_PTR(iter->src)[iter->i];
+          if (iter->kind == ORB_ITER_ARY_MAP_INDEX) *arg1 = mrb_int_value(mrb, iter->count + iter->i);
+          return TRUE;
+        case ORB_ITER_ARY_SLICE_MAP:
+          if (!first) mrb_ary_push(mrb, iter->out, retval);
+          iter->result = iter->out;
+          if (!oruby_iter_ary_next(iter, first, iter->step_n)) return FALSE;
+          *arg0 = oruby_iter_ary_slice(mrb, iter);
+          return TRUE;
+        case ORB_ITER_ARY_FILTER:
+        case ORB_ITER_RANGE_FILTER:
+          if (!first) {
+            mrb_bool ok = mrb_test(retval);
+            if (iter->mode == 2) mrb_ary_push(mrb, ok ? iter->out : iter->out2, iter->cur_elem);
+            else if (ok == (iter->mode == 0)) mrb_ary_push(mrb, iter->out, iter->cur_elem);
+          }
+          if (iter->kind == ORB_ITER_RANGE_FILTER ? iter->done : !oruby_iter_ary_next(iter, first, 1)) {
+            iter->result = iter->mode == 2 ? mrb_assoc_new(mrb, iter->out, iter->out2) : iter->out;
+            return FALSE;
+          }
+          *arg0 = iter->cur_elem = iter->kind == ORB_ITER_RANGE_FILTER ? oruby_iter_range_next(mrb, iter) : RARRAY_PTR(iter->src)[iter->i];
+          return TRUE;
+        case ORB_ITER_ARY_FIND:
+        case ORB_ITER_RANGE_FIND:
+          if (!first && mrb_test(retval)) {
+            iter->result = iter->cur_elem;
+            return FALSE;
+          }
+          iter->result = mrb_nil_value();
+          if (iter->kind == ORB_ITER_RANGE_FIND ? iter->done : !oruby_iter_ary_next(iter, first, 1)) return FALSE;
+          *arg0 = iter->cur_elem = iter->kind == ORB_ITER_RANGE_FIND ? oruby_iter_range_next(mrb, iter) : RARRAY_PTR(iter->src)[iter->i];
+          return TRUE;
+        case ORB_ITER_ARY_COUNT:
+          if (!first && mrb_test(retval)) iter->count++;
+          if (!oruby_iter_ary_next(iter, first, 1)) {
+            iter->result = mrb_fixnum_value(iter->count);
+            return FALSE;
+          }
+          *arg0 = RARRAY_PTR(iter->src)[iter->i];
+          return TRUE;
+        case ORB_ITER_ARY_QUANT:
+        case ORB_ITER_RANGE_QUANT:
+          if (!first && mrb_test(retval) == (iter->mode != 1)) { /* decided: any? true, all? and none? false */
+            iter->result = mrb_bool_value(iter->mode == 0);
+            return FALSE;
+          }
+          iter->result = mrb_bool_value(iter->mode != 0);
+          if (iter->kind == ORB_ITER_RANGE_QUANT ? iter->done : !oruby_iter_ary_next(iter, first, 1)) return FALSE;
+          *arg0 = iter->kind == ORB_ITER_RANGE_QUANT ? oruby_iter_range_next(mrb, iter) : RARRAY_PTR(iter->src)[iter->i];
+          return TRUE;
+        case ORB_ITER_ARY_EACH_INDEX:
+          iter->result = iter->src;
+          if (!oruby_iter_ary_next(iter, first, 1)) return FALSE;
+          *arg0 = RARRAY_PTR(iter->src)[iter->i];
+          *arg1 = mrb_int_value(mrb, iter->count + iter->i);
+          return TRUE;
+        case ORB_ITER_ARY_EACH_OBJ:
+          iter->result = iter->out;
+          if (!oruby_iter_ary_next(iter, first, 1)) return FALSE;
+          *arg0 = RARRAY_PTR(iter->src)[iter->i];
+          *arg1 = iter->out;
+          return TRUE;
+        case ORB_ITER_ARY_EACH_SLICE:
+          iter->result = iter->src;
+          if (!oruby_iter_ary_next(iter, first, iter->step_n)) return FALSE;
+          *arg0 = oruby_iter_ary_slice(mrb, iter);
+          return TRUE;
+        case ORB_ITER_ARY_EACH_CONS:
+          iter->result = iter->src;
+          if (!oruby_iter_ary_next(iter, first, 1) || RARRAY_LEN(iter->src) - iter->i < iter->step_n) return FALSE;
+          *arg0 = oruby_iter_ary_slice(mrb, iter);
+          return TRUE;
+        case ORB_ITER_ARY_INJECT:
+          if (!first) iter->out = retval;
+          iter->result = iter->out;
+          if (!oruby_iter_ary_next(iter, first, 1)) return FALSE;
+          *arg0 = iter->out;
+          *arg1 = RARRAY_PTR(iter->src)[iter->i];
+          return TRUE;
+        case ORB_ITER_RANGE_MAP:
+          if (!first) mrb_ary_push(mrb, iter->out, retval);
+          iter->result = iter->out;
+          if (iter->done) return FALSE;
+          *arg0 = oruby_iter_range_next(mrb, iter);
+          return TRUE;
+        case ORB_ITER_RANGE_EACH_INDEX:
+        case ORB_ITER_RANGE_MAP_INDEX:
+          iter->result = iter->src;
+          if (iter->kind == ORB_ITER_RANGE_MAP_INDEX) {
+            if (!first) mrb_ary_push(mrb, iter->out, retval);
+            iter->result = iter->out;
+          }
+          if (iter->done) return FALSE;
+          if (!first) iter->i++;
+          *arg0 = oruby_iter_range_next(mrb, iter);
+          *arg1 = mrb_int_value(mrb, iter->count + iter->i);
+          return TRUE;
+        case ORB_ITER_RANGE_EACH_OBJ:
+          iter->result = iter->out;
+          if (iter->done) return FALSE;
+          *arg0 = oruby_iter_range_next(mrb, iter);
+          *arg1 = iter->out;
+          return TRUE;
+        case ORB_ITER_RANGE_EACH_SLICE:
+        case ORB_ITER_RANGE_SLICE_MAP:
+          iter->result = iter->src;
+          if (iter->kind == ORB_ITER_RANGE_SLICE_MAP) {
+            if (!first) mrb_ary_push(mrb, iter->out, retval);
+            iter->result = iter->out;
+          }
+          if (iter->done) return FALSE;
+          *arg0 = oruby_iter_range_slice(mrb, iter);
+          return TRUE;
+        case ORB_ITER_HASH_EACH: {
+          mrb_value k, v;
+          iter->result = iter->src;
+          if (!oruby_iter_hash_next(mrb, iter, &k, &v)) return FALSE;
+          switch (iter->mode) {
+          case 0: *arg0 = mrb_assoc_new(mrb, k, v); break;
+          case 1: *arg0 = k; *arg1 = v; break;
+          case 2: *arg0 = k; break;
+          default: *arg0 = v; break;
+          }
+          return TRUE;
+        }
+        case ORB_ITER_HASH_FILTER:
+          if (!first) {
+            if (mrb_test(retval) == (iter->mode == 0)) mrb_hash_set(mrb, iter->out, iter->cur_elem, iter->out2);
+            iter->i++;
+          }
+          iter->result = iter->out;
+          if (iter->i >= RARRAY_LEN(iter->keys)) return FALSE;
+          *arg0 = iter->cur_elem = RARRAY_PTR(iter->keys)[iter->i];
+          *arg1 = iter->out2 = RARRAY_PTR(iter->vals)[iter->i];
+          return TRUE;
+        default:
+          iter->result = iter->src;
+          return FALSE;
+        }
+      }
+
+      /* What the kind still needs after the block's call, which the block can drop
+         from its registers (it may assign to its parameters) */
+      static inline void
+      oruby_vm_iter_protect(mrb_state *mrb, struct oruby_vm_iter *iter)
+      {
+        switch (iter->kind) {
+        case ORB_ITER_HASH_FILTER:
+          if (!mrb_immediate_p(iter->out2)) mrb_gc_protect(mrb, iter->out2);
+          /* fall through */
+        case ORB_ITER_ARY_FILTER:
+        case ORB_ITER_ARY_FIND:
+          if (!mrb_immediate_p(iter->cur_elem)) mrb_gc_protect(mrb, iter->cur_elem);
+          break;
+        case ORB_ITER_ARY_INJECT:
+          if (!mrb_immediate_p(iter->out)) mrb_gc_protect(mrb, iter->out);
+          break;
+        }
+      }
+
+      static ORB_NOINLINE mrb_int
+      oruby_vm_iter_step(mrb_state *mrb, struct oruby_vm_iter *iter, mrb_value retval, int base_ai, int *aip)
+      {
+        mrb_callinfo *ci = mrb->c->cibase + iter->cioff;
+        if (mrb_unlikely(ci->u.target_class != iter->tc)) {
+          struct REnv *env = CI_ENV(ci);
+          if (env) {
+            mrb_bool detached = mrb_env_detach(mrb, env, mrb_ci_svar(mrb->c, ci), TRUE);
+            ci_env_set(ci, NULL);
+            ci->u.target_class = iter->tc;
+            if (!detached) {
+              mrb_exc_set(mrb, mrb_obj_value(mrb->nomem_err));
+              return -1;
+            }
+            ci = mrb->c->ci;
+          }
+          else {
+            ci->u.target_class = iter->tc;
+          }
+        }
+
+        mrb_value arg0 = mrb_nil_value(), arg1 = mrb_nil_value();
+        if (!oruby_vm_iter_next(mrb, iter, FALSE, retval, &arg0, &arg1)) return 0;
+
+        mrb_gc_arena_restore(mrb, base_ai);
+        oruby_vm_iter_protect(mrb, iter);
+        *aip = mrb_gc_arena_save(mrb);
+
+        ci = mrb->c->cibase + iter->cioff;
+        oruby_iter_prepare_frame(mrb, iter, ci, arg0, arg1);
+        return 1;
+      }
+    C
+
+    iter_api = <<~'C'
+      MRB_FLATTEN MRB_API mrb_value
+      mrb_vm_exec(mrb_state *mrb, const struct RProc *begin_proc, const mrb_code *iseq)
+      {
+        if (mrb_unlikely(mrb->code_fetch_hook != NULL)) {
+          return mrb_vm_exec_hooked(mrb, begin_proc, iseq);
+        }
+        return mrb_vm_exec_hot(mrb, begin_proc, iseq, NULL);
+      }
+
+      static ORB_NOINLINE mrb_value
+      oruby_vm_iter_finish_handoff(mrb_state *mrb, mrb_value blk, struct oruby_vm_iter *iter, mrb_value last_retval)
+      {
+        int ai = mrb_gc_arena_save(mrb);
+        mrb_value retval = last_retval;
+        for (;;) {
+          mrb_value args[2] = {mrb_nil_value(), mrb_nil_value()};
+          if (!oruby_vm_iter_next(mrb, iter, FALSE, retval, &args[0], &args[1])) return iter->result;
+          mrb_gc_arena_restore(mrb, ai);
+          oruby_vm_iter_protect(mrb, iter);
+          retval = iter->yield_argc == 2 ? mrb_yield_argv(mrb, blk, 2, args) : mrb_yield(mrb, blk, args[0]);
+        }
+      }
+
+      mrb_bool
+      oruby_vm_iter_run(mrb_state *mrb, mrb_value blk, struct oruby_vm_iter *iter, mrb_value *result_out)
+      {
+        if (mrb_unlikely(mrb->code_fetch_hook != NULL || mrb->c != mrb->root_c || !mrb_proc_p(blk))) {
+          return FALSE;
+        }
+        const struct RProc *p = mrb_proc_ptr(blk);
+        if (mrb_unlikely(MRB_PROC_CFUNC_P(p) || MRB_PROC_ALIAS_P(p) || MRB_PROC_SCOPE_P(p))) {
+          return FALSE;
+        }
+        const mrb_irep *irep = p->body.irep;
+        if (mrb_unlikely(!irep || irep->ilen < 4 || irep->iseq[0] != OP_ENTER)) {
+          return FALSE;
+        }
+        mrb_aspec aspec = (mrb_aspec)PEEK_W(irep->iseq + 1);
+        /* Only required positional args (m1) allowed; reject opt, rest (including |x,|), post, key, kdict, block, noblock. */
+        if (mrb_unlikely((aspec & ~(0x1fu << 18)) != 0)) {
+          return FALSE;
+        }
+        int m1 = (int)MRB_ASPEC_REQ(aspec);
+        if (MRB_PROC_STRICT_P(p)) {
+          if (m1 != iter->yield_argc) return FALSE;
+        }
+        else {
+          if (m1 > iter->yield_argc) return FALSE;
+        }
+
+        int call_ai = mrb_gc_arena_save(mrb);
+        mrb_value arg0 = mrb_nil_value(), arg1 = mrb_nil_value();
+        if (!oruby_vm_iter_next(mrb, iter, TRUE, mrb_nil_value(), &arg0, &arg1)) {
+          mrb_value res = iter->result;
+          mrb_gc_arena_restore(mrb, call_ai);
+          if (!mrb_immediate_p(res)) mrb_gc_protect(mrb, res);
+          *result_out = res;
+          return TRUE;
+        }
+
+        struct mrb_context *c = mrb->c;
+        mrb_callinfo *caller_ci = c->ci;
+        mrb_int push_n = mrb_ci_nregs(caller_ci);
+        struct RClass *tc = NULL;
+        mrb_value bself = mrb_proc_get_self(mrb, p, &tc);
+        mrb_sym mid = MRB_PROC_ENV_P(p) ? p->e.env->mid : caller_ci->mid;
+        mrb_int nregs = irep->nregs;
+        if (nregs < m1 + 2) nregs = m1 + 2;
+
+        c_stack_check(mrb);
+        mrb_callinfo *ci = cipush(mrb, push_n, CINFO_DIRECT, tc, p, NULL, mid, (uint16_t)m1);
+        stack_extend(mrb, nregs);
+        stack_clear(ci->stack, nregs);
+        ci->stack[0] = bself;
+        if (m1 >= 1) ci->stack[1] = arg0;
+        if (m1 >= 2) ci->stack[2] = arg1;
+        ci->n = (uint8_t)m1;
+        ci->kw = 0;
+        ci->given = (uint8_t)(iter->yield_argc + 1);
+        ci->vis = MRB_METHOD_PUBLIC_FL;
+
+        iter->self = bself;
+        iter->tc = tc;
+        iter->start_pc = irep->iseq + 4;
+        iter->cioff = ci - c->cibase;
+        iter->m1 = (uint8_t)m1;
+        iter->clear_from = (uint16_t)(m1 + 1);
+        iter->clear_n = (uint16_t)(irep->nlocals > m1 + 1 ? irep->nlocals - (m1 + 1) : 0);
+        iter->handoff = FALSE;
+        iter->poll_ctr = 0;
+
+        oruby_vm_iter_protect(mrb, iter);
+
+        ci->cci = CINFO_SKIP;
+        mrb_value res = mrb_vm_exec_hot(mrb, p, iter->start_pc, iter);
+        if (mrb_unlikely(iter->handoff)) {
+          res = oruby_vm_iter_finish_handoff(mrb, blk, iter, res);
+        }
+        mrb_gc_arena_restore(mrb, call_ai);
+        if (!mrb_immediate_p(res)) mrb_gc_protect(mrb, res);
+        *result_out = res;
+        return TRUE;
+      }
+    C
 
     replacement = <<~C
       #define ORB_CHECK_HOOK_HANDOFF(mrb) do { } while (0)
@@ -508,8 +1113,9 @@ module ORubyVMCompat
         if (mrb_unlikely((mrb)->code_fetch_hook != NULL && (ci)->proc && !MRB_PROC_CFUNC_P((ci)->proc) && (ci)->pc)) { \\
           (mrb)->jmp = prev_jmp; \\
           mrb_value orb_hr_ = mrb_vm_exec_hooked((mrb), (ci)->proc, (ci)->pc); \\
-          mrb_gc_arena_restore((mrb), ai); \\
-          mrb_gc_protect((mrb), orb_hr_); \\
+          if (iter != NULL) { iter->handoff = TRUE; } \\
+          mrb_gc_arena_restore((mrb), base_ai); \\
+          if (!mrb_immediate_p(orb_hr_)) mrb_gc_protect((mrb), orb_hr_); \\
           return orb_hr_; \\
         } \\
       } while (0)
@@ -521,8 +1127,11 @@ module ORubyVMCompat
       #undef NEXT
       #define NEXT do { CALL_CODE_HOOKS(); __asm__ volatile("" : "+r"(insn)); goto *optable[insn]; } while (0)
       #endif
+      #{iter_helpers}
       #define regs (ci->stack)
       #{hot_fn}
+      #undef regs
+      #{iter_api}
       #undef ORB_CHECK_HOOK_HANDOFF
       #define ORB_CHECK_HOOK_HANDOFF(mrb) do { } while (0)
     C

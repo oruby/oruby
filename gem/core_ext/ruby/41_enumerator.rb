@@ -108,6 +108,15 @@ class Enumerator
     obj.__send__(:__enumerator_block_call, &block)
   end
 
+  def __enumerator_block_call(&block)
+    if @kwd.nil? || @kwd.empty?
+      @args.empty? ? @obj.__send__(@meth, &block) : @obj.__send__(@meth, *@args, &block)
+    else
+      @obj.__send__(@meth, *@args, **@kwd, &block)
+    end
+  end
+  private :__enumerator_block_call
+
   def each_with_object(object, &block)
     return to_enum(:each_with_object, object) { size } unless block
     __enumerator_block_call do |*i|
