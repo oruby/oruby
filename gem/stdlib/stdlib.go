@@ -7,10 +7,6 @@ package stdlib
 import (
 	"crypto/rand"
 	"embed"
-	"os"
-	"sort"
-	"strings"
-	"time"
 
 	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/gem/base64"
@@ -51,8 +47,8 @@ import (
 //go:embed ruby/*.rb
 //go:embed ruby/drb/*.rb ruby/drb/LICENSE.txt
 //go:embed ruby/matrix/*.rb ruby/matrix/BSDL ruby/matrix/COPYING
+//go:embed ruby/mri/*.rb
 var rubyFS embed.FS
-var benchmarkStart = time.Now()
 
 func load(mrb *oruby.MrbState, name string) {
 	src, err := embeddedSource(rubyFS, name)
@@ -105,15 +101,6 @@ func init() {
 		load(mrb, "pp")
 		return nil
 	})
-	oruby.LazyGem("benchmark", func(mrb *oruby.MrbState) interface{} {
-		mod := mrb.DefineModule("Benchmark")
-		mod.DefineClassMethod("__clock", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-			return mrb.FloatValue(time.Since(benchmarkStart).Seconds())
-		}, mrb.ArgsNone())
-		load(mrb, "benchmark")
-		return nil
-	})
-
 	oruby.LazyGem("random/formatter", func(mrb *oruby.MrbState) interface{} {
 		load(mrb, "formatter")
 		return nil
@@ -126,31 +113,12 @@ func init() {
 		load(mrb, "securerandom")
 		return nil
 	})
-	oruby.LazyGem("tmpdir", func(mrb *oruby.MrbState) interface{} {
-		dir := mrb.ClassGet("Dir")
-		dir.DefineClassMethod("__mkdtemp", mkdtemp, mrb.ArgsReq(2))
-		dir.DefineClassMethod("__systmpdir", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-			return mrb.StrNew(strings.TrimSuffix(os.TempDir(), "/"))
-		}, mrb.ArgsNone())
-		load(mrb, "tmpdir")
-		return nil
-	})
-	oruby.LazyGem("find", func(mrb *oruby.MrbState) interface{} {
-		mod := mrb.DefineModule("Find")
-		mod.DefineClassMethod("__children", findChildren, mrb.ArgsReq(1))
-		load(mrb, "find")
-		return nil
-	})
-	oruby.LazyGem("shellwords", func(mrb *oruby.MrbState) interface{} {
-		mod := mrb.DefineModule("Shellwords")
-		mod.DefineClassMethod("__split", shellSplit, mrb.ArgsReq(1))
-		load(mrb, "shellwords")
-		return nil
-	})
-	oruby.LazyGem("abbrev", func(mrb *oruby.MrbState) interface{} {
-		load(mrb, "abbrev")
-		return nil
-	})
+	for _, name := range []string{"abbrev", "benchmark", "find", "shellwords", "tmpdir"} {
+		oruby.LazyGem(name, func(mrb *oruby.MrbState) interface{} {
+			load(mrb, name)
+			return nil
+		})
+	}
 	oruby.LazyGem("monitor", func(mrb *oruby.MrbState) interface{} {
 		load(mrb, "monitor")
 		return nil
@@ -164,7 +132,7 @@ func init() {
 		for name, v := range fcntlConstants() {
 			mod.Const(name, v)
 		}
-		mod.Const("VERSION", "1.1.0")
+		mod.Const("VERSION", "1.3.0")
 		return nil
 	})
 	oruby.LazyGem("rbconfig/sizeof", func(mrb *oruby.MrbState) interface{} {
@@ -196,126 +164,3 @@ func secureBytes(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	v := mrb.BytesValue(buf)
 	return mrb.Call(v, "force_encoding", mrb.StrNew("ASCII-8BIT"))
 }
-
-func mkdtemp(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	args := mrb.GetArgs()
-	dir, pattern := args.Item(0).String(), args.Item(1).String()
-	name, err := os.MkdirTemp(dir, pattern)
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	return mrb.StrNew(name)
-}
-
-// findChildren returns sorted directory entries of path, or nil when path
-// is not a directory (symlinks are not followed). Errors raise Errno.
-func findChildren(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	path := mrb.GetArgsFirst().String()
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	if !fi.IsDir() {
-		return mrb.NilValue()
-	}
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		names = append(names, e.Name())
-	}
-	sort.Strings(names)
-	ary := mrb.AryNew()
-	for _, n := range names {
-		ary.Push(mrb.StrNew(n))
-	}
-	return ary
-}
-
-func shellSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	s, err := rb.Str(mrb, mrb.GetArgsFirst())
-	if err != nil {
-		return rb.TypeError(mrb, err)
-	}
-	words, err := splitWords(s)
-	if err != nil {
-		return mrb.Raise(mrb.EArgumentError(), err.Error())
-	}
-	ary := mrb.AryNew()
-	for _, w := range words {
-		ary.Push(mrb.StrNew(w))
-	}
-	return ary
-}
-
-// splitWords splits like a POSIX shell (Shellwords.shellsplit)
-func splitWords(s string) ([]string, error) {
-	var words []string
-	var cur strings.Builder
-	inWord := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
-			if inWord {
-				words = append(words, cur.String())
-				cur.Reset()
-				inWord = false
-			}
-		case c == '\\':
-			// a backslash before a newline continues the line: no word of its own
-			if i+1 < len(s) && s[i+1] == '\n' {
-				i++
-				continue
-			}
-			inWord = true
-			if i+1 < len(s) {
-				i++
-				cur.WriteByte(s[i])
-			}
-		case c == '\'':
-			inWord = true
-			j := strings.IndexByte(s[i+1:], '\'')
-			if j < 0 {
-				return nil, errUnmatched(s)
-			}
-			cur.WriteString(s[i+1 : i+1+j])
-			i += j + 1
-		case c == '"':
-			inWord = true
-			i++
-			closed := false
-			for ; i < len(s); i++ {
-				if s[i] == '"' {
-					closed = true
-					break
-				}
-				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("$`\"\\\n", s[i+1]) >= 0 {
-					i++
-					if s[i] == '\n' {
-						continue
-					}
-				}
-				cur.WriteByte(s[i])
-			}
-			if !closed {
-				return nil, errUnmatched(s)
-			}
-		default:
-			inWord = true
-			cur.WriteByte(c)
-		}
-	}
-	if inWord {
-		words = append(words, cur.String())
-	}
-	return words, nil
-}
-
-type unmatched string
-
-func (u unmatched) Error() string { return "Unmatched quote: " + string(u) }
-
-func errUnmatched(s string) error { return unmatched(s) }

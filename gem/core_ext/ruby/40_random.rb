@@ -139,12 +139,13 @@ class Random
       raise ArgumentError, "invalid argument - #{max}" if max <= 0
       __rand_int(max)
     when Float
-      raise ArgumentError, "invalid argument - #{max}" if max <= 0.0 || max.nan? || max.infinite?
+      raise Errno::EDOM if max.nan? || max.infinite?
+      raise ArgumentError, "invalid argument - #{max}" if max <= 0.0
       @__mt.real * max
     when Range
       b = max.begin
       e = max.end
-      raise ArgumentError, "invalid argument - #{max}" if b.nil? || e.nil?
+      raise Errno::EDOM if b.nil? || e.nil?
       if Integer === b && Integer === e
         limit = max.exclude_end? ? (e - b) : (e - b + 1)
         return nil if limit <= 0
@@ -152,7 +153,7 @@ class Random
       elsif Numeric === b && Numeric === e
         bf = b.to_f
         ef = e.to_f
-        raise ArgumentError, "invalid argument - #{max}" if bf.nan? || ef.nan? || bf.infinite? || ef.infinite?
+        raise Errno::EDOM if bf.nan? || ef.nan? || bf.infinite? || ef.infinite?
         diff = ef - bf
         return nil if diff < 0.0 || (diff == 0.0 && max.exclude_end?)
         return bf if diff == 0.0
@@ -251,7 +252,7 @@ module Kernel
     if Integer === max && max < 0
       return Random.rand(-max)
     elsif Float === max
-      raise ArgumentError, "invalid argument - #{max}" if max.nan? || max.infinite?
+      raise FloatDomainError, max.to_s if max.nan? || max.infinite?
       n = max.abs.to_i
       return n == 0 ? Random.rand : Random.rand(n)
     elsif !(Range === max) && !(Integer === max)

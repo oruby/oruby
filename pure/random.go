@@ -595,6 +595,9 @@ func (mrb *MrbState) initRandom() {
 		return nil
 	}
 	mrb.DefineMethodV(rc, "initialize", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
 		var z *big.Int
 		if a := mrb.GetArgs(); len(a) > 0 {
 			var err error

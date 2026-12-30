@@ -20,6 +20,9 @@ func (mrb *MrbState) initStruct() {
 		vals := mrb.GetArgs()
 		kw := mrb.GetArgsKw()
 		kwInit := mrb.constGetOpt(mrb.ObjClass(self), kwInitSym)
+		if kwInit.IsTrue() && !kw.IsHash() && len(vals) == 1 && vals[0].IsHash() {
+			kw = vals[0] // the members in a Hash
+		}
 		if kwInit.IsTrue() && !(kw.IsHash() && len(vals) == 1) && len(vals) > 0 {
 			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 0)", len(vals))
 		}
@@ -149,6 +152,11 @@ func (mrb *MrbState) initStruct() {
 			})
 		}
 
+		if parent != sc {
+			if _, err := mrb.Funcall(parent.Value(), "inherited", sub.Value()); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
 		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
 			if _, err := mrb.CallProcUnder(blk.proc(), sub.Value(), sub, []Value{sub.Value()}); err != nil {
 				return mrb.RaiseError(err)

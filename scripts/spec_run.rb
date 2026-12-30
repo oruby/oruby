@@ -6,7 +6,9 @@
 #
 # Paths are relative to <suite>/ruby (default: language core library
 # command_line security). Options:
-#   -s DIR   suite with ruby/ and mspec/ checkouts (default ../oruby_test/spec)
+#   -s DIR   suite with ruby/ and mspec/ checkouts (default tmp/spec-4.1, the
+#            reference release's own, from scripts/spec_fetch.sh; else
+#            ../oruby_test/spec)
 #   -o DIR   output directory (default tmp/spec_run); logs/ + results.json
 #   -j N     parallel jobs (default: CPU count)
 #   -t SECS  per-file timeout (default 60)
@@ -22,7 +24,8 @@ require 'optparse'
 require 'etc'
 
 root = File.expand_path('..', __dir__)
-opts = { suite: File.expand_path('../oruby_test/spec', root), out: File.join(root, 'tmp/spec_run'),
+release = File.join(root, 'tmp/spec-4.1')
+opts = { suite: File.directory?(release) ? release : File.expand_path('../oruby_test/spec', root), out: File.join(root, 'tmp/spec_run'),
          jobs: Etc.nprocessors, timeout: 60, compare: nil, bin: nil }
 OptionParser.new do |o|
   o.on('-s DIR') { |v| opts[:suite] = File.expand_path(v) }

@@ -12,6 +12,7 @@ class Struct
       end
       c = kw.empty? ? __orig_new(*args) : __orig_new(*args, **kw)
       __setup_struct_class(c)
+      inherited(c) unless equal?(Struct)
       c.class_eval(&block) if block
       c
     end
@@ -194,6 +195,7 @@ class Data
     def define(*members, &block)
       c = __orig_define(*members)
       __setup_subclass(c)
+      inherited(c) unless equal?(Data)
       c.class_eval(&block) if block
       c
     end

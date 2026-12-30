@@ -573,6 +573,11 @@ func (mrb *MrbState) ivarsToInspect(self Value) (Value, error) {
 func objInspect(mrb *MrbState, self Value) Value {
 	b := self.basic()
 	if b == nil || self.Type() != MrbTTObject || mrb.obj(self).ivLen == 0 {
+		// a class written in Go may have #to_s alone; #to_s of a Ruby one has
+		// no say here
+		if m, _ := mrb.FindMethod(mrb.ClassOf(self), mrb.Intern("to_s")); b != nil && self.Type() == MrbTTObject && m.rubyCode() {
+			return mrb.StrNew(mrb.anyToS(self))
+		}
 		s, err := mrb.objAsString(self)
 		if err != nil {
 			return mrb.RaiseError(err)

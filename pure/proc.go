@@ -64,6 +64,8 @@ type RProc struct {
 	snapshot *snapshotLeaf
 	curry    *curriedProc
 	r2kw     bool
+	// refined: a copy Proc#refined made
+	refined bool
 	// symMid is the method a Symbol#to_proc proc calls (CallProcKw calls
 	// it without the proc's frame)
 	symMid MrbSym
@@ -462,6 +464,9 @@ func (mrb *MrbState) ProcNewFunc(f MrbFuncV) *RProc {
 // toProc converts a block argument (&obj) with #to_proc.
 func (mrb *MrbState) toProc(v Value) (Value, error) {
 	if v.IsSym() {
+		if mrb.hasRefinements {
+			return mrb.symbolProcIn(mrb.c.cis[mrb.c.ci].refinementScope(), v.Sym()).Value(), nil
+		}
 		return mrb.symbolProc(v.Sym()).Value(), nil
 	}
 	r, err := mrb.convertType(v, MrbTTProc, "Proc", "to_proc")
@@ -477,7 +482,7 @@ func (mrb *MrbState) symbolProc(mid MrbSym) *RProc {
 	if p := mrb.symProcs[mid]; p != nil {
 		return p
 	}
-	p := mrb.newSymbolProc(mid)
+	p := mrb.newSymbolProc(nil, mid)
 	if mrb.symProcs == nil {
 		mrb.symProcs = make(map[MrbSym]*RProc)
 	}
@@ -486,7 +491,18 @@ func (mrb *MrbState) symbolProc(mid MrbSym) *RProc {
 	return p
 }
 
-func (mrb *MrbState) newSymbolProc(mid MrbSym) *RProc {
+// symbolProcIn is symbolProc made where the refinements of scope are active:
+// its call sees them.
+func (mrb *MrbState) symbolProcIn(scope []*RClass, mid MrbSym) *RProc {
+	if len(scope) == 0 {
+		return mrb.symbolProc(mid)
+	}
+	p := mrb.newSymbolProc(scope, mid)
+	p.refinements = scope
+	return p
+}
+
+func (mrb *MrbState) newSymbolProc(scope []*RClass, mid MrbSym) *RProc {
 	p := mrb.ProcNewFunc(func(mrb *MrbState, self Value) Value {
 		args, kw := mrb.positionalArgs(), mrb.KeywordArgsValue()
 		if len(args) == 0 {
@@ -496,7 +512,7 @@ func (mrb *MrbState) newSymbolProc(mid MrbSym) *RProc {
 		if b := mrb.iterBlock(); b.Type() == MrbTTProc {
 			blk = b.proc()
 		}
-		v, err := mrb.symProcCall(mid, args[0], args[1:], kw, blk)
+		v, err := mrb.symProcCall(scope, mid, args[0], args[1:], kw, blk)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -509,8 +525,14 @@ func (mrb *MrbState) newSymbolProc(mid MrbSym) *RProc {
 // symProcCall is what &:mid does with its arguments: recv.mid(*args), a
 // call from outside, so a private or protected method raises as for
 // public_send (unless a Ruby method_missing takes it).
-func (mrb *MrbState) symProcCall(mid MrbSym, recv Value, args []Value, kw Value, blk *RProc) (Value, error) {
-	m, owner := mrb.FindMethod(mrb.ClassOf(recv), mid)
+func (mrb *MrbState) symProcCall(scope []*RClass, mid MrbSym, recv Value, args []Value, kw Value, blk *RProc) (Value, error) {
+	var m Method
+	var owner *RClass
+	if len(scope) != 0 {
+		m, owner = lookupRefinedMethod(scope, mrb.ClassOf(recv), mid, nil)
+	} else {
+		m, owner = mrb.FindMethod(mrb.ClassOf(recv), mid)
+	}
 	if m.Defined() && m.Vis != VisPublic {
 		if mm, _ := mrb.FindMethod(mrb.ClassOf(recv), mrb.sym.methodMissing); mm.Defined() && mm.rubyCode() {
 			m = Method{}

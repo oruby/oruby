@@ -34,6 +34,7 @@ const tmpUsable = ",-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstu
 
 func initTmpFile(mrb *rt.MrbState, fileClass rt.RClass) {
 	tmp := mrb.DefineClass("Tempfile", fileClass)
+	tmp.Const("VERSION", "0.3.2")
 	tmp.DefineClassMethod("create", tmpCreate, mrb.ArgsAny()|mrb.ArgsBlock())
 	tmp.DefineClassMethod("open", tmpOpen, mrb.ArgsAny()|mrb.ArgsBlock())
 	tmp.DefineMethod("initialize", tmpInit, mrb.ArgsAny()|mrb.ArgsBlock())
@@ -41,7 +42,7 @@ func initTmpFile(mrb *rt.MrbState, fileClass rt.RClass) {
 	tmp.DefineMethod("close", tmpClose, mrb.ArgsOpt(1))
 	tmp.DefineMethod("close!", tmpCloseBang, mrb.ArgsNone())
 	tmp.DefineMethod("unlink", tmpUnlink, mrb.ArgsNone())
-	tmp.DefineMethod("delete", tmpUnlink, mrb.ArgsNone())
+	tmp.DefineAlias("delete", "unlink")
 	tmp.DefineMethod("open", tmpReopen, mrb.ArgsNone())
 	tmp.DefineMethod("path", tmpPath, mrb.ArgsNone())
 	tmp.DefineMethod("size", tmpSize, mrb.ArgsNone())

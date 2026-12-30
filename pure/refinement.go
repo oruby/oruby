@@ -45,6 +45,20 @@ func (mrb *MrbState) initRefinements() {
 			return mrb.Raise(mrb.runtimeError, "using is not permitted in methods")
 		}
 		caller := mrb.c.cis[index]
+		// the refinements of a copy Proc#refined made are fixed then, and so
+		// are those of the blocks in it
+		for p := caller.proc; p != nil; p = p.upper {
+			if p.refined {
+				name := "Module#using"
+				if self.Type() != MrbTTModule && self.Type() != MrbTTClass {
+					name = "main.using"
+				}
+				return mrb.Raisef(mrb.runtimeError, "%s is not permitted in a proc with refinements", name)
+			}
+			if p.isScope() {
+				break
+			}
+		}
 		var activated []*RClass
 		for ancestor := mod.class(); ancestor != nil; ancestor = ancestor.super {
 			for _, refinement := range realOwner(ancestor).refinements {
@@ -93,6 +107,9 @@ func (mrb *MrbState) initRefinements() {
 		}
 		if len(scope) != len(p.refinements) {
 			p.refinements = scope
+		}
+		p.refined = true
+		if len(scope) != 0 {
 			mrb.hasRefinements = true
 			mrb.bopOrRefined = true
 		}

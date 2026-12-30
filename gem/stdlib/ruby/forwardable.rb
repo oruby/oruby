@@ -1,5 +1,5 @@
 module Forwardable
-  VERSION = "1.3.3"
+  VERSION = "1.4.0"
   FORWARDABLE_VERSION = VERSION
 
   @debug = nil

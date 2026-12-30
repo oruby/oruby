@@ -16,7 +16,7 @@ import (
 func init() {
 	pure.LazyGem("json", func(mrb *pure.MrbState) interface{} {
 		mod := mrb.DefineModule("JSON")
-		mrb.ConstSet(mod, mrb.Intern("VERSION"), mrb.StrNew("2.10.2")) // as json.go
+		mrb.ConstSet(mod, mrb.Intern("VERSION"), mrb.StrNew("3.3.2")) // as json.go
 		mrb.ConstSet(mod, mrb.Intern("NaN"), pure.FloatValue(math.NaN()))
 		mrb.ConstSet(mod, mrb.Intern("Infinity"), pure.FloatValue(math.Inf(1)))
 		mrb.ConstSet(mod, mrb.Intern("MinusInfinity"), pure.FloatValue(math.Inf(-1)))
@@ -68,6 +68,7 @@ func init() {
 			return generateTop(mrb, v, mrb.GetArgs().Item(0), pure.NilValue(), true)
 		}
 		defineJSONState(mrb, mod)
+		defineCoder(mrb, mod)
 		// One JSON::GeneratorMethods#to_json, included into Object, as json
 		// 3.0 of MRI 4.1: a module a class includes later (ActiveSupport's
 		// ToJsonWithActiveSupportEncoder) comes before it.
@@ -106,14 +107,18 @@ type jsonGen struct {
 	indent, space, spaceBefore, objectNL, arrayNL   string
 	allowNaN, asciiOnly, scriptSafe, strict, pretty bool
 	maxNesting, depth                               int
+	noDuplicates                                    bool
 	sortKeys                                        pure.Value
+	// asJSON is what a strict generator (JSON::Coder) turns a value JSON
+	// does not have into one with
+	asJSON pure.Value
 	// state is the JSON::State the objects' to_json get, made when first
 	// needed, with opts
 	state, opts pure.Value
 }
 
 func newGen(mrb *pure.MrbState) jsonGen {
-	return jsonGen{mrb: mrb, maxNesting: 100, sortKeys: pure.NilValue(), state: pure.NilValue(), opts: pure.NilValue()}
+	return jsonGen{mrb: mrb, maxNesting: 100, sortKeys: pure.NilValue(), asJSON: pure.NilValue(), state: pure.NilValue(), opts: pure.NilValue()}
 }
 
 func (g *jsonGen) set(h pure.Value) {
@@ -148,6 +153,10 @@ func (g *jsonGen) set(h pure.Value) {
 			g.strict = v.Truthy()
 		case "sort_keys":
 			g.sortKeys = v
+		case "as_json":
+			g.asJSON = v
+		case "allow_duplicate_key":
+			g.noDuplicates = !v.Truthy()
 		case "max_nesting":
 			g.maxNesting = nestingOf(v)
 		case "depth":
@@ -165,6 +174,14 @@ func generateTop(mrb *pure.MrbState, v, opts, out pure.Value, native bool) pure.
 	case opts.Type() == pure.MrbTTHash:
 		g.opts = opts
 		g.set(opts)
+		if g.casts() {
+			p, err := asJSONProc(mrb, g.asJSON)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			mrb.GCProtect(p)
+			g.asJSON = p
+		}
 	case opts.Type() == pure.MrbTTObject && mrb.ObjIsKindOf(opts, jsonClass(mrb, "State")):
 		g.state = opts
 		g.set(mrb.GetIV(opts, "opts"))
@@ -291,6 +308,20 @@ func (g *jsonGen) value(buf []byte, v pure.Value, native bool) ([]byte, error) {
 		f := v.Float()
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			if !g.allowNaN {
+				if g.casts() {
+					c, err := g.cast(v, false)
+					if err != nil {
+						return nil, err
+					}
+					if c != v {
+						if err := g.enter(); err != nil {
+							return nil, err
+						}
+						buf, err = g.value(buf, c, false)
+						g.depth--
+						return buf, err
+					}
+				}
 				return nil, generatorError(mrb, v, "%s not allowed in JSON", mrb.String(v))
 			}
 			return append(buf, mrb.String(v)...), nil
@@ -307,7 +338,7 @@ func (g *jsonGen) value(buf []byte, v pure.Value, native bool) ([]byte, error) {
 		return appendRubyFloat(buf, f), nil
 	case pure.MrbTTString:
 		if native || mrb.ClassOf(v) == mrb.StringClass() {
-			return g.str(buf, v)
+			return g.str(buf, v, false)
 		}
 	case pure.MrbTTSymbol:
 		return g.escaped(buf, mrb.Name(v.Sym())), nil
@@ -386,6 +417,11 @@ func (g *jsonGen) hash(buf []byte, v pure.Value) ([]byte, error) {
 		g.depth--
 		return append(buf, "{}"...), nil
 	}
+	if g.noDuplicates {
+		if err := g.checkDuplicates(v, entries); err != nil {
+			return nil, err
+		}
+	}
 	buf = append(buf, '{')
 	var err error
 	for i, kv := range entries {
@@ -398,9 +434,15 @@ func (g *jsonGen) hash(buf []byte, v pure.Value) ([]byte, error) {
 				buf = g.indentTo(buf)
 			}
 		}
-		switch k := kv[0]; k.Type() {
+		k := kv[0]
+		if t := k.Type(); t != pure.MrbTTString && t != pure.MrbTTSymbol && g.casts() {
+			if k, err = g.cast(k, true); err != nil {
+				return nil, err
+			}
+		}
+		switch k.Type() {
 		case pure.MrbTTString:
-			buf, err = g.str(buf, k)
+			buf, err = g.str(buf, k, true)
 		case pure.MrbTTSymbol:
 			buf = g.escaped(buf, mrb.Name(k.Sym()))
 		default:
@@ -409,7 +451,7 @@ func (g *jsonGen) hash(buf []byte, v pure.Value) ([]byte, error) {
 			}
 			var s pure.Value
 			if s, err = mrb.Funcall(k, "to_s"); err == nil {
-				buf, err = g.str(buf, s)
+				buf, err = g.str(buf, s, true)
 			}
 		}
 		if err != nil {
@@ -439,7 +481,35 @@ func (g *jsonGen) hash(buf []byte, v pure.Value) ([]byte, error) {
 func (g *jsonGen) object(buf []byte, v pure.Value) ([]byte, error) {
 	mrb := g.mrb
 	if g.strict {
-		return nil, generatorError(mrb, v, "%s not allowed in JSON", mrb.ClassName(mrb.ObjClass(v)))
+		fragment := jsonClass(mrb, "Fragment")
+		if mrb.ClassOf(v) != fragment && g.casts() {
+			c, err := g.cast(v, false)
+			if err != nil {
+				return nil, err
+			}
+			v = c
+			switch cls := mrb.ClassOf(v); {
+			case v.Type() == pure.MrbTTString && cls != mrb.StringClass(),
+				v.Type() == pure.MrbTTArray && cls != mrb.ArrayClass(),
+				v.Type() == pure.MrbTTHash && cls != mrb.HashClass():
+			case v.Type() == pure.MrbTTString:
+				asJSON := g.asJSON
+				g.asJSON = pure.NilValue() // it has had its say
+				buf, err = g.str(buf, v, false)
+				g.asJSON = asJSON
+				return buf, err
+			case jsonNative(v):
+				return g.value(buf, v, false)
+			}
+		}
+		if mrb.ClassOf(v) != fragment {
+			return nil, generatorError(mrb, v, "%s not allowed in JSON", mrb.ClassName(mrb.ObjClass(v)))
+		}
+		s, err := mrb.Funcall(v, "json")
+		if err != nil {
+			return nil, err
+		}
+		return append(buf, s.Bytes()...), nil
 	}
 	if g.state.IsNil() {
 		var args []pure.Value
@@ -481,8 +551,54 @@ func jsonNative(v pure.Value) bool {
 	return v.IsNil()
 }
 
-// str appends the String v, in UTF-8.
-func (g *jsonGen) str(buf []byte, v pure.Value) ([]byte, error) {
+// casts: as_json has a say in what the generator cannot write
+func (g *jsonGen) casts() bool { return g.strict && g.asJSON.Truthy() }
+
+// cast is as_json's value for v, the key of a Hash or not.
+func (g *jsonGen) cast(v pure.Value, key bool) (pure.Value, error) {
+	c, err := g.mrb.Funcall(g.asJSON, "call", v, pure.BoolValue(key))
+	if err == nil {
+		g.mrb.GCProtect(c)
+	}
+	return c, err
+}
+
+// checkDuplicates refuses the Hash v if a String and a Symbol key of it are
+// the same text.
+func (g *jsonGen) checkDuplicates(v pure.Value, entries [][2]pure.Value) error {
+	strs, syms := 0, 0
+	for _, kv := range entries {
+		switch kv[0].Type() {
+		case pure.MrbTTString:
+			strs++
+		case pure.MrbTTSymbol:
+			syms++
+		}
+	}
+	if strs == 0 || syms == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(entries))
+	for _, kv := range entries {
+		var s string
+		switch k := kv[0]; k.Type() {
+		case pure.MrbTTString:
+			s = k.String()
+		case pure.MrbTTSymbol:
+			s = g.mrb.Name(k.Sym())
+		default:
+			continue
+		}
+		if seen[s] {
+			return generatorError(g.mrb, v, "detected duplicate key %s in %s", g.mrb.String(g.mrb.Call(g.mrb.StrNew(s), "inspect")), g.mrb.String(g.mrb.Call(v, "inspect")))
+		}
+		seen[s] = true
+	}
+	return nil
+}
+
+// str appends the String v, a Hash's key or not, in UTF-8.
+func (g *jsonGen) str(buf []byte, v pure.Value, key bool) ([]byte, error) {
 	mrb := g.mrb
 	if !g.asciiOnly && !g.scriptSafe && !pure.StrEncoded(v) {
 		// one pass over the common ones
@@ -492,10 +608,24 @@ func (g *jsonGen) str(buf []byte, v pure.Value) ([]byte, error) {
 			return out, nil
 		}
 	}
-	switch mrb.StrCoderange(v) {
+	cr := mrb.StrCoderange(v)
+	if cr != pure.StrASCII && cr != pure.StrValid && g.casts() && !mrb.Call(v, "ascii_only?").Truthy() {
+		c, err := g.cast(v, false)
+		if err != nil {
+			return nil, err
+		}
+		if !c.IsString() {
+			if key {
+				return nil, generatorError(mrb, c, "%s not allowed as object key in JSON", mrb.ClassName(mrb.ObjClass(c)))
+			}
+			return g.value(buf, c, false)
+		}
+		v, cr = c, mrb.StrCoderange(c)
+	}
+	switch cr {
 	case pure.StrASCII, pure.StrValid:
 	case pure.StrBytes:
-		if enc, err := mrb.Funcall(v, "encoding"); err == nil && mrb.String(enc) == "ASCII-8BIT" && utf8.Valid(v.Bytes()) {
+		if enc, err := mrb.Funcall(v, "encoding"); err == nil && !g.strict && mrb.String(enc) == "ASCII-8BIT" && utf8.Valid(v.Bytes()) {
 			break // binary, but UTF-8 all the same
 		}
 		s, err := mrb.Funcall(v, "encode", mrb.StrNew("UTF-8"))
@@ -586,6 +716,13 @@ func defineJSONState(mrb *pure.MrbState, mod *pure.RClass) {
 			}
 			if _, err := mrb.Funcall(h, "merge!", o); err != nil {
 				return mrb.RaiseError(err)
+			}
+			if key := pure.SymbolValue(mrb.Intern("as_json")); mrb.HashFetch(o, key, pure.NilValue()).Truthy() {
+				p, err := asJSONProc(mrb, mrb.HashFetch(o, key, pure.NilValue()))
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				mrb.HashSet(h, key, p)
 			}
 			if _, err := mrb.Funcall(h, "transform_keys!", pure.SymbolValue(mrb.Intern("to_sym"))); err != nil {
 				return mrb.RaiseError(err)

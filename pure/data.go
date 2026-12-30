@@ -121,6 +121,11 @@ func (mrb *MrbState) initDataClass() {
 			}
 			return hash
 		}, ArgsNone())
+		if self != dataClass.Value() {
+			if _, err := mrb.Funcall(self, "inherited", sub.Value()); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
 		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
 			if _, err := mrb.CallProcUnder(blk.proc(), sub.Value(), sub, []Value{sub.Value()}); err != nil {
 				return mrb.RaiseError(err)

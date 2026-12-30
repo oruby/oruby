@@ -1,7 +1,11 @@
+# frozen_string_literal: true
+
+# Ruby 4.1.0's observer.rb (observer 0.1.2) without its documentation:
+# scripts/gen_release_libs.rb writes this file.
 module Observable
   VERSION = "0.1.2"
 
-  def add_observer(observer, func = :update)
+  def add_observer(observer, func=:update)
     @observer_peers = {} unless defined? @observer_peers
     unless observer.respond_to? func
       raise NoMethodError, "observer does not respond to `#{func}'"
@@ -9,8 +13,8 @@ module Observable
     @observer_peers[observer] = func
   end
 
-  def delete_observer(o)
-    @observer_peers.delete o if defined? @observer_peers
+  def delete_observer(observer)
+    @observer_peers.delete observer if defined? @observer_peers
   end
 
   def delete_observers
@@ -25,7 +29,7 @@ module Observable
     end
   end
 
-  def changed(state = true)
+  def changed(state=true)
     @observer_state = state
   end
 
@@ -47,4 +51,5 @@ module Observable
       @observer_state = false
     end
   end
+
 end

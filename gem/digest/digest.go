@@ -11,8 +11,8 @@ import (
 	"encoding"
 	"hash"
 
-	oruby "github.com/oruby/oruby/rt"
 	"github.com/oruby/oruby/gem/rb"
+	oruby "github.com/oruby/oruby/rt"
 )
 
 //go:embed digest.rb
@@ -34,6 +34,7 @@ type state struct {
 func init() {
 	oruby.LazyGem("digest", func(mrb *oruby.MrbState) interface{} {
 		mod := mrb.DefineModule("Digest")
+		mrb.ConstSet(mod, mrb.Intern("VERSION"), mrb.StrNew("3.3.1"))
 		mrb.DefineModuleUnder(mod, "Instance")
 		cls := mrb.DefineClassUnder(mod, "Class", mrb.ObjectClass())
 		base := rb.DataClass(mrb.DefineClassUnder(mod, "Base", cls))

@@ -1583,8 +1583,8 @@ module ORubyVMCompat
   # A block that takes keywords spreads no Array when the call passed some
   # (OP_ENTER clears ci->kw for a block without keywords); see hash_splat.
   def self.keyword_splats(source)
-    replace(source, "  else if (len > 1 && (m1 + m2 > 0 || o > 1) && argc == 1 && mrb_array_p(argv[0]) &&",
-      "  else if (len > 1 && (m1 + m2 > 0 || o > 1) && argc == 1 && !ci->kw && mrb_array_p(argv[0]) &&")
+    replace(source, "  else if (len > 1 && (m1 + m2 > 0 || o > 1) && argc == 1 && MASGN_ARY_P(argv[0]) &&",
+      "  else if (len > 1 && (m1 + m2 > 0 || o > 1) && argc == 1 && !ci->kw && MASGN_ARY_P(argv[0]) &&")
     replace(source, "        mrb_hash_merge(mrb, hash, regs[a+1]);\n        ci = mrb->c->ci;",
       "        oruby_hash_splat(mrb, hash, regs[a+1]);\n        ci = mrb->c->ci;")
     replace(source, "      mrb_ensure_hash_type(mrb, hash);\n      for (int i=a+1; i<lim; i+=2) {", <<~'C'.chomp.gsub(/^/, "      "))
@@ -3516,6 +3516,11 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   end
 
   def self.refinement(source)
+    # CRuby names the `using` it refuses
+    replace(source, 'mrb_raise(mrb, E_RUNTIME_ERROR, "using is not permitted in a proc with refinements");', <<~'C'.chomp)
+      mrb_raisef(mrb, E_RUNTIME_ERROR, "%s is not permitted in a proc with refinements",
+                       mrb_module_p(mrb->c->ci->stack[0]) || mrb_class_p(mrb->c->ci->stack[0]) ? "Module#using" : "main.using");
+    C
     replace(source, <<~'C'.chomp.gsub(/^/, "  "), <<~'C'.chomp.gsub(/^/, "  "))
       if (!mrb_class_p(target) && !mrb_module_p(target)) {
         mrb_raisef(mrb, E_TYPE_ERROR, "wrong argument type %C (expected Class or Module)", mrb_obj_class(mrb, target));
@@ -3939,7 +3944,16 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       else if (MRB_PROC_ENV(p1) != MRB_PROC_ENV(p2)) return FALSE;
       #ifdef MRB_USE_REFINEMENTS
       if (MRB_PROC_REFSCOPE(p1) != MRB_PROC_REFSCOPE(p2) &&
-          (mrb_proc_refined_p(mrb, p1) || mrb_proc_refined_p(mrb, p2))) return FALSE;
+          (mrb_proc_refined_p(mrb, p1) || mrb_proc_refined_p(mrb, p2))) {
+        /* each Proc#refined makes a scope: the same refinements are equal */
+        if (!mrb_proc_refined_p(mrb, p1) || !mrb_proc_refined_p(mrb, p2)) return FALSE;
+        struct RArray *s1 = mrb_refscope_at(mrb, MRB_PROC_REFSCOPE(p1));
+        struct RArray *s2 = mrb_refscope_at(mrb, MRB_PROC_REFSCOPE(p2));
+        if (ARY_LEN(s1) != ARY_LEN(s2)) return FALSE;
+        for (mrb_int i = 0; i < ARY_LEN(s1); i++) {
+          if (!mrb_obj_eq(mrb, ARY_PTR(s1)[i], ARY_PTR(s2)[i])) return FALSE;
+        }
+      }
       #endif
     C
     # (a block in a define_method body keeping ci->mid is upstream's now:

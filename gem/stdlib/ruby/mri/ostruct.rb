@@ -1,9 +1,7 @@
 # frozen_string_literal: true
 
-# Ruby 4.1 lib/ostruct.rb (0.6.3) without its documentation; see
-# lib/oruby/4.1.0/ostruct.rb.
-# You can redistribute it and/or modify it under the same terms as Ruby.
-
+# Ruby 4.1.0's ostruct.rb (ostruct 0.6.3) without its documentation:
+# scripts/gen_release_libs.rb writes this file.
 class OpenStruct
   VERSION = "0.6.3"
 
@@ -27,24 +25,24 @@ class OpenStruct
     end
   end
 
-  private def initialize_clone(orig) # :nodoc:
-    super # clones the singleton class for us
+  private def initialize_clone(orig)
+    super
     @table = @table.dup unless @table.frozen?
   end
 
-  private def initialize_dup(orig) # :nodoc:
+  private def initialize_dup(orig)
     super
     update_to_values!(@table)
   end
 
-  private def update_to_values!(hash) # :nodoc:
+  private def update_to_values!(hash)
     @table = {}
     hash.each_pair do |k, v|
       set_ostruct_member_value!(k, v)
     end
   end
 
-  if {test: :to_h}.to_h{ [:works, true] }[:works] # RUBY_VERSION < 2.6 compatibility
+  if {test: :to_h}.to_h{ [:works, true] }[:works]
     def to_h(&block)
       if block
         @table.to_h(&block)
@@ -68,13 +66,13 @@ class OpenStruct
     self
   end
 
-  def marshal_dump # :nodoc:
+  def marshal_dump
     @table
   end
 
-  alias_method :marshal_load, :update_to_values! # :nodoc:
+  alias_method :marshal_load, :update_to_values!
 
-  def new_ostruct_member!(name) # :nodoc:
+  def new_ostruct_member!(name)
     unless @table.key?(name) || is_method_protected!(name)
       if defined?(::Ractor.shareable_proc)
         getter_proc = Ractor.shareable_proc { @table[name] }
@@ -94,7 +92,7 @@ class OpenStruct
   end
   private :new_ostruct_member!
 
-  private def is_method_protected!(name) # :nodoc:
+  private def is_method_protected!(name)
     if !respond_to?(name, true)
       false
     elsif name.match?(/!$/)
@@ -117,7 +115,7 @@ class OpenStruct
     super
   end
 
-  private def method_missing(mid, *args) # :nodoc:
+  private def method_missing(mid, *args)
     len = args.length
     if mname = mid[/.*(?==\z)/m]
       if len != 1
@@ -169,7 +167,7 @@ class OpenStruct
     end
   end
 
-  InspectKey = :__inspect_key__ # :nodoc:
+  InspectKey = :__inspect_key__
 
   def inspect
     ids = (Thread.current[InspectKey] ||= [])
@@ -189,7 +187,7 @@ class OpenStruct
   end
   alias :to_s :inspect
 
-  attr_reader :table # :nodoc:
+  attr_reader :table
   alias table! table
   protected :table!
 
@@ -203,22 +201,23 @@ class OpenStruct
     @table.eql?(other.table!)
   end
 
-  def hash # :nodoc:
+  def hash
     @table.hash
   end
 
-  def encode_with(coder) # :nodoc:
+  def encode_with(coder)
     @table.each_pair do |key, value|
       coder[key.to_s] = value
     end
-    if @table.size == 1 && @table.key?(:table) # support for legacy format
-      coder['legacy_support!'] = true # add a bogus second entry
+    if @table.size == 1 && @table.key?(:table)
+
+      coder['legacy_support!'] = true
     end
   end
 
-  def init_with(coder) # :nodoc:
+  def init_with(coder)
     h = coder.map
-    if h.size == 1 # support for legacy format
+    if h.size == 1
       key, val = h.first
       if key == 'table'
         h = val
@@ -228,6 +227,7 @@ class OpenStruct
   end
 
   give_access = instance_methods
+
   give_access -= %i[instance_exec instance_eval eval] if RUBY_ENGINE == 'jruby'
   give_access.each do |method|
     next if method.match(/\W$/)
@@ -235,6 +235,7 @@ class OpenStruct
     new_name = "#{method}!"
     alias_method new_name, method
   end
+
   alias_method :raise!, :raise
   private :raise!
 

@@ -7,4 +7,4 @@ package full
 // The hash of the presym table (mruby/build/host/include/mruby/presym/id.h): it
 // changes with the table, so Go rebuilds this package's C code, which has
 // the numbers (native_fast.c).
-const _ = "2f18628c82dccf2e"
+const _ = "9c40b93358015ad4"

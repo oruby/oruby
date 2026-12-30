@@ -271,7 +271,8 @@ class Array
   end
 
   alias __orig_index index
-  def index(*args, &block)
+  def index(*args, offset: (whole = true), &block)
+    return __oruby_index_from(:index, args, offset, block) unless whole
     if args.size == 1
       warn "given block not used", uplevel: 1 if block
       __orig_index(args[0])
@@ -287,8 +288,32 @@ class Array
   end
   alias find_index index
 
+  # index and rindex with offset:, where the search starts
+  def __oruby_index_from(name, args, offset, block)
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
+    return to_enum(name, offset: offset) { nil } if args.empty? && !block
+    warn "given block not used", uplevel: 2 if block && !args.empty?
+    i = Kernel.__to_int(offset)
+    raise RangeError, "bignum too big to convert into 'long'" if i.bit_length > 63
+    i += size if i < 0
+    return nil if i < 0
+    step = 1
+    if name == :rindex
+      step = -1
+      i = size - 1 if i >= size
+    end
+    while i >= 0 && i < size
+      return i if args.empty? ? block.call(self[i]) : self[i] == args[0]
+      i += step
+      i = size - 1 if step < 0 && i >= size
+    end
+    nil
+  end
+  private :__oruby_index_from
+
   alias __orig_rindex rindex
-  def rindex(*args, &block)
+  def rindex(*args, offset: (whole = true), &block)
+    return __oruby_index_from(:rindex, args, offset, block) unless whole
     if args.size == 1
       warn "given block not used", uplevel: 1 if block
       __orig_rindex(args[0])

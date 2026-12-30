@@ -265,6 +265,11 @@ func (mrb *MrbState) initIntegerExt() {
 		default:
 			return mrb.coerceOp(self, o, "fdiv", "Integer")
 		}
+		if o := mrb.GetArgsFirst(); o.Type() != MrbTTFloat && (o.Type() == MrbTTBigInt || self.Type() == MrbTTBigInt) && !(o.IsInt() && o.Int() == 0) {
+			// one rounding, and no Infinity on the way
+			f, _ := new(big.Rat).SetFrac(IntegerBig(self), IntegerBig(o)).Float64()
+			return FloatValue(f)
+		}
 		v, err := mrb.Funcall(FloatValue(numToF(self)), "/", mrb.GetArgsFirst())
 		if err != nil {
 			return mrb.RaiseError(err)

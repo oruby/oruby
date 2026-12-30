@@ -256,7 +256,7 @@ module Enumerable
         return acc
       end
     else
-      raise ArgumentError, "no block given" unless block
+      raise ArgumentError, "wrong number of arguments (given 0, expected 1..2)" unless block
       acc = nil
       first = true
       each_entry do |v|

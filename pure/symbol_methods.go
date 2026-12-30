@@ -22,7 +22,18 @@ func (mrb *MrbState) initSymbol() {
 		return mrb.StrNew(symInspect(mrb.Name(self.Sym())))
 	}, ArgsNone())
 	mrb.DefineMethodV(sy, "to_sym", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
-	mrb.DefineMethodV(sy, "to_proc", func(mrb *MrbState, self Value) Value { return mrb.symbolProc(self.Sym()).Value() }, ArgsNone())
+	mrb.DefineMethodV(sy, "to_proc", func(mrb *MrbState, self Value) Value {
+		if mrb.hasRefinements {
+			i := mrb.c.ci
+			if !mrb.frameless() {
+				i--
+			}
+			if i >= 0 {
+				return mrb.symbolProcIn(mrb.c.cis[i].refinementScope(), self.Sym()).Value()
+			}
+		}
+		return mrb.symbolProc(self.Sym()).Value()
+	}, ArgsNone())
 	mrb.DefineMethodV(sy, "length", func(mrb *MrbState, self Value) Value {
 		return IntValue(int64(utf8.RuneCountInString(mrb.Name(self.Sym()))))
 	}, ArgsNone())

@@ -207,6 +207,7 @@ class Set
   def replace(enum)
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
     __check_iterating("cannot replace set")
+    return self if equal?(enum)
     if Set === enum
       @__cbi = enum.compare_by_identity? ? {}.compare_by_identity : {}
       __orig_clear

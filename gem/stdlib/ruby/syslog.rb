@@ -1,4 +1,6 @@
 module Syslog
+  VERSION = "0.4.0"
+
   module Constants
     LOG_EMERG = 0; LOG_ALERT = 1; LOG_CRIT = 2; LOG_ERR = 3
     LOG_WARNING = 4; LOG_NOTICE = 5; LOG_INFO = 6; LOG_DEBUG = 7
@@ -20,6 +22,20 @@ module Syslog
     def self.LOG_UPTO(pri) = (1 << (pri + 1)) - 1
   end
 
+  # the constants by what they are for
+  module Level
+    %i[LOG_EMERG LOG_ALERT LOG_CRIT LOG_ERR LOG_WARNING LOG_NOTICE LOG_INFO LOG_DEBUG].each { |n| const_set(n, Constants.const_get(n)) }
+  end
+
+  module Facility
+    %i[LOG_AUTH LOG_AUTHPRIV LOG_CRON LOG_DAEMON LOG_FTP LOG_KERN LOG_LPR LOG_MAIL LOG_NEWS LOG_SYSLOG LOG_USER LOG_UUCP
+       LOG_LOCAL0 LOG_LOCAL1 LOG_LOCAL2 LOG_LOCAL3 LOG_LOCAL4 LOG_LOCAL5 LOG_LOCAL6 LOG_LOCAL7].each { |n| const_set(n, Constants.const_get(n)) }
+  end
+
+  module Option
+    %i[LOG_PID LOG_CONS LOG_ODELAY LOG_NDELAY LOG_NOWAIT LOG_PERROR].each { |n| const_set(n, Constants.const_get(n)) }
+  end
+
   include Constants
   extend Macros
 
@@ -33,8 +49,8 @@ module Syslog
     def open(ident = nil, options = nil, facility = nil)
       raise RuntimeError, "syslog already open" if @opened
       ident ||= $0
-      options ||= LOG_PID | LOG_CONS
-      facility ||= LOG_USER
+      options ||= Constants::LOG_PID | Constants::LOG_CONS
+      facility ||= Constants::LOG_USER
       raise TypeError, "no implicit conversion into Integer" unless options.is_a?(Integer) && facility.is_a?(Integer)
       @ident = ident.to_s
       @options = options
@@ -89,13 +105,12 @@ module Syslog
       raise TypeError, "no implicit conversion of nil into String" if format.nil?
       return self if (@mask & (1 << (pri & 7))) == 0
       msg = args.empty? ? format.to_s : format % args
-      msg = "#{@ident}[#{$$}]: #{msg}".sub(/\A[^:]*: /, "") if false
-      __write(pri, msg, (@options & LOG_PERROR) != 0, @options & LOG_PID != 0 ? @ident : @ident)
+      __write(pri, msg, (@options & Constants::LOG_PERROR) != 0, @ident)
       self
     end
 
-    { emerg: LOG_EMERG, alert: LOG_ALERT, crit: LOG_CRIT, err: LOG_ERR,
-      warning: LOG_WARNING, notice: LOG_NOTICE, info: LOG_INFO, debug: LOG_DEBUG }.each do |name, pri|
+    { emerg: Constants::LOG_EMERG, alert: Constants::LOG_ALERT, crit: Constants::LOG_CRIT, err: Constants::LOG_ERR,
+      warning: Constants::LOG_WARNING, notice: Constants::LOG_NOTICE, info: Constants::LOG_INFO, debug: Constants::LOG_DEBUG }.each do |name, pri|
       define_method(name) do |format, *args|
         raise RuntimeError, "must open syslog before write" unless @opened
         log(pri, format, *args)

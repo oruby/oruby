@@ -4,6 +4,7 @@
 package pure
 
 import (
+	"slices"
 	"strings"
 	"unsafe"
 )
@@ -33,7 +34,7 @@ func (mrb *MrbState) initProc() {
 	}, ArgsAny())
 	// a dup or clone equals its original: the same code in the same env
 	same := func(a, b *RProc) bool {
-		return a == b || a.irep == b.irep && a.env == b.env && a.aot == b.aot && a.symMid == b.symMid && a.curry == b.curry && a.strict() == b.strict() &&
+		return a == b || a.irep == b.irep && a.env == b.env && a.aot == b.aot && a.symMid == b.symMid && a.curry == b.curry && a.strict() == b.strict() && slices.Equal(a.refinements, b.refinements) &&
 			*(*unsafe.Pointer)(unsafe.Pointer(&a.fn)) == *(*unsafe.Pointer)(unsafe.Pointer(&b.fn))
 	}
 	equal := func(mrb *MrbState, self Value) Value {

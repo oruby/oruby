@@ -431,7 +431,7 @@ func (br *blockRunner) call1(arg Value) (Value, error) {
 		if cls != br.symCls || cls.serial != br.symSerial {
 			m, _ := mrb.FindMethod(cls, br.symMid)
 			if !m.Defined() || m.Vis != VisPublic {
-				return mrb.symProcCall(br.symMid, arg, nil, nilValue, nil)
+				return mrb.symProcCall(nil, br.symMid, arg, nil, nilValue, nil)
 			}
 			br.symCls = cls
 			br.symSerial = cls.serial
@@ -460,7 +460,7 @@ func (br *blockRunner) call1(arg Value) (Value, error) {
 			}
 			return res, nil
 		}
-		return mrb.symProcCall(br.symMid, arg, nil, nilValue, nil)
+		return mrb.symProcCall(nil, br.symMid, arg, nil, nilValue, nil)
 	}
 	if br.strict && br.m1 != 1 {
 		return br.mrb.yield1(br.p.Value(), arg)
@@ -518,7 +518,7 @@ func (br *blockRunner) call1(arg Value) (Value, error) {
 
 func (br *blockRunner) call2(a, b Value) (Value, error) {
 	if br.symMid != 0 {
-		return br.mrb.symProcCall(br.symMid, a, []Value{b}, nilValue, nil)
+		return br.mrb.symProcCall(nil, br.symMid, a, []Value{b}, nilValue, nil)
 	}
 	if br.strict && br.m1 != 2 {
 		return br.mrb.yield2(br.p.Value(), a, b)
@@ -740,7 +740,7 @@ func (mrb *MrbState) CallProcKw(p *RProc, self Value, args []Value, kw Value, bl
 	}
 	if p.symMid != 0 && blk == nil && len(args) > 0 && kw.IsNil() {
 		// &:name: the call its proc makes, without the proc's own frame
-		return mrb.symProcCall(p.symMid, args[0], args[1:], nilValue, nil)
+		return mrb.symProcCall(p.refinements, p.symMid, args[0], args[1:], nilValue, nil)
 	}
 	c := mrb.c
 	saved := c.ci

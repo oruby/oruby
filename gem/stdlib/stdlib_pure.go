@@ -10,8 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
-	"time"
 
 	_ "github.com/oruby/oruby/gem/base64"
 	_ "github.com/oruby/oruby/gem/bigdecimal"
@@ -42,8 +40,6 @@ import (
 
 //go:embed ruby/*.rb ruby/drb/*.rb ruby/matrix/*.rb ruby/mri/*.rb
 var rubyFSPure embed.FS
-
-var benchmarkStartPure = time.Now()
 
 func loadPureRuby(mrb *pure.MrbState, name string) {
 	src, err := embeddedSource(rubyFSPure, name)
@@ -114,7 +110,7 @@ func init() {
 		for name, v := range fcntlConstants() {
 			mod.Const(name, v)
 		}
-		mod.Const("VERSION", "1.1.0")
+		mod.Const("VERSION", "1.3.0")
 		return nil
 	})
 	pure.LazyGem("open3", func(mrb *pure.MrbState) any {
@@ -178,7 +174,7 @@ func init() {
 	for _, name := range []string{
 		"delegate", "forwardable", "singleton", "tsort", "timeout",
 		"optparse", "abbrev", "observer", "pp", "prettyprint", "prime",
-		"weakref", "csv",
+		"weakref", "csv", "benchmark", "find", "tmpdir", "expect", "logger", "ostruct", "shellwords",
 	} {
 		n := name
 		pure.LazyGem(n, func(mrb *pure.MrbState) any {
@@ -190,17 +186,6 @@ func init() {
 				mrb.DefineForwardableFast(mrb.ClassGet("Forwardable"))
 			}
 			return nil
-		})
-	}
-
-	// Ruby's own, as the cgo build has them in lib/oruby
-	for _, name := range []string{"logger", "ostruct", "shellwords"} {
-		pure.LazyGem(name, func(mrb *pure.MrbState) any {
-			src, err := rubyFSPure.ReadFile("ruby/mri/" + name + ".rb")
-			if err != nil {
-				return err
-			}
-			return rb.LoadRubyE(mrb, name+".rb", src)
 		})
 	}
 
@@ -257,52 +242,9 @@ func init() {
 		_, err = mrb.Funcall(singleton.Value(), "private", mrb.SymbolValue(mrb.Intern("__random_int")))
 		return err
 	})
-	pure.LazyGem("benchmark", func(mrb *pure.MrbState) any {
-		mod := mrb.DefineModule("Benchmark")
-		mod.DefineClassMethod("__clock", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			return mrb.FloatValue(time.Since(benchmarkStartPure).Seconds())
-		}, mrb.ArgsNone())
-		loadPureRuby(mrb, "benchmark")
-		return nil
-	})
-	pure.LazyGem("tmpdir", func(mrb *pure.MrbState) any {
-		_, _ = mrb.Require("io/file")
-		dir := mrb.ClassGet("Dir")
-		dir.DefineClassMethod("__mkdtemp", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			// __mkdtemp(dir, pattern), as tmpdir.rb and the cgo build call it
-			parent, pattern := mrb.GetArgs2()
-			p, err := os.MkdirTemp(parent.String(), pattern.String())
-			if err != nil {
-				return mrb.RaiseError(err)
-			}
-			return mrb.StringValue(p)
-		}, mrb.ArgsReq(2))
-		dir.DefineClassMethod("__systmpdir", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			return mrb.StringValue(strings.TrimSuffix(os.TempDir(), "/"))
-		}, mrb.ArgsNone())
-		loadPureRuby(mrb, "tmpdir")
-		return nil
-	})
 	pure.LazyGem("tempfile", func(mrb *pure.MrbState) any {
 		_, _ = mrb.Require("io/file")
 		_, _ = mrb.Require("tmpdir")
-		return nil
-	})
-	pure.LazyGem("find", func(mrb *pure.MrbState) any {
-		_, _ = mrb.Require("io/file")
-		mod := mrb.DefineModule("Find")
-		mod.DefineClassMethod("__children", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			entries, err := os.ReadDir(mrb.GetArgsFirst().String())
-			if err != nil {
-				return mrb.AryNew()
-			}
-			out := make([]pure.Value, 0, len(entries))
-			for _, e := range entries {
-				out = append(out, mrb.StringValue(e.Name()))
-			}
-			return mrb.AryNewFromValues(out...)
-		}, mrb.ArgsReq(1))
-		loadPureRuby(mrb, "find")
 		return nil
 	})
 	pure.LazyGem("cgi/escape", func(mrb *pure.MrbState) any {

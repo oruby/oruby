@@ -663,6 +663,11 @@ func aryPack(mrb *MrbState, self Value) Value {
 			if star {
 				n = len(s)
 			}
+			pad := 0
+			if n > len(s) {
+				// pack.c's own count of the NULs for bits that are not there
+				pad, n = (n-len(s)+1)/2, len(s)
+			}
 			byteCount := (n + 7) / 8
 			for bi := 0; bi < byteCount; bi++ {
 				var by byte
@@ -681,6 +686,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 				}
 				out = append(out, by)
 			}
+			out = append(out, make([]byte, pad)...)
 		case 'u':
 			v, ok := nextElem()
 			if !ok {
@@ -930,8 +936,10 @@ func hexVal(b byte) byte {
 		return b - 'a' + 10
 	case b >= 'A' && b <= 'F':
 		return b - 'A' + 10
+	case b >= 'g' && b <= 'z' || b >= 'G' && b <= 'Z':
+		return (b&15 + 9) & 15 // pack.c takes any character
 	default:
-		return 0
+		return b & 15
 	}
 }
 
@@ -1110,7 +1118,7 @@ func unpackImpl(mrb *MrbState, self Value, first bool) Value {
 		case 'X':
 			n := count
 			if star {
-				n = pos
+				n = len(b) - pos
 			}
 			if n > pos {
 				return mrb.Raise(mrb.argumentError, "X outside of string")

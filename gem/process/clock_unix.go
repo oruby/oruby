@@ -1,14 +1,13 @@
-//go:build (darwin || linux || freebsd) && !oruby_pure
+//go:build darwin || linux || freebsd
 
 package process
 
 import (
-	"github.com/oruby/oruby"
-	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 	"golang.org/x/sys/unix"
 )
 
-func initClock(mrb *oruby.MrbState, mProc oruby.RClass) {
+func initClock(mrb *rt.MrbState, mProc rt.RClass) {
 	mProc.Const("CLOCK_REALTIME", unix.CLOCK_REALTIME)
 	mProc.Const("CLOCK_MONOTONIC", unix.CLOCK_MONOTONIC)
 	mProc.Const("CLOCK_PROCESS_CPUTIME_ID", unix.CLOCK_PROCESS_CPUTIME_ID)
@@ -29,29 +28,17 @@ var clockSymbols = map[string]int32{
 	"TIMES_BASED_CLOCK_MONOTONIC":              unix.CLOCK_MONOTONIC,
 }
 
-func clockID(mrb *oruby.MrbState, v oruby.Value) (int32, oruby.MrbValue) {
-	switch v.Type() {
-	case oruby.MrbTTInteger:
-		return int32(v.Int64()), nil
-	case oruby.MrbTTSymbol:
-		if id, ok := clockSymbols[mrb.SymString(v.Symbol())]; ok {
-			return id, nil
-		}
-	}
-	return 0, mrb.Raise(rb.ClassPath(mrb, "Errno::EINVAL"), "Invalid argument - clock_gettime")
-}
-
-func clockGettime(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func clockGettime(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	id, exc := clockID(mrb, a[0])
 	if exc != nil {
 		return exc
 	}
 	var ts unix.Timespec
-	if err := unix.ClockGettime(id, &ts); err != nil {
-		return mrb.RaiseError(err)
+	if err := unix.ClockGettime(threadClock(id), &ts); err != nil {
+		return clockInvalid(mrb, a[0])
 	}
-	unit := oruby.Nil
+	unit := rt.Nil
 	if len(a) > 1 {
 		unit = a[1]
 	}
@@ -59,16 +46,16 @@ func clockGettime(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 }
 
 // clockGetres reports the clock resolution
-func clockGetres(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func clockGetres(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	if _, exc := clockID(mrb, a[0]); exc != nil {
 		return exc
 	}
 	res := int64(1000)
-	if a[0].Type() == oruby.MrbTTSymbol && mrb.SymString(a[0].Symbol()) == "TIME_BASED_CLOCK_REALTIME" {
+	if a[0].Type() == rt.MrbTTSymbol && mrb.SymString(a[0].Symbol()) == "TIME_BASED_CLOCK_REALTIME" {
 		res = 1_000_000_000
 	}
-	unit := oruby.Nil
+	unit := rt.Nil
 	if len(a) > 1 {
 		unit = a[1]
 	}

@@ -290,6 +290,9 @@ type CloseInterrupted struct{ Err error }
 func (e *CloseInterrupted) Error() string { return e.Err.Error() }
 
 func ioSetCloseOnExec(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if err := mrb.CheckFrozen(self); err != nil {
+		return mrb.RaiseError(err)
+	}
 	if err := closedCheck(mrb, self); err != nil {
 		return mrb.RaiseError(err)
 	}

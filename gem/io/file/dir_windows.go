@@ -106,6 +106,9 @@ func dirSFchdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 // Dir#chdir: by the directory's path, as MRI does without fchdir
 func dirChdirInst(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if err := mrb.CheckFrozen(self); err != nil {
+		return mrb.RaiseError(err)
+	}
 	block := mrb.GetArgsBlock()
 	f, err := dirFile(mrb, self)
 	if err != nil {

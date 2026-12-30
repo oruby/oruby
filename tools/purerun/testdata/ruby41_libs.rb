@@ -70,3 +70,24 @@ t("csv: headers") { CSV.parse("a,b\n1,2\n", headers: true, converters: :numeric)
 t("csv: filter") { CSV.filter("a,b\n1,2\n", +"", headers: true) { |r| r["a"] = 3 if r["a"] == "1" }.class }
 t("csv: EUC-JP") { CSV.parse("a,\xA4\xA2\n".dup.force_encoding("EUC-JP")).flatten.map(&:b) }
 t("csv: tsv") { CSV::TSV.parse("a\tb\n") }
+
+t("json: coder") { JSON::Coder.new { |o| o.to_s }.dump([1r, :a]) }
+t("json: coder keys") { JSON::Coder.new { |o, key| key ? "k#{o}" : [o.to_s] }.dump({ 1 => 2r }) }
+t("json: coder strict") { JSON::Coder.new.dump([1r]) }
+t("json: coder nan") { JSON::Coder.new { |o| "n" }.dump([Float::NAN]) }
+t("json: coder binary") { JSON::Coder.new { |o| "b#{o.bytesize}" }.dump(["\xff".b, "a".b]) }
+t("json: coder nesting") { JSON::Coder.new(max_nesting: 3) { |o| [o] }.dump(1r) }
+t("json: coder load") { JSON::Coder.new(symbolize_names: true).load('{"a":[1]}') }
+t("json: coder duplicate") { [(JSON::Coder.new.load('{"a":1,"a":2}') rescue $!.class), (JSON::Coder.new.dump({ "a" => 1, a: 2 }) rescue $!.message)] }
+t("json: coder options") { [{ foo: 1 }, { strict: false }, { space: 1 }].map { |o| JSON::Coder.new(**o) rescue $!.class } }
+t("json: fragment") { [JSON::Coder.new.dump([JSON::Fragment.new("[1 ]")]), JSON::Fragment.new("a") == JSON::Fragment.new("a"), JSON::Fragment.new("{}").to_json] }
+t("json: parser") { [JSON::Parser.new("[1]").parse, JSON::Parser.parse('{"a":1}', { symbolize_names: true })] }
+require "tmpdir"
+t("tmpname") { File.basename(Dir::Tmpname.create(["a/b", ".x"]) {}).match?(/\Aab\d+-\d+-\w+\.x\z/) }
+require "syslog/logger"
+t("syslog") { [Syslog::VERSION, Syslog::Level.constants.size, Syslog::Option::LOG_PID, Syslog::Logger::VERSION, Syslog.opened?] }
+require "tempfile"; require "find"; require "tsort"; require "prime"; require "weakref"; require "observer"; require "abbrev"; require "getoptlong"
+t("versions") { [Find::VERSION, TSort::VERSION, Prime::VERSION, WeakRef::VERSION, GetoptLong::VERSION, Tempfile::VERSION] }
+t("prime") { [Prime.first(5), 97.prime?, 12.prime_division] }
+t("find") { Dir.mktmpdir { |d| File.write("#{d}/b", ""); Dir.mkdir("#{d}/a"); File.write("#{d}/a/c", ""); Find.find(d).map { |f| f.delete_prefix(d) } } }
+t("unlink recursive") { Dir.mktmpdir { |d| Dir.mkdir("#{d}/a"); File.write("#{d}/a/c", ""); [File.unlink("#{d}/a", recursive: true), Dir.children(d), (File.unlink(d, recursive: 1) rescue $!.message)] } }

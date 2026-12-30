@@ -106,3 +106,59 @@ t("autoload: bad name") { Object.autoload(:zq, "b") }
 t("autoload: spaces") { Object.autoload("a b", "b") }
 t("autoload: empty path") { Object.autoload(:Zq41, "") }
 t("autoload: nil path") { Object.autoload(:Zq41, nil) }
+
+# offset: of Array#index and rindex, inherited of Struct and Data, a Hash's
+# String keys, #inspect of a class with #to_s, Proc#refined, the clocks
+t("index offset") { a = [1, 2, 1, 2]; [a.index(1, offset: 1), a.index(2, offset: -1), a.index(1, offset: -9), a.index(1, offset: 9), a.find_index(offset: 2) { |x| x == 2 }, a.index(1, offset: 1.9)] }
+t("rindex offset") { a = [1, 2, 1, 2]; [a.rindex(1, offset: 1), a.rindex(2, offset: 99), a.rindex(1, offset: -9), a.rindex(offset: -2) { |x| x == 2 }] }
+t("index errors") { [[nil], ["x"], [2**70]].map { |(o)| [1].index(1, offset: o) rescue [$!.class, $!.message] } }
+t("index keyword") { [1].index(1, foo: 2) }
+t("index enum") { [[1, 2].index(offset: 1).size, [1, 2].index(offset: 1).each { |x| x == 2 }] }
+t("struct inherited") do
+  log = []
+  base = Class.new(Struct) { define_singleton_method(:inherited) { |c| log << c.members; super(c) } }
+  base.new(:a) { log << :block }
+  log
+end
+t("data inherited") do
+  log = []
+  base = Class.new(Data) { define_singleton_method(:inherited) { |c| log << c.members; super(c) } }
+  base.define(:a) { log << :block }
+  log
+end
+t("keyword_init hash") { Struct.new(:a, keyword_init: true).new({ a: 1 }).a }
+t("key encoding") { { "é".b => 1, "é".encode("UTF-16LE") => 2 }.keys.map { |k| k.encoding.to_s } }
+class R41ToS; def to_s; "ts"; end; end
+t("inspect not to_s") { R41ToS.new.inspect.start_with?("#<R41ToS") }
+module R41Shout; refine(String) { def r41_shout; upcase + "!"; end }; end
+t("refined symbol") { ->(a) { a.map(&:r41_shout) }.refined(R41Shout).call(%w[a b]) }
+t("refined plain") { ->(a) { a.map(&:r41_shout) }.call(%w[a]) rescue $!.class }
+t("refined equal") { pr = ->(s) { s }; r = pr.refined(R41Shout); [r == pr, r == pr.refined(R41Shout), r == r.dup, { pr => 1, r => 2 }[r]] }
+t("refined define_method") { r = ->(s) { s }.refined(R41Shout); Class.new { define_method(:m, r) } }
+t("refined using") { r = proc { using R41Shout }.refined(R41Shout); Module.new.module_eval(&r) }
+t("cpu clock") { a = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID); sleep 0.1; Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - a < 0.09 }
+t("clock errors") { [[999], [:foo], ["x"], [Process::CLOCK_MONOTONIC, :x]].map { |a| Process.clock_gettime(*a) rescue [$!.class, $!.message] } }
+t("clock_getres") { Process.clock_getres(:TIME_BASED_CLOCK_REALTIME) }
+
+# what mruby fixed in December 2026, on both runtimes
+t("set replace self") { s = Set[1, 2]; s.replace(s) }
+t("inject nothing") { [1].inject }
+t("inject nothing, empty") { [].inject }
+t("pack bits short") { [["1"].pack("b8"), ["1"].pack("B12"), ["xyz"].pack("H*")] }
+t("unpack to end") { "abcd".unpack("@*a") }
+t("to_f underscores") { ["1__2", "1_2_.5", "1._5", "_1", "1e5_0", "1_000.2_5"].map(&:to_f) }
+t("big fdiv") { [(10**400).fdiv(10**399), (2**70 + 1).fdiv(3), (2**70).fdiv(0), 7.fdiv(2**70)] }
+t("rand infinite") { [1.0..Float::INFINITY, 1.., Float::INFINITY].map { |r| Random.rand(r) rescue $!.class } }
+t("frozen") { [-> { Random.new.freeze.send(:initialize) }, -> { Dir.new(".").freeze.chdir }, -> { File.open(File::NULL).freeze.close_on_exec = true }].map { |b| b.call rescue $!.class } }
+t("warn") do
+  require "stringio"
+  old, $stderr, verbose = $stderr, StringIO.new, $VERBOSE
+  $VERBOSE = false
+  warn "a", ["b", ["c"]]
+  warn "up", uplevel: 0
+  $VERBOSE = nil
+  warn "no"
+  $stderr.string.sub(/^.*?:\d+: /, "FILE: ")
+ensure
+  $stderr, $VERBOSE = old, verbose
+end

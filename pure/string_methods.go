@@ -2168,46 +2168,32 @@ func strRindex(mrb *MrbState, self Value) Value {
 
 func strToF(s string) float64 {
 	s = strings.TrimLeft(s, " \t\n\r\f\v")
-	if s == "" {
-		return 0.0
-	}
-	i := 0
-	if s[i] == '+' || s[i] == '-' {
-		i++
-	}
-	hasDigit := false
-	for i < len(s) && ((s[i] >= '0' && s[i] <= '9') || s[i] == '_') {
-		if s[i] != '_' {
-			hasDigit = true
-		}
-		i++
-	}
-	if i < len(s) && s[i] == '.' && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
-		i++
-		for i < len(s) && ((s[i] >= '0' && s[i] <= '9') || s[i] == '_') {
-			if s[i] != '_' {
-				hasDigit = true
-			}
+	// digits is the end of the digits from i; an underscore counts between two
+	digit := func(i int) bool { return i < len(s) && s[i] >= '0' && s[i] <= '9' }
+	digits := func(i int) int {
+		for digit(i) || i < len(s) && s[i] == '_' && i > 0 && digit(i-1) && digit(i+1) {
 			i++
 		}
+		return i
 	}
-	if !hasDigit {
-		return 0.0
+	start := 0
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		start = 1
+	}
+	i := digits(start)
+	whole := i > start
+	if i < len(s) && s[i] == '.' && digit(i+1) {
+		i = digits(i + 1)
+	} else if !whole {
+		return 0
 	}
 	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
 		j := i + 1
 		if j < len(s) && (s[j] == '+' || s[j] == '-') {
 			j++
 		}
-		expDigit := false
-		for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == '_') {
-			if s[j] != '_' {
-				expDigit = true
-			}
-			j++
-		}
-		if expDigit {
-			i = j
+		if digit(j) {
+			i = digits(j)
 		}
 	}
 	clean := strings.ReplaceAll(s[:i], "_", "")

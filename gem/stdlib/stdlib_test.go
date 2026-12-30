@@ -539,7 +539,7 @@ func TestBenchmarkTimingAndErrors(t *testing.T) {
     $benchmark_count = 0
     result = Benchmark.measure { $benchmark_count += 1 }
     $benchmark_count == 1 && result.is_a?(Benchmark::Tms) &&
-      result.real >= 0 && result.total == 0 &&
+      result.real >= 0 && result.total >= 0 &&
       Benchmark.realtime { $benchmark_count += 1 } >= 0 && $benchmark_count == 2
   `)
 	if err != nil {

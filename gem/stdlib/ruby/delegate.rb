@@ -1,4 +1,6 @@
 class Delegator < BasicObject
+  VERSION = "0.7.0"
+
   # first: a bare rescue looks up StandardError, which BasicObject can't see
   def self.const_missing(n)
     ::Object.const_get(n)

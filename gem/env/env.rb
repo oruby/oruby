@@ -254,9 +254,9 @@ class << ENV
     h.each do |k, v|
       ks = __coerce_str(k)
       self[ks] = v
-      seen[ks] = true
+      seen[ks.b] = true # by its bytes, whatever its encoding
     end
-    existing.each { |k| __raw_delete(k) unless seen[k] }
+    existing.each { |k| __raw_delete(k) unless seen[k.b] }
     self
   end
 

@@ -7,13 +7,10 @@ import (
 	"os"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/pure"
 )
-
-var monoEpoch = time.Now()
 
 func init() {
 	pure.Gem("process", func(mrb *pure.MrbState) any {
@@ -50,42 +47,7 @@ func init() {
 			return mrb.StringValue("")
 		}, mrb.ArgsNone())
 
-		proc.DefineModuleFunction("clock_gettime", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			args := mrb.GetArgs()
-			clockID := int64(0)
-			if len(args) >= 1 && args[0].IsInt() {
-				clockID = args[0].Int()
-			}
-			unit := "float_second"
-			if len(args) >= 2 && args[1].IsSym() {
-				unit = mrb.Name(args[1].Sym())
-			}
-			var ns int64
-			switch clockID {
-			case 1, 2, 3: // CLOCK_MONOTONIC / CPUTIME
-				ns = time.Since(monoEpoch).Nanoseconds()
-			default: // CLOCK_REALTIME
-				ns = time.Now().UnixNano()
-			}
-			switch unit {
-			case "float_second":
-				return pure.FloatValue(float64(ns) / 1e9)
-			case "second":
-				return pure.IntValue(ns / 1e9)
-			case "float_millisecond":
-				return pure.FloatValue(float64(ns) / 1e6)
-			case "millisecond":
-				return pure.IntValue(ns / 1e6)
-			case "float_microsecond":
-				return pure.FloatValue(float64(ns) / 1e3)
-			case "microsecond":
-				return pure.IntValue(ns / 1e3)
-			case "nanosecond":
-				return pure.IntValue(ns)
-			default:
-				return mrb.Raise(mrb.EArgumentError(), "unexpected unit: "+unit)
-			}
-		}, mrb.ArgsArg(1, 1))
+		initClock(mrb, proc)
 
 		proc.DefineModuleFunction("kill", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			args := mrb.GetArgs()

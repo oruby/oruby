@@ -1,12 +1,9 @@
-//go:build !oruby_pure
-
 package process
 
 import (
 	"time"
 
-	"github.com/oruby/oruby"
-	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 	"golang.org/x/sys/windows"
 )
 
@@ -18,7 +15,7 @@ const (
 	clockThreadCputime  = 3
 )
 
-func initClock(mrb *oruby.MrbState, mProc oruby.RClass) {
+func initClock(mrb *rt.MrbState, mProc rt.RClass) {
 	mProc.Const("CLOCK_REALTIME", clockRealtime)
 	mProc.Const("CLOCK_MONOTONIC", clockMonotonic)
 	mProc.Const("CLOCK_PROCESS_CPUTIME_ID", clockProcessCputime)
@@ -36,20 +33,6 @@ var clockSymbols = map[string]int32{
 	"TIMES_BASED_CLOCK_MONOTONIC":              clockMonotonic,
 }
 
-func clockID(mrb *oruby.MrbState, v oruby.Value) (int32, oruby.MrbValue) {
-	switch v.Type() {
-	case oruby.MrbTTInteger:
-		if id := v.Int64(); id >= clockRealtime && id <= clockThreadCputime {
-			return int32(id), nil
-		}
-	case oruby.MrbTTSymbol:
-		if id, ok := clockSymbols[mrb.SymString(v.Symbol())]; ok {
-			return id, nil
-		}
-	}
-	return 0, mrb.Raise(rb.ClassPath(mrb, "Errno::EINVAL"), "Invalid argument - clock_gettime")
-}
-
 // the monotonic clock counts from this process's start (Go's monotonic
 // reading of time.Now)
 var monoStart = time.Now()
@@ -61,6 +44,9 @@ func clockNanos(id int32) (int64, error) {
 		return time.Now().UnixNano(), nil
 	case clockMonotonic:
 		return int64(time.Since(monoStart)), nil
+	case clockProcessCputime, clockThreadCputime:
+	default:
+		return 0, windows.ERROR_INVALID_PARAMETER
 	}
 	var creation, exit, kernel, user windows.Filetime
 	if err := windows.GetProcessTimes(windows.CurrentProcess(), &creation, &exit, &kernel, &user); err != nil {
@@ -70,7 +56,7 @@ func clockNanos(id int32) (int64, error) {
 	return (ticks(kernel) + ticks(user)) * 100, nil
 }
 
-func clockGettime(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func clockGettime(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	id, exc := clockID(mrb, a[0])
 	if exc != nil {
@@ -78,9 +64,9 @@ func clockGettime(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	}
 	ns, err := clockNanos(id)
 	if err != nil {
-		return mrb.RaiseError(err)
+		return clockInvalid(mrb, a[0])
 	}
-	unit := oruby.Nil
+	unit := rt.Nil
 	if len(a) > 1 {
 		unit = a[1]
 	}
@@ -89,13 +75,13 @@ func clockGettime(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 
 // clockGetres: 100 ns, a FILETIME tick; the emulated clocks report their
 // unit, as MRI's (1 us for gettimeofday, 1 s for time)
-func clockGetres(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func clockGetres(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	if _, exc := clockID(mrb, a[0]); exc != nil {
 		return exc
 	}
 	res := int64(100)
-	if a[0].Type() == oruby.MrbTTSymbol {
+	if a[0].Type() == rt.MrbTTSymbol {
 		switch mrb.SymString(a[0].Symbol()) {
 		case "GETTIMEOFDAY_BASED_CLOCK_REALTIME":
 			res = 1_000
@@ -103,7 +89,7 @@ func clockGetres(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 			res = 1_000_000_000
 		}
 	}
-	unit := oruby.Nil
+	unit := rt.Nil
 	if len(a) > 1 {
 		unit = a[1]
 	}

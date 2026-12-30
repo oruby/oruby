@@ -224,14 +224,40 @@ func proxyMethodToStat(fileClass rt.RClass, name string, args rt.MrbAspec) {
 	}, args)
 }
 
+// fileUnlink is File.unlink(*names, recursive: false).
 func fileUnlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	names := mrb.GetArgs().Slice()
+	kw := mrb.KeywordArgs()
+	names := gemIO.WithoutKw(mrb.GetArgs(), kw).Slice()
+	recursive := false
+	if !kw.IsNil() {
+		key := mrb.SymbolValue(mrb.Intern("recursive"))
+		for _, k := range rt.RArraySlice(mrb.HashKeys(kw.Value()).Value()) {
+			if k != key {
+				return mrb.Raise(mrb.EArgumentError(), "unknown keyword: "+mrb.String(mrb.Call(k, "inspect")))
+			}
+			v := mrb.HashGet(kw.Value(), key)
+			if v != mrb.TrueValue() && v != mrb.FalseValue() {
+				return mrb.Raise(mrb.EArgumentError(), "expected true or false as recursive: "+mrb.String(mrb.Call(v, "inspect")))
+			}
+			recursive = v == mrb.TrueValue()
+		}
+	}
 	for _, item := range names {
 		p, err := pathString(mrb, item)
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := sysUnlink(resolveOrbPath(mrb, p)); err != nil {
+		path := resolveOrbPath(mrb, p)
+		if recursive {
+			// RemoveAll says nothing of a path that is not there; it removes
+			// a link, not what it points to
+			if _, err = os.Lstat(path); err == nil {
+				err = os.RemoveAll(path)
+			}
+		} else {
+			err = sysUnlink(path)
+		}
+		if err != nil {
 			return sysFailIn(mrb, err, "apply2files", p)
 		}
 	}

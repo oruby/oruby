@@ -1,25 +1,40 @@
-//go:build !oruby_pure && !windows
+//go:build !windows
 
 package stdlib
 
 import (
+	"embed"
 	"fmt"
 	"log/syslog"
 	"os"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
+
+//go:embed ruby/syslog.rb ruby/syslog/logger.rb
+var syslogFS embed.FS
 
 // Syslog state. The Ruby module (syslog.rb) keeps ident/options/facility/
 // mask; Go only owns the connection to the system logger.
-var syslogWriters = map[*oruby.MrbState]*syslog.Writer{}
+var syslogWriters = map[*rt.MrbState]*syslog.Writer{}
 
 // Windows has no syslog (MRI's either): there require "syslog" is a LoadError
-func init() { oruby.LazyGem("syslog", initSyslog) }
+func init() {
+	rt.LazyGem("syslog", initSyslog)
+	rt.LazyGem("syslog/logger", func(mrb *rt.MrbState) interface{} {
+		src, err := syslogFS.ReadFile("ruby/syslog/logger.rb")
+		if err != nil {
+			return err
+		}
+		rb.LoadRuby(mrb, "syslog/logger.rb", src)
+		return nil
+	})
+}
 
-func initSyslog(mrb *oruby.MrbState) interface{} {
+func initSyslog(mrb *rt.MrbState) interface{} {
 	mod := mrb.DefineModule("Syslog")
-	mod.DefineClassMethod("__open", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mod.DefineClassMethod("__open", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		ident, facility := args.Item(0).String(), args.Item(1).Int()
 		if w := syslogWriters[mrb]; w != nil {
@@ -33,14 +48,14 @@ func initSyslog(mrb *oruby.MrbState) interface{} {
 		syslogWriters[mrb] = w
 		return mrb.NilValue()
 	}, mrb.ArgsReq(2))
-	mod.DefineClassMethod("__close", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mod.DefineClassMethod("__close", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if w := syslogWriters[mrb]; w != nil {
 			w.Close()
 		}
 		delete(syslogWriters, mrb)
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
-	mod.DefineClassMethod("__write", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mod.DefineClassMethod("__write", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		pri, msg, perror, ident := args.Item(0).Int(), args.Item(1).String(), args.Item(2).Bool(), args.Item(3).String()
 		if perror {
@@ -72,6 +87,10 @@ func initSyslog(mrb *oruby.MrbState) interface{} {
 		_ = err
 		return mrb.NilValue()
 	}, mrb.ArgsReq(4))
-	load(mrb, "syslog")
+	src, err := syslogFS.ReadFile("ruby/syslog.rb")
+	if err != nil {
+		return err
+	}
+	rb.LoadRuby(mrb, "syslog.rb", src)
 	return nil
 }

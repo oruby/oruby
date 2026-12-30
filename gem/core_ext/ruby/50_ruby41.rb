@@ -32,12 +32,11 @@ class String
     end
     first = Kernel.__to_int(a)
     count = Kernel.__to_int(args[1]) if args.size > 1
-    big = first.bit_length > 63
-    raise IndexError, "bit offset#{" #{first}" unless big} out of string" if first < 0
-    raise ArgumentError, "bit offset out of representable range" if big
+    raise IndexError, "bit offset#{" #{first}" if first.bit_length < 64} out of string" if first < 0
+    raise ArgumentError, "bit offset out of representable range" if first.bit_length > 64
     if count
-      raise ArgumentError, "bit length out of representable range" if count.bit_length > 63
-      raise ArgumentError, "negative bit length #{count}" if count < 0
+      raise ArgumentError, "negative bit length#{" #{count}" if count.bit_length < 64}" if count < 0
+      raise ArgumentError, "bit length out of representable range" if count.bit_length > 64
     end
     [first, count, nil]
   end

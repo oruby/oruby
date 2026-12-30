@@ -970,6 +970,9 @@ func modDefineMethod(mrb *MrbState, self Value) Value {
 		return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
 	}
 	p := *body.proc()
+	if p.refined {
+		return mrb.Raise(mrb.argumentError, "can't define a method from a Proc with refinements")
+	}
 	p.flags = p.flags&^procInPE | procStrict | procMethodBody
 	mrb.DefineMethodRaw(self.class(), mid, Method{Proc: &p})
 	if err := mrb.methodAdded(self.class(), mid); err != nil {

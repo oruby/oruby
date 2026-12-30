@@ -11,6 +11,7 @@ import "os"
 var warningCategories = []string{"deprecated", "experimental", "performance", "strict_unused_block"}
 
 func (mrb *MrbState) initWarning() {
+	mrb.GVSet(mrb.Intern("$VERBOSE"), falseValue) // until a -w or -W0
 	w := mrb.DefineModule("Warning")
 	mrb.warningModule = w
 	mrb.warningOn = map[MrbSym]bool{mrb.Intern("experimental"): true}

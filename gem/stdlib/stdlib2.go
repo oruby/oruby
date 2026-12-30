@@ -3,8 +3,6 @@
 package stdlib
 
 import (
-	"math/big"
-
 	"github.com/oruby/oruby"
 )
 
@@ -14,8 +12,8 @@ var rubyLibs = map[string][]string{
 	"singleton":   nil,
 	"forwardable": nil,
 	"observer":    nil,
-	"weakref":     {"delegate"},
-	"prime":       {"singleton", "forwardable"},
+	"weakref":     nil,
+	"prime":       nil,
 	"getoptlong":  nil,
 	"csv":         {"stringio"},
 	"matrix":      nil,
@@ -36,9 +34,6 @@ func init() {
 			}
 			if name == "open-uri" {
 				return initOpenURI(mrb)
-			}
-			if name == "prime" {
-				mrb.DefineClass("Prime", mrb.ObjectClass()).DefineClassMethod("__probably_prime", probablyPrime, mrb.ArgsReq(1))
 			}
 			load(mrb, name)
 			return nil
@@ -81,13 +76,4 @@ func init() {
 	})
 	oruby.GemAlias("cgi/util", "cgi/escape")
 	oruby.GemAlias("cgi", "cgi/escape")
-}
-
-func probablyPrime(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
-	v := mrb.GetArgsFirst()
-	n, ok := new(big.Int).SetString(mrb.String(v), 10)
-	if !ok {
-		return oruby.False
-	}
-	return mrb.BoolValue(n.ProbablyPrime(20))
 }

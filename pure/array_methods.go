@@ -591,6 +591,9 @@ func (mrb *MrbState) initArray() {
 		blk := mrb.iterBlock()
 		a := self.ary().slice()
 		args := mrb.GetArgs()
+		if len(args) == 0 && blk.IsNil() {
+			return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1..2)")
+		}
 		args = mrb.injectOp(args, blk)
 		var acc Value
 		i := 0
@@ -1948,12 +1951,14 @@ func (mrb *MrbState) initArray() {
 		mrb.aryPushSlice(mrb.ary(self), add)
 		return self
 	}, ArgsAny())
-	mrb.DefineMethodV(ac, "index", func(mrb *MrbState, self Value) Value {
-		return mrb.aryIndex(self, false)
-	}, ArgsOpt(1))
+	for _, name := range []string{"index", "find_index"} {
+		mrb.DefineMethodV(ac, name, func(mrb *MrbState, self Value) Value {
+			return mrb.aryIndex(self, name)
+		}, ArgsOpt(1)|ArgsKey(1, false))
+	}
 	mrb.DefineMethodV(ac, "rindex", func(mrb *MrbState, self Value) Value {
-		return mrb.aryIndex(self, true)
-	}, ArgsOpt(1))
+		return mrb.aryIndex(self, "rindex")
+	}, ArgsOpt(1)|ArgsKey(1, false))
 	mrb.DefineMethodV(ac, "*", func(mrb *MrbState, self Value) Value {
 		arg := mrb.GetArgsFirst()
 		if arg.Type() == MrbTTString || arg.Type() >= MrbTTObject && mrb.RespondTo(arg, mrb.Intern("to_str")) {
@@ -2310,14 +2315,58 @@ func (mrb *MrbState) arySortSlice(out []Value, blk Value) error {
 	return ferr
 }
 
-func (mrb *MrbState) aryIndex(self Value, rev bool) Value {
-	args := mrb.GetArgs()
+// aryIndex is index, find_index and rindex (name), with offset: where the
+// search starts.
+func (mrb *MrbState) aryIndex(self Value, name string) Value {
+	rev := name == "rindex"
+	args := mrb.positionalArgs()
 	blk := mrb.iterBlock()
 	a := self.ary()
+	from, kw := 0, mrb.KeywordArgsValue()
+	if len(args) > 0 && !blk.IsNil() {
+		up := mrb.HashNew()
+		mrb.HashSet(up, SymbolValue(mrb.Intern("uplevel")), IntValue(0))
+		if _, err := mrb.FuncallArgvKw(mrb.kernelModule.Value(), mrb.Intern("warn"), []Value{mrb.StrNew("given block not used")}, up, nil); err != nil {
+			return mrb.RaiseError(err)
+		}
+	}
+	if kwPassed(kw) {
+		bad, offset := undefValue, undefValue
+		kw.hash().each(func(k, v Value) bool {
+			if k.IsSym() && mrb.Name(k.Sym()) == "offset" {
+				offset = v
+			} else if bad.IsUndef() {
+				bad = k
+			}
+			return true
+		})
+		if !bad.IsUndef() {
+			return mrb.Raisef(mrb.argumentError, "unknown keyword: %s", mrb.inspectString(bad))
+		}
+		if !offset.IsUndef() && (len(args) > 0 || !blk.IsNil()) {
+			if offset.IsNil() {
+				return mrb.Raise(mrb.typeError, "no implicit conversion of nil into Integer")
+			}
+			n, err := mrb.implicitInt(offset)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if n < 0 {
+				if n += int64(a.len()); n < 0 {
+					return nilValue
+				}
+			}
+			from = int(min(n, int64(a.len())))
+			if rev { // steps from the end
+				from = max(a.len()-1-from, 0)
+			}
+		}
+	}
 	// at is the element k steps from the start (from the end for rindex),
 	// read again each time: == or the block may change the Array
 	n := a.len()
 	at := func(k int) (int, Value, bool) {
+		k += from
 		if !rev {
 			if k >= a.len() {
 				return 0, nilValue, false
@@ -2346,7 +2395,7 @@ func (mrb *MrbState) aryIndex(self Value, rev bool) Value {
 				ts = target.str()
 			}
 			s, plain := a.slice(), true
-			for k := 0; k < len(s) && plain; k++ {
+			for k := from; k < len(s) && plain; k++ {
 				i := k
 				if rev {
 					i = len(s) - 1 - k
@@ -2387,11 +2436,7 @@ func (mrb *MrbState) aryIndex(self Value, rev bool) Value {
 		return nilValue
 	}
 	if blk.IsNil() {
-		name := "index"
-		if rev {
-			name = "rindex"
-		}
-		v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern(name)))
+		v, err := mrb.FuncallArgvKw(self, mrb.Intern("to_enum"), []Value{SymbolValue(mrb.Intern(name))}, kw, nil)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}

@@ -24,7 +24,11 @@ var embeddedSiblings = map[string]*strings.Replacer{
 
 // embeddedSource is the source of feature name as embedded files load it.
 func embeddedSource(fsys embed.FS, name string) ([]byte, error) {
-	src, err := fsys.ReadFile("ruby/" + name + ".rb")
+	// ruby/mri: the release's own files (scripts/gen_release_libs.rb)
+	src, err := fsys.ReadFile("ruby/mri/" + name + ".rb")
+	if err != nil {
+		src, err = fsys.ReadFile("ruby/" + name + ".rb")
+	}
 	if err != nil {
 		return nil, err
 	}

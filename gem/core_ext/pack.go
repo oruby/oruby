@@ -335,8 +335,13 @@ func (p packer) packIt(fmtStr string, ary, buffer oruby.Value) oruby.Value {
 			if d.star {
 				count = len(s)
 			}
+			pad := 0
+			if count > len(s) {
+				// pack.c's own count of the NULs for bits that are not there
+				pad, count = (count-len(s)+1)/2, len(s)
+			}
 			nbytes := (count + 7) / 8
-			out := make([]byte, nbytes)
+			out := make([]byte, nbytes+pad)
 			for i := 0; i < count && i < len(s); i++ {
 				if s[i]&1 != 0 {
 					if d.t == 'b' {
@@ -947,9 +952,9 @@ func (p packer) unpackIt(self oruby.Value, fmtStr string, offset int, first bool
 				break
 			}
 			if d.star {
-				break
+				count = len(src) - pos
 			}
-			if !d.hasCount {
+			if !d.hasCount && !d.star {
 				count = 0
 			}
 			if count+offset > len(src) {

@@ -1729,15 +1729,54 @@ func kernelPuts(mrb *MrbState, self Value) Value {
 	return nilValue
 }
 
+// kernelWarn is Kernel#warn(*msgs, uplevel: nil, category: nil). Port of:
+// error.c (rb_warn_m)
 func kernelWarn(mrb *MrbState, self Value) Value {
-	// a Warning.warn the program defines gets the message (rb_warn_m)
-	if mrb.warningWarnHook() {
-		var msg []byte
-		for _, a := range mrb.GetArgs() {
-			if a.Type() == MrbTTHash {
-				continue
+	args := mrb.positionalArgs()
+	category := nilValue
+	prefix := ""
+	if kw := mrb.KeywordArgsValue(); kwPassed(kw) {
+		up := mrb.HashFetch(kw, SymbolValue(mrb.Intern("uplevel")), nilValue)
+		category = mrb.HashFetch(kw, SymbolValue(mrb.Intern("category")), nilValue)
+		if !up.IsNil() {
+			n, err := mrb.implicitInt(up)
+			if err != nil {
+				return mrb.RaiseError(err)
 			}
-			s, err := mrb.objAsString(a)
+			if n < 0 {
+				return mrb.Raisef(mrb.argumentError, "negative level (%d)", n)
+			}
+			prefix = "warning: "
+			if fs := collectCallerFramesBounded(mrb, int(n), 1, true); len(fs) > 0 {
+				prefix = fs[0].file + ":" + strconv.Itoa(int(fs[0].line)) + ": warning: "
+			}
+		}
+	}
+	if len(args) == 0 || mrb.GVGet(mrb.Intern("$VERBOSE")).IsNil() {
+		return nilValue
+	}
+	if !category.IsNil() {
+		on, err := mrb.Funcall(mrb.warningModule.Value(), "[]", category)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !on.Truthy() {
+			return nilValue
+		}
+	}
+	msg := []byte(prefix)
+	for _, a := range args {
+		lines := []Value{a}
+		if a.Type() == MrbTTArray {
+			v, err := mrb.Funcall(a, "flatten")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			mrb.GCProtect(v)
+			lines = v.ary().slice()
+		}
+		for _, l := range lines {
+			s, err := mrb.objAsString(l)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -1746,37 +1785,31 @@ func kernelWarn(mrb *MrbState, self Value) Value {
 				msg = append(msg, '\n')
 			}
 		}
-		if len(msg) > 0 {
-			if _, err := mrb.Funcall(mrb.warningModule.Value(), "warn", mrb.StrNew(string(msg))); err != nil {
-				return mrb.RaiseError(err)
+	}
+	if len(msg) == len(prefix) {
+		return nilValue
+	}
+	// a Warning.warn the program defines gets the message
+	if mrb.warningWarnHook() {
+		// with the category too, unless it takes the message alone
+		w := mrb.warningModule.Value()
+		arity := IntValue(1)
+		if m, err := mrb.Funcall(w, "method", SymbolValue(mrb.Intern("warn"))); err == nil {
+			if n, err := mrb.Funcall(m, "arity"); err == nil {
+				arity = n
 			}
+		}
+		kw := nilValue
+		if arity.Int() != 1 {
+			kw = mrb.HashNew()
+			mrb.HashSet(kw, SymbolValue(mrb.Intern("category")), category)
+		}
+		if _, err := mrb.FuncallArgvKw(w, mrb.Intern("warn"), []Value{mrb.StrNew(string(msg))}, kw, nil); err != nil {
+			return mrb.RaiseError(err)
 		}
 		return nilValue
 	}
-	stderr := mrb.GVGet(mrb.Intern("$stderr"))
-	standard := mrb.constGetOpt(mrb.objectClass, mrb.Intern("STDERR"))
-	for _, a := range mrb.GetArgs() {
-		if a.Type() == MrbTTHash {
-			continue
-		}
-		s, err := mrb.objAsString(a)
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-		if !stderr.IsNil() && (stderr != standard || textStd && mrb.Stderr == os.Stderr) {
-			if len(s) == 0 || s[len(s)-1] != '\n' {
-				s = append(append([]byte(nil), s...), '\n')
-			}
-			if _, err := mrb.Funcall(stderr, "write", mrb.StrNew(string(s))); err != nil {
-				return mrb.RaiseError(err)
-			}
-		} else if mrb.Stderr != nil {
-			_, _ = mrb.Stderr.Write(s)
-			if len(s) == 0 || s[len(s)-1] != '\n' {
-				_, _ = mrb.Stderr.Write([]byte{'\n'})
-			}
-		}
-	}
+	mrb.writeErr(msg)
 	return nilValue
 }
 
@@ -1984,7 +2017,7 @@ func kernelLambda(mrb *MrbState, self Value) Value {
 func (mrb *MrbState) procCopy(src *RProc) *RProc {
 	p := mrb.procAlloc(src.irep)
 	p.fn, p.upper, p.env, p.tc, p.aot, p.r2kw = src.fn, src.upper, src.env, src.tc, src.aot, src.r2kw
-	p.refinements, p.symMid = src.refinements, src.symMid
+	p.refinements, p.symMid, p.refined = src.refinements, src.symMid, src.refined
 	return p
 }
 

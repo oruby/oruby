@@ -1108,8 +1108,10 @@ func (h *RHash) addErr(mrb *MrbState, k Value) error {
 // and frozen.
 func (mrb *MrbState) hashKeyCopy(k Value) Value {
 	if k.Type() == MrbTTString && !k.basic().frozen {
-		k = mrb.StrNewBytes(k.str().bytes())
-		k.basic().frozen = true
+		c := mrb.StrNewBytes(k.str().bytes())
+		c.str().flags |= strDerivedFlags(k.str()) // its encoding
+		c.basic().frozen = true
+		return c
 	}
 	return k
 }

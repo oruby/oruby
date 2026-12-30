@@ -446,35 +446,13 @@ module JSON
   FAST_STATE_PROTOTYPE = State.new(max_nesting: false).freeze
   PRETTY_STATE_PROTOTYPE = State.new(indent: "  ", space: " ", object_nl: "\n", array_nl: "\n").freeze
 
-  class Fragment
-    def initialize(raw)
-      if raw.is_a?(String)
-        @raw = raw
-      elsif raw.respond_to?(:to_str)
-        s = raw.to_str
-        raise TypeError, "no implicit conversion of #{raw.class} into String" unless s.is_a?(String)
-        @raw = s
-      else
-        raise TypeError, "no implicit conversion of #{raw.class} into String"
-      end
+  Fragment = Struct.new(:json) do
+    def initialize(json)
+      super(json.is_a?(String) ? json : Kernel.__implicit(json, String))
     end
-
-    def to_s
-      @raw
-    end
-    alias json to_s
 
     def to_json(*)
-      @raw
-    end
-
-    def ==(other)
-      other.is_a?(Fragment) && @raw == other.to_s
-    end
-    alias eql? ==
-
-    def hash
-      @raw.hash
+      json
     end
   end
 
@@ -577,13 +555,7 @@ module JSON
   @generator = Ext::Generator
 
   class Coder
-    def initialize(opts = nil, &block)
-      merged = {}
-      if opts.is_a?(Hash)
-        opts.each { |k, v| merged[k.to_sym] = v }
-      elsif !opts.nil?
-        raise TypeError, "expected Hash"
-      end
+    def initialize(**merged, &block)
       if merged.key?(:strict) && !merged[:strict]
         raise ArgumentError, "JSON::Coder requires strict mode"
       end
@@ -1333,14 +1305,19 @@ func appendJSONFloat(mrb *oruby.MrbState, buf []byte, f float64, val oruby.Value
 			}
 			return append(buf, "-Infinity"...), nil
 		}
-		if !opts.asJSON.IsNil() && !opts.inAsJSON && opts.strict {
-			nextOpts := *opts
-			nextOpts.inAsJSON = true
+		if !opts.asJSON.IsNil() && opts.strict {
 			converted, err := mrb.Funcall(opts.asJSON, mrb.Intern("call"), val, mrb.FalseValue())
 			if err != nil {
 				return nil, &genError{err: err, isRubyExc: true}
 			}
-			return appendJSONValue(mrb, buf, converted, depth, &nextOpts)
+			if depth >= opts.maxNesting {
+				return nil, nestingError(depth+1, val)
+			}
+			if !converted.IsFloat() || converted.Float64() == converted.Float64() && !math.IsInf(converted.Float64(), 0) {
+				nextOpts := *opts
+				nextOpts.inAsJSON = true
+				return appendJSONValue(mrb, buf, converted, depth, &nextOpts)
+			}
 		}
 		msg := "NaN not allowed in JSON"
 		if math.IsInf(f, 1) {
@@ -1354,6 +1331,46 @@ func appendJSONFloat(mrb *oruby.MrbState, buf []byte, f float64, val oruby.Value
 		return appendRFC8785Float(buf, f), nil
 	}
 	return appendRubyFloat(buf, f), nil
+}
+
+func nestingError(depth int, val oruby.Value) error {
+	return &genError{
+		err:        fmt.Errorf("nesting of %d is too deep. Did you try to serialize objects with circular references?", depth),
+		invalidObj: val,
+		hasInvalid: true,
+		isNesting:  true,
+	}
+}
+
+// jsonForeign: val, with as_json there, goes through it, being a String of
+// another encoding than UTF-8, or an instance of a subclass of String, Array
+// or Hash
+func jsonForeign(mrb *oruby.MrbState, val oruby.Value) bool {
+	switch val.Type() {
+	case oruby.MrbTTString:
+		if enc := rubyStringEncodingName(mrb, val); enc != "UTF-8" && enc != "US-ASCII" {
+			b := val.Bytes()
+			for i := range b {
+				if b[i] >= 0x80 {
+					return true
+				}
+			}
+			return strings.HasPrefix(enc, "UTF-")
+		}
+	}
+	return jsonSubclass(mrb, val)
+}
+
+func jsonSubclass(mrb *oruby.MrbState, val oruby.Value) bool {
+	switch val.Type() {
+	case oruby.MrbTTString:
+		return mrb.ClassOf(val) != mrb.StringClass()
+	case oruby.MrbTTArray:
+		return mrb.ClassOf(val) != mrb.ArrayClass()
+	case oruby.MrbTTHash:
+		return mrb.ClassOf(val) != mrb.HashClass()
+	}
+	return false
 }
 
 func rubyStringEncodingName(mrb *oruby.MrbState, val oruby.Value) string {
@@ -1559,9 +1576,53 @@ func callCustomToJSON(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth in
 	return buf, nil
 }
 
+// appendJSONStrict is a strict generator's val that JSON does not have: what
+// as_json makes of it, else an error.
+func appendJSONStrict(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int, opts *jsonGenOpts) ([]byte, error) {
+	if !opts.asJSON.IsNil() {
+		if opts.inAsJSON {
+			return nil, &genError{
+				err:        fmt.Errorf("%s not allowed in JSON", mrb.ClassOf(val).Name()),
+				invalidObj: val,
+				hasInvalid: true,
+			}
+		}
+		if depth >= opts.maxNesting {
+			return nil, &genError{
+				err:        fmt.Errorf("nesting of %d is too deep. Did you try to serialize objects with circular references?", depth+1),
+				invalidObj: val,
+				hasInvalid: true,
+				isNesting:  true,
+			}
+		}
+		nextOpts := *opts
+		nextOpts.inAsJSON = true
+		converted, err := mrb.Funcall(opts.asJSON, mrb.Intern("call"), val, mrb.FalseValue())
+		if err != nil {
+			return nil, &genError{err: err, isRubyExc: true}
+		}
+		if converted == val && !val.IsString() {
+			return nil, &genError{
+				err:        fmt.Errorf("%s not allowed in JSON", mrb.ClassOf(val).Name()),
+				invalidObj: val,
+				hasInvalid: true,
+			}
+		}
+		return appendJSONValue(mrb, buf, converted, depth, &nextOpts)
+	}
+	return nil, &genError{
+		err:        fmt.Errorf("%s not allowed in JSON", mrb.ClassOf(val).Name()),
+		invalidObj: val,
+		hasInvalid: true,
+	}
+}
+
 func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int, opts *jsonGenOpts) ([]byte, error) {
 	if val.IsNil() {
 		return append(buf, "null"...), nil
+	}
+	if opts.strict && (jsonSubclass(mrb, val) || !opts.asJSON.IsNil() && !opts.inAsJSON && jsonForeign(mrb, val)) {
+		return appendJSONStrict(mrb, buf, val, depth, opts)
 	}
 	switch val.Type() {
 	case oruby.MrbTTFalse:
@@ -1656,9 +1717,9 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 			return append(buf, '[', ']'), nil
 		}
 		childOpts := opts
-		if opts.skipRootToJSON {
+		if opts.skipRootToJSON || opts.inAsJSON {
 			c := *opts
-			c.skipRootToJSON = false
+			c.skipRootToJSON, c.inAsJSON = false, false
 			childOpts = &c
 		}
 		buf = append(buf, '[')
@@ -1895,9 +1956,9 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 			})
 		}
 		childOpts := opts
-		if opts.skipRootToJSON {
+		if opts.skipRootToJSON || opts.inAsJSON {
 			c := *opts
-			c.skipRootToJSON = false
+			c.skipRootToJSON, c.inAsJSON = false, false
 			childOpts = &c
 		}
 		buf = append(buf, '{')
@@ -1943,46 +2004,14 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 		return buf, nil
 	default:
 		if mrb.ClassOf(val).Name() == "JSON::Fragment" {
-			raw := mrb.IVGet(val, mrb.Intern("@raw"))
-			return append(buf, mrb.String(raw)...), nil
-		}
-		if opts.strict && !opts.asJSON.IsNil() {
-			if opts.inAsJSON {
-				return nil, &genError{
-					err:        fmt.Errorf("%s not allowed in JSON", mrb.ClassOf(val).Name()),
-					invalidObj: val,
-					hasInvalid: true,
-				}
-			}
-			if depth >= opts.maxNesting {
-				return nil, &genError{
-					err:        fmt.Errorf("nesting of %d is too deep. Did you try to serialize objects with circular references?", depth+1),
-					invalidObj: val,
-					hasInvalid: true,
-					isNesting:  true,
-				}
-			}
-			nextOpts := *opts
-			nextOpts.inAsJSON = true
-			converted, err := mrb.Funcall(opts.asJSON, mrb.Intern("call"), val, mrb.FalseValue())
+			raw, err := mrb.Funcall(val, mrb.Intern("json"))
 			if err != nil {
 				return nil, &genError{err: err, isRubyExc: true}
 			}
-			if mrb.ObjEqual(converted, val) {
-				return nil, &genError{
-					err:        fmt.Errorf("%s not allowed in JSON", mrb.ClassOf(val).Name()),
-					invalidObj: val,
-					hasInvalid: true,
-				}
-			}
-			return appendJSONValue(mrb, buf, converted, depth, &nextOpts)
+			return append(buf, mrb.String(raw)...), nil
 		}
 		if opts.strict {
-			return nil, &genError{
-				err:        fmt.Errorf("%s not allowed in JSON", mrb.ClassOf(val).Name()),
-				invalidObj: val,
-				hasInvalid: true,
-			}
+			return appendJSONStrict(mrb, buf, val, depth, opts)
 		}
 		// Check if object overrides Object#to_json
 		if hasCustomToJSON(mrb, val, mrb.Intern("Object")) {
