@@ -14,7 +14,6 @@ import (
 	"encoding/asn1"
 	"encoding/binary"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"hash"
 	"math/big"
@@ -163,7 +162,7 @@ func (n *x509Name) toPKIX() pkix.Name {
 	for _, e := range n.entries {
 		pn.ExtraNames = append(pn.ExtraNames, pkix.AttributeTypeAndValue{
 			Type:  e.oid,
-			Value: e.val,
+			Value: asn1.RawValue{Tag: e.asn1Type, Bytes: []byte(e.val)}, // of its own string type
 		})
 	}
 	return pn
@@ -175,7 +174,13 @@ func (n *x509Name) toString() string {
 		b.WriteByte('/')
 		b.WriteString(e.key)
 		b.WriteByte('=')
-		b.WriteString(e.val)
+		for _, c := range []byte(e.val) {
+			if c < ' ' || c > '~' {
+				fmt.Fprintf(&b, "\\x%02X", c)
+			} else {
+				b.WriteByte(c)
+			}
+		}
 	}
 	return b.String()
 }
@@ -210,7 +215,7 @@ func parseX509Name(s string) (*x509Name, error) {
 			return nil, &nameInvalidKeyErr{msg: fmt.Sprintf("invalid field name: %s", k)}
 		}
 		name.entries = append(name.entries, x509NameEntry{
-			key:      k,
+			key:      nameKey(info.oid),
 			val:      v,
 			asn1Type: info.asn1Type,
 			oid:      info.oid,
@@ -220,6 +225,33 @@ func parseX509Name(s string) (*x509Name, error) {
 		return nil, &nameTypeErr{msg: "empty X509::Name"}
 	}
 	return name, nil
+}
+
+// addNameEntry adds oid (a name Name.parse knows) = val; typ nil: its usual
+// string type. It returns the exception raised, or nil.
+func addNameEntry(mrb *rt.MrbState, self rt.Value, errCls rt.RClass, oid, val, typ rt.Value) rt.MrbValue {
+	n, ok := rb.Get[*x509Name](mrb, self)
+	if !ok {
+		return mrb.Raise(errCls, "invalid X509::Name")
+	}
+	k, err := rb.Str(mrb, oid)
+	if err != nil {
+		return rb.TypeError(mrb, err)
+	}
+	v, err := rb.Str(mrb, val)
+	if err != nil {
+		return rb.TypeError(mrb, err)
+	}
+	info, ok := x509NameOIDs[k]
+	if !ok {
+		return mrb.Raise(errCls, "X509_NAME_add_entry_by_txt: invalid field name (name="+k+")")
+	}
+	e := x509NameEntry{key: nameKey(info.oid), val: v, asn1Type: info.asn1Type, oid: info.oid}
+	if typ.IsInteger() {
+		e.asn1Type = int(typ.Int())
+	}
+	n.entries = append(n.entries, e)
+	return nil
 }
 
 type nameTypeErr struct{ msg string }
@@ -245,6 +277,7 @@ type x509Ext struct {
 	critical bool
 	subject  *x509Cert
 	issuer   *x509Cert
+	der      []byte // value_der; nil before the certificate is signed
 }
 
 type x509Cert struct {
@@ -265,6 +298,7 @@ type x509Store struct {
 	systemRoots bool // set_default_paths: the system's trusted roots too
 	lastErr     int
 	lastErrText string
+	usage       x509.ExtKeyUsage // purpose=, else ExtKeyUsageAny
 }
 
 // rootPool is the pool the store trusts: the system roots after
@@ -320,6 +354,16 @@ func (st *x509Store) addPEMFile(path string) (int, error) {
 		n++
 	}
 	return n, nil
+}
+
+// addPEMDir adds the certificates in dir's files
+func (st *x509Store) addPEMDir(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if !e.IsDir() {
+			_, _ = st.addPEMFile(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 func rubyTimeToGo(mrb *rt.MrbState, v rt.Value) (time.Time, error) {
@@ -694,12 +738,6 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 	nameErrCls := mrb.DefineClassUnder(x509Mod, "NameError", osslErr)
 	certErrCls := mrb.DefineClassUnder(x509Mod, "CertificateError", osslErr)
 	storeErrCls := mrb.DefineClassUnder(x509Mod, "StoreError", osslErr)
-	x509Mod.Const("V_OK", 0)
-	x509Mod.Const("V_ERR_CERT_NOT_YET_VALID", 9)
-	x509Mod.Const("V_ERR_CERT_HAS_EXPIRED", 10)
-	x509Mod.Const("V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT", 18)
-	x509Mod.Const("V_ERR_SELF_SIGNED_CERT_IN_CHAIN", 19)
-	x509Mod.Const("V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY", 20)
 
 	// OpenSSL::X509::Name
 	nameCls := rb.DataClass(mrb.DefineClassUnder(x509Mod, "Name", mrb.ObjectClass()))
@@ -723,6 +761,34 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 
 	nameCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		rb.Set(mrb, self, &x509Name{})
+		// [[oid, value, type], ...]; a template gives the types left out
+		list, tmpl := mrb.GetArgs2()
+		if list.IsNil() {
+			return self
+		}
+		if !list.IsArray() {
+			return mrb.Raisef(mrb.ETypeError(), "wrong argument type %s (expected Array)", mrb.TypeName(list))
+		}
+		for i := 0; i < rt.RArrayLen(list); i++ {
+			row := mrb.AryEntry(list, i)
+			if !row.IsArray() {
+				return mrb.Raisef(mrb.ETypeError(), "wrong argument type %s (expected Array)", mrb.TypeName(row))
+			}
+			typ := mrb.AryEntry(row, 2)
+			if typ.IsNil() && tmpl.IsHash() {
+				typ = mrb.HashFetch(tmpl, mrb.AryEntry(row, 0), rt.Int(asn1UTF8String))
+			}
+			if exc := addNameEntry(mrb, self, nameErrCls, mrb.AryEntry(row, 0), mrb.AryEntry(row, 1), typ); exc != nil {
+				return exc
+			}
+		}
+		return self
+	}, mrb.ArgsOpt(2))
+	nameCls.DefineMethod("add_entry", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		oid, val, typ := mrb.GetArgs3()
+		if exc := addNameEntry(mrb, self, nameErrCls, oid, val, typ); exc != nil {
+			return exc
+		}
 		return self
 	}, mrb.ArgsOpt(2))
 
@@ -734,6 +800,14 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 		return mrb.StrNew(n.toString())
 	}, mrb.ArgsOpt(1))
 
+	nameCls.DefineMethod("__canonical", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		n, ok := rb.Get[*x509Name](mrb, self)
+		if !ok {
+			return mrb.StrNew("")
+		}
+		return mrb.Call(mrb.BytesValue(n.canonical()), "b")
+	}, mrb.ArgsNone())
+
 	nameCls.DefineMethod("to_a", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, ok := rb.Get[*x509Name](mrb, self)
 		out := mrb.AryNew()
@@ -743,21 +817,12 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 		for _, e := range n.entries {
 			row := mrb.AryNewCapa(3)
 			rt.AryPush(mrb, row.Value(), mrb.StrNew(e.key))
-			rt.AryPush(mrb, row.Value(), mrb.StrNew(e.val))
+			rt.AryPush(mrb, row.Value(), mrb.Call(mrb.BytesValue([]byte(e.val)), "b"))
 			rt.AryPush(mrb, row.Value(), rt.Int(int(e.asn1Type)))
 			rt.AryPush(mrb, out.Value(), row.Value())
 		}
 		return out
 	}, mrb.ArgsNone())
-
-	nameCls.DefineMethod("==", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-		n1, ok1 := rb.Get[*x509Name](mrb, self)
-		n2, ok2 := rb.Get[*x509Name](mrb, mrb.GetArgsFirst())
-		if !ok1 || !ok2 {
-			return mrb.FalseValue()
-		}
-		return mrb.BoolValue(n1.toString() == n2.toString())
-	}, mrb.ArgsReq(1))
 
 	// OpenSSL::X509::Extension & ExtensionFactory
 	extCls := rb.DataClass(mrb.DefineClassUnder(x509Mod, "Extension", mrb.ObjectClass()))
@@ -787,6 +852,19 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 			return mrb.StrNew("")
 		}
 		return mrb.StrNew(ext.value)
+	}, mrb.ArgsNone())
+	extCls.DefineMethod("value_der", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		ext, _ := rb.Get[*x509Ext](mrb, self)
+		if ext == nil || ext.der == nil {
+			return rb.Raise(mrb, "NotImplementedError", "the DER of an extension is known in a signed certificate only")
+		}
+		return mrb.Call(mrb.BytesValue(ext.der), "b")
+	}, mrb.ArgsNone())
+	extCls.DefineMethod("__oid", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if ext, _ := rb.Get[*x509Ext](mrb, self); ext != nil {
+			return mrb.StrNew(ext.number())
+		}
+		return mrb.NilValue()
 	}, mrb.ArgsNone())
 	extCls.DefineMethod("critical?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ext, _ := rb.Get[*x509Ext](mrb, self)
@@ -864,9 +942,7 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 			c.serial = parsed.SerialNumber
 			c.notBefore = parsed.NotBefore
 			c.notAfter = parsed.NotAfter
-			if rp, ok := parsed.PublicKey.(*rsa.PublicKey); ok {
-				c.pubKey = rp
-			}
+			c.pubKey = parsed.PublicKey
 		}
 		rb.Set(mrb, self, c)
 		return self
@@ -922,7 +998,7 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 			return v
 		}
 		if c, _ := rb.Get[*x509Cert](mrb, self); c != nil && c.parsed != nil {
-			v := pkixNameToRuby(mrb, c.parsed.Subject)
+			v := rawNameToRuby(mrb, c.parsed.RawSubject)
 			mrb.SetIV(self, "@subject", v)
 			return v
 		}
@@ -947,7 +1023,7 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 			return v
 		}
 		if c, _ := rb.Get[*x509Cert](mrb, self); c != nil && c.parsed != nil {
-			v := pkixNameToRuby(mrb, c.parsed.Issuer)
+			v := rawNameToRuby(mrb, c.parsed.RawIssuer)
 			mrb.SetIV(self, "@issuer", v)
 			return v
 		}
@@ -1045,6 +1121,24 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 		}
 		return v
 	}, mrb.ArgsReq(1))
+
+	certCls.DefineMethod("extensions", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		c, _ := rb.Get[*x509Cert](mrb, self)
+		if c == nil {
+			return mrb.AryNew()
+		}
+		exts := c.exts
+		if c.parsed != nil {
+			exts = parsedExtensions(c.parsed)
+		}
+		list := mrb.AryNewCapa(len(exts))
+		for _, e := range exts {
+			obj := mrb.ObjAlloc(rt.MrbTTCData, extCls)
+			rb.Set(mrb, obj.Value(), e)
+			mrb.AryPush(list, obj.Value())
+		}
+		return list
+	}, mrb.ArgsNone())
 
 	certCls.DefineMethod("sign", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs().Slice()
@@ -1144,6 +1238,33 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 		return self
 	}, mrb.ArgsNone())
 
+	storeCls.DefineMethod("purpose=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		arg := mrb.GetArgsFirst()
+		n, err := rb.Int(mrb, arg)
+		if err != nil {
+			return rb.TypeError(mrb, err)
+		}
+		st, ok := rb.Get[*x509Store](mrb, self)
+		if !ok || n < 1 || n > 10 {
+			return mrb.Raise(storeErrCls, "X509_STORE_set_purpose: invalid purpose")
+		}
+		switch n {
+		case 1:
+			st.usage = x509.ExtKeyUsageClientAuth
+		case 2, 3:
+			st.usage = x509.ExtKeyUsageServerAuth
+		case 4, 5:
+			st.usage = x509.ExtKeyUsageEmailProtection
+		case 9:
+			st.usage = x509.ExtKeyUsageTimeStamping
+		case 10:
+			st.usage = x509.ExtKeyUsageCodeSigning
+		default:
+			st.usage = x509.ExtKeyUsageAny
+		}
+		return arg
+	}, mrb.ArgsReq(1))
+
 	storeCls.DefineMethod("add_cert", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		st, ok := rb.Get[*x509Store](mrb, self)
 		if !ok {
@@ -1184,12 +1305,7 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		entries, _ := os.ReadDir(dir)
-		for _, e := range entries {
-			if !e.IsDir() {
-				st.addPEMFile(filepath.Join(dir, e.Name()))
-			}
-		}
+		st.addPEMDir(dir)
 		return self
 	}, mrb.ArgsReq(1))
 
@@ -1229,18 +1345,11 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 		opts := x509.VerifyOptions{
 			Roots:         roots,
 			Intermediates: intermediates,
-			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+			KeyUsages:     []x509.ExtKeyUsage{st.usage},
 		}
 		_, err := c.parsed.Verify(opts)
 		if err != nil {
-			var inv x509.CertificateInvalidError
-			if errors.As(err, &inv) && inv.Reason == x509.Expired {
-				st.lastErr = 10
-				st.lastErrText = "certificate has expired"
-			} else {
-				st.lastErr = 20
-				st.lastErrText = err.Error()
-			}
+			st.lastErr, st.lastErrText = verifyError(err, []*x509.Certificate{c.parsed})
 			return mrb.FalseValue()
 		}
 		st.lastErr = 0

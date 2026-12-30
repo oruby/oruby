@@ -1,0 +1,7 @@
+for_fd, new => "[[false, \"1\\n\"], [false, \"1\\n\"]]"
+no mode => "[true, false]"
+mode in the options => "false"
+File => "[false, false]"
+true closes => "Errno::EBADF"
+coredump? => "[false, 3]"
+collected => "\"still open\""

@@ -270,7 +270,7 @@ cert.sign(key, OpenSSL::Digest::SHA256.new)
 srv_ctx = OpenSSL::SSL::SSLContext.new
 srv_ctx.cert = cert
 srv_ctx.key = key
-srv_ctx.alpn_protocols = ["h2", "http/1.1"]
+srv_ctx.alpn_select_cb = proc { |list| (list & ["h2", "http/1.1"]).first }
 
 tcp_srv = TCPServer.new("127.0.0.1", 0)
 port = tcp_srv.addr[1]

@@ -448,6 +448,7 @@ end
 
 class Thread
   def fetch(key, *default)
+    warn("block supersedes default value argument", uplevel: 1) if block_given? && !default.empty?
     return self[key] if key?(key)
     return yield(key) if block_given?
     Kernel.raise KeyError.new("key not found: #{key.inspect}", receiver: self, key: key) if default.empty?

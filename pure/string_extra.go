@@ -229,13 +229,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		return IntValue(int64(sum))
 	}, ArgsOpt(1))
 
-	mrb.DefineMethodV(sc, "dedup", func(mrb *MrbState, self Value) Value {
-		v, err := mrb.Funcall(self, "-@")
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-		return v
-	}, ArgsNone())
+	mrb.AliasMethod(sc, mrb.Intern("dedup"), mrb.sym.uminus)
 
 	// append_as_bytes(*objs): Strings' bytes and Integers' low byte, the
 	// encoding unchanged

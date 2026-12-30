@@ -1506,9 +1506,14 @@ func (mrb *MrbState) initString() {
 			}
 			flags = f
 		}
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
 		self.str().flags = self.str().flags&^(strEncodingMask|strFlagCRMask) | flags
 		return self
 	}, Aspec: ArgsReq(1), special: methodStrForceEncoding})
+	// a literal's encoding tag (prism.go)
+	mrb.AliasMethod(sc, mrb.Intern("__oruby_tag_literal"), mrb.Intern("force_encoding"))
 	mrb.DefineMethodV(sc, "undump", func(mrb *MrbState, self Value) Value {
 		s := self.str()
 		if strWide(s.flags) {

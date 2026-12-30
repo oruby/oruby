@@ -1430,16 +1430,8 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 	if strings.IndexByte(feature, 0) >= 0 {
 		return mrb.EArgumentError().Raise("path name contains null byte")
 	}
-	// a Go gem that goes with another Go gem (Net::HTTP's TLS is the Go
-	// openssl) is used with it; else it is the library MRI has
-	goGem := true
-	if lib, ok := goGemFollows[feature]; ok && !isExplicit(feature) {
-		goGem = followsGoGem(mrb, feature, lib)
-	}
-	if _, follows := goGemFollows[feature]; !follows || !goGem {
-		if p := upstreamLib(mrb, feature); p != "" {
-			feature = p
-		}
+	if p := upstreamLib(mrb, feature); p != "" {
+		feature = p
 	}
 	lp := expandedLoadPath(mrb)
 
@@ -1453,7 +1445,7 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 	}
 	// a Go gem that is another gem's library ("yaml" is psych's), when the
 	// bundle's gem wins: the library MRI has for it
-	if g, ok := bundleGemLibs[feature]; goGem && ok && !isExplicit(feature) && !mrb.GemGroupInitialized(feature) {
+	if g, ok := bundleGemLibs[feature]; ok && !isExplicit(feature) && !mrb.GemGroupInitialized(feature) {
 		if featureP(mrb, feature+".rb", 'r', nil) != 0 {
 			return mrb.FalseValue()
 		}
@@ -1473,7 +1465,7 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 	// It gives way to the bundle's gem when that one has a C extension
 	// built here, or is newer than an embedded gem (bundleWins), unless a
 	// feature of the same Go gem is already loaded from Go
-	if goGem && !isExplicit(feature) && mrb.GemAvailable(feature) && (mrb.GemGroupInitialized(feature) || !bundleWins(mrb, feature)) {
+	if !isExplicit(feature) && mrb.GemAvailable(feature) && (mrb.GemGroupInitialized(feature) || !bundleWins(mrb, feature)) {
 		provided := featureP(mrb, feature, 0, lp) != 0
 		var lk loadLock
 		if !provided {

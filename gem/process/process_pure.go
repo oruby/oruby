@@ -210,6 +210,9 @@ func init() {
 		statusCls.DefineMethod("signaled?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			return pure.BoolValue(!mrb.GetIV(self, "@termsig").IsNil())
 		}, mrb.ArgsNone())
+		statusCls.DefineMethod("coredump?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			return pure.BoolValue(mrb.GetIV(self, "@coredump").Truthy())
+		}, mrb.ArgsNone())
 		statusCls.DefineMethod("termsig", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			return mrb.GetIV(self, "@termsig")
 		}, mrb.ArgsNone())
@@ -240,6 +243,9 @@ func processStatus(mrb *pure.MrbState, cls *pure.RClass, pid int64, raw waitStat
 	}
 	if raw.Signaled() {
 		_ = mrb.SetIV(obj, "@termsig", pure.IntValue(int64(raw.Signal())))
+		if raw.CoreDump() {
+			_ = mrb.SetIV(obj, "@coredump", pure.TrueValue())
+		}
 	}
 	return obj.Freeze()
 }

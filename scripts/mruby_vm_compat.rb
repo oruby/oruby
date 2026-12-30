@@ -3262,7 +3262,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
 
   def self.chilled_uplus(source)
     unicode_tables(source, "str_alnum.h")
-    replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include \"oruby-vm-compat.h\"")
+    replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <mruby/variable.h>\n#include \"oruby-vm-compat.h\"")
     # MRI's words, in String#ord, #codepoints and #tr
     source.gsub!('"invalid UTF-8 byte sequence"', '"invalid byte sequence in UTF-8"') or
       raise "mruby: the invalid UTF-8 message is gone"
@@ -3272,7 +3272,11 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       "  mrb_str_modify(mrb, s);\n  RSTR_SET_LEN(s, 0);\n  RSTR_PTR(s)[0] = '\\0';\n  return self;\n")
     replace(source, "  if (mrb_frozen_p(mrb_obj_ptr(str))) {\n    return str_copy_with_class(mrb, str);", <<~'C'.chomp.gsub(/^/, "  "))
       if (mrb_frozen_p(mrb_obj_ptr(str)) || (mrb_basic_ptr(str)->flags & ORUBY_STRING_CHILLED)) {
-        return str_copy_with_class(mrb, str);
+        /* with the encoding's tag, which oruby keeps in an ivar */
+        mrb_value tag = mrb_iv_get(mrb, str, MRB_SYM(__encoding));
+        str = str_copy_with_class(mrb, str);
+        if (!mrb_nil_p(tag)) mrb_iv_set(mrb, str, MRB_SYM(__encoding), tag);
+        return str;
     C
   end
 

@@ -458,7 +458,11 @@ func splitLimit(mrb *rt.MrbState, v rt.Value) (int, error) {
 		return 0, rt.ETypeError("no implicit conversion of %s into Integer", mrb.ClassName(mrb.ObjClass(v)))
 	}
 	if v.Type() == rt.MrbTTBigInt || n > 2147483647 || n < -2147483648 {
-		return 0, rt.ERangeError("integer %d too big to convert to 'int'", n)
+		size := "big"
+		if n < 0 {
+			size = "small"
+		}
+		return 0, rt.ERangeError("integer %d too %s to convert to 'int'", n, size)
 	}
 	return int(n), nil
 }

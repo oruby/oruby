@@ -415,13 +415,11 @@ class Thread
 
   def fetch(key, *default)
     ::Kernel.raise ArgumentError, "wrong number of arguments (given #{default.size + 1}, expected 1..2)" if default.size > 1
+    ::Kernel.__oruby_warn_here("block supersedes default value argument") if block_given? && !default.empty?
     k = Thread.__oruby_key(key)
     l = __oruby_locals
     return l[k] if l.key?(k)
-    if block_given?
-      warn("warning: block supersedes default value argument") unless default.empty?
-      return yield(key)
-    end
+    return yield(key) if block_given?
     return default[0] unless default.empty?
     ::Kernel.raise KeyError.new("key not found: #{k.inspect}", receiver: self, key: k)
   end

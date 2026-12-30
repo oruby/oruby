@@ -162,6 +162,10 @@ func MrbSetInstanceTT(c RClass, tt Type) {
 }
 func StrBinary(s Value) bool  { return pure.StrBinary(s) }
 func StrEncoded(s Value) bool { return pure.StrEncoded(s) }
+
+// StrPlainBinary reports whether s is known, without asking Ruby, to be in
+// BINARY (ASCII-8BIT)
+func StrPlainBinary(s Value) bool { return pure.StrPlainBinary(s) }
 func StrByteIndex(mrb *MrbState, v Value, pos int) (int, bool, bool) {
 	if !v.IsString() {
 		return 0, false, false

@@ -5,6 +5,7 @@ package io
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"runtime"
 	"syscall"
@@ -31,6 +32,7 @@ func initSelect(mrb *rt.MrbState, cIO rt.RClass) {
 		return value
 	}, mrb.ArgsArg(1, 3))
 	cIO.DefineClassMethod("__poll", ioPoll, mrb.ArgsReq(4))
+	cIO.DefineMethod("__oruby_wait_one", ioWaitOne, mrb.ArgsReq(2))
 	cIO.DefineMethod("__read_nonblock", ioReadNonblock, mrb.ArgsReq(1))
 	cIO.DefineMethod("__write_nonblock", ioWriteNonblock, mrb.ArgsReq(1))
 	cIO.DefineMethod("__nonblock", ioNonblock, mrb.ArgsReq(1))
@@ -77,12 +79,12 @@ func fdOf(mrb *rt.MrbState, self rt.Value) (int, bool) {
 }
 
 // PollWakeFD returns a descriptor that becomes readable when the current Ruby
-// thread is interrupted or its context is canceled. Finish closes the pipe
-// and reports whether it consumed a wake notification, even if an application
+// thread is interrupted or its context is canceled. Finish gives the pipe
+// back and reports whether it consumed a wake notification, even if an application
 // descriptor was ready at the same time.
 func PollWakeFD(mrb *rt.MrbState, ctx context.Context) (fd int, finish func() bool) {
-	r, w, err := os.Pipe()
-	if err != nil {
+	p, ok := takeWakePipe()
+	if !ok {
 		return -1, nil
 	}
 	wake := mrb.SignalWake()
@@ -95,14 +97,59 @@ func PollWakeFD(mrb *rt.MrbState, ctx context.Context) (fd int, finish func() bo
 		case <-stop:
 			interrupted = false
 		}
-		_ = w.Close()
+		if interrupted {
+			_, _ = syscall.Write(p.w, []byte{0})
+		}
 		closed <- interrupted
 	}()
-	return int(r.Fd()), func() bool {
+	return p.r, func() bool {
 		close(stop)
 		interrupted := <-closed
-		_ = r.Close()
+		if interrupted {
+			var b [1]byte
+			_, _ = syscall.Read(p.r, b[:])
+		}
+		p.put()
 		return interrupted
+	}
+}
+
+// wakePipe is a pipe a wait for descriptors watches too; every wait takes one,
+// so they are kept: making one costs more than the wait itself. They are plain
+// descriptors, as an *os.File would register with the runtime's poller.
+type wakePipe struct{ r, w int }
+
+var wakePipes = make(chan wakePipe, 32)
+
+func takeWakePipe() (wakePipe, bool) {
+	select {
+	case p := <-wakePipes:
+		return p, true
+	default:
+	}
+	var fds [2]int
+	syscall.ForkLock.RLock()
+	err := syscall.Pipe(fds[:])
+	if err == nil {
+		syscall.CloseOnExec(fds[0])
+		syscall.CloseOnExec(fds[1])
+	}
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		return wakePipe{}, false
+	}
+	// neither end may block: the byte is a hint
+	_ = syscall.SetNonblock(fds[0], true)
+	_ = syscall.SetNonblock(fds[1], true)
+	return wakePipe{fds[0], fds[1]}, true
+}
+
+func (p wakePipe) put() {
+	select {
+	case wakePipes <- p:
+	default:
+		_ = syscall.Close(p.r)
+		_ = syscall.Close(p.w)
 	}
 }
 
@@ -162,56 +209,10 @@ func ioPoll(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 			refs = append(refs, ref{kind, i, j})
 		}
 	}
-	timeout := int(a[3].Int64())
-	deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
-	ctx := mrb.GoContext()
-	for {
-		wait := int(readSlice / time.Millisecond)
-		if timeout >= 0 {
-			left := int(time.Until(deadline).Milliseconds())
-			if left < 0 {
-				left = 0
-			}
-			if left < wait {
-				wait = left
-			}
-		}
-		n, err := waitReady(fds, 0)
-		wasWoken := false
-		if err == nil && n == 0 && wait > 0 {
-			fd, finish := PollWakeFD(mrb, ctx)
-			pollFDs := fds
-			// A high pipe descriptor alone must not force the select(2)
-			// path to use poll(2), which has different exception semantics.
-			if fd >= 0 && fd < unix.FD_SETSIZE {
-				pollFDs = append(fds, unix.PollFd{Fd: int32(fd), Events: unix.POLLIN})
-				fds = pollFDs[:len(fds)]
-			}
-			mrb.Blocking(func() { n, err = waitReady(pollFDs, wait) })
-			if finish != nil {
-				wasWoken = finish()
-				if n > 0 && len(pollFDs) > len(fds) && pollFDs[len(fds)].Revents != 0 {
-					n--
-				}
-			}
-		}
-		if errors.Is(err, syscall.EBADF) {
-			return mrb.Raise(mrb.ClassGet("IOError"), "closed stream")
-		}
-		if err != nil && !errors.Is(err, syscall.EINTR) {
-			return mrb.RaiseError(err)
-		}
-		if wasWoken || err != nil || n == 0 {
-			if err := interrupted(mrb, ctx); err != nil {
-				return mrb.RaiseError(err)
-			}
-		}
-		if err == nil && n > 0 {
-			break
-		}
-		if err == nil && timeout >= 0 && !time.Now().Before(deadline) {
-			return mrb.NilValue()
-		}
+	if ready, exc := pollFor(mrb, fds, int(a[3].Int64())); exc != nil {
+		return exc
+	} else if !ready {
+		return mrb.NilValue()
 	}
 	res := [3][]int{{}, {}, {}}
 	for _, r := range refs {
@@ -234,6 +235,97 @@ func ioPoll(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		}
 	}
 	return mrb.Value([]interface{}{res[0], res[1], res[2]})
+}
+
+// pollFor waits up to timeout ms (negative: for ever) for the events of fds,
+// setting their Revents; false when the time is up, or the exception a
+// signal's handler or another thread raised
+func pollFor(mrb *rt.MrbState, fds []unix.PollFd, timeout int) (bool, rt.MrbValue) {
+	deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
+	ctx := mrb.GoContext()
+	for {
+		wait := int(readSlice / time.Millisecond)
+		if timeout >= 0 {
+			left := int(time.Until(deadline).Milliseconds())
+			if left < 0 {
+				left = 0
+			}
+			if left < wait {
+				wait = left
+			}
+		}
+		n, err := waitReady(fds, 0)
+		wasWoken := false
+		if err == nil && n == 0 && wait > 0 {
+			fd, finish := PollWakeFD(mrb, ctx)
+			pollFDs := fds
+			// A high pipe descriptor alone must not force the select(2)
+			// path to use poll(2), which has different exception semantics.
+			if fd >= 0 && fd < unix.FD_SETSIZE {
+				pollFDs = append(fds, unix.PollFd{Fd: int32(fd), Events: unix.POLLIN})
+			}
+			mrb.Blocking(func() { n, err = waitReady(pollFDs, wait) })
+			copy(fds, pollFDs) // the caller's own, when append moved them
+			if finish != nil {
+				wasWoken = finish()
+				if n > 0 && len(pollFDs) > len(fds) && pollFDs[len(fds)].Revents != 0 {
+					n--
+				}
+			}
+		}
+		if errors.Is(err, syscall.EBADF) {
+			return false, mrb.Raise(mrb.ClassGet("IOError"), "closed stream")
+		}
+		if err != nil && !errors.Is(err, syscall.EINTR) {
+			return false, mrb.RaiseError(err)
+		}
+		if wasWoken || err != nil || n == 0 {
+			if err := interrupted(mrb, ctx); err != nil {
+				return false, mrb.RaiseError(err)
+			}
+		}
+		if err == nil && n > 0 {
+			return true, nil
+		}
+		if err == nil && timeout >= 0 && !time.Now().Before(deadline) {
+			return false, nil
+		}
+	}
+}
+
+// __oruby_wait_one(write, timeout) -> true, false when the time is up: what
+// #wait_readable and #wait_writable are for a plain descriptor and a timeout
+// that is nil or a number of seconds; nil leaves it to IO.select
+func ioWaitOne(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	write, limit := mrb.GetArgs2()
+	fd, ok := fdOf(mrb, self)
+	ms := -1
+	switch {
+	case limit.IsNil():
+	case limit.IsInteger() && limit.Int64() >= 0 && limit.Int64() < math.MaxInt32/1000:
+		ms = int(limit.Int64()) * 1000
+	case limit.Type() == rt.MrbTTFloat && limit.Float64() >= 0 && limit.Float64() < math.MaxInt32/1000:
+		ms = int(math.Ceil(limit.Float64() * 1000))
+	default:
+		ok = false
+	}
+	if !ok {
+		return mrb.NilValue()
+	}
+	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	if write.Bool() {
+		fds[0].Events = unix.POLLOUT
+	} else if len(rbufView(mrb, self)) > 0 { // read ahead or pushed back
+		return mrb.TrueValue()
+	}
+	ready, exc := pollFor(mrb, fds, ms)
+	if exc != nil {
+		return exc
+	}
+	if fds[0].Revents&unix.POLLNVAL != 0 {
+		return mrb.Raise(mrb.ClassGet("IOError"), "closed stream")
+	}
+	return mrb.BoolValue(ready)
 }
 
 // waitReady waits up to ms for the events of fds, setting their Revents:
@@ -326,9 +418,6 @@ func ioReaderGone(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func withNonblock(fd int, f func() (int, error)) (int, error) {
-	// MRI on Linux reads/writes sockets with MSG_DONTWAIT and leaves the mode
-	// alone; BSDs and macOS switch the socket to non-blocking for good
-	keep := runtime.GOOS != "linux" && isSocket(fd)
 	fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
 	if err != nil {
 		return 0, err
@@ -337,7 +426,9 @@ func withNonblock(fd int, f func() (int, error)) (int, error) {
 		if err := syscall.SetNonblock(fd, true); err != nil {
 			return 0, err
 		}
-		if !keep {
+		// MRI on Linux reads/writes sockets with MSG_DONTWAIT and leaves the
+		// mode alone; BSDs and macOS switch the socket to non-blocking for good
+		if runtime.GOOS == "linux" || !isSocket(fd) {
 			defer syscall.SetNonblock(fd, false)
 		}
 	}
@@ -348,6 +439,42 @@ func withNonblock(fd int, f func() (int, error)) (int, error) {
 		}
 		return n, err
 	}
+}
+
+// RecvNonblock reads what socket self has now into buf: 0 bytes at its end,
+// wait when there is nothing yet
+func RecvNonblock(mrb *rt.MrbState, self rt.Value, buf []byte) (n int, wait bool, err error) {
+	fd, ok := fdOf(mrb, self)
+	if !ok {
+		return 0, false, syscall.EBADF
+	}
+	if view := rbufView(mrb, self); len(view) > 0 {
+		n = copy(buf, view)
+		rbufTake(mrb, self, n)
+		return n, false, nil
+	}
+	n, err = withNonblock(fd, func() (int, error) { return syscall.Read(fd, buf) })
+	if errors.Is(err, syscall.EAGAIN) {
+		return 0, true, nil
+	}
+	return max(n, 0), false, err
+}
+
+// SendNonblock writes what socket self takes of data now
+func SendNonblock(mrb *rt.MrbState, self rt.Value, data []byte) (n int, wait bool, err error) {
+	fd, ok := fdOf(mrb, self)
+	if !ok {
+		return 0, false, syscall.EBADF
+	}
+	rbufDrop(mrb, self)
+	if err := wbufFlush(mrb, self); err != nil {
+		return 0, false, mapWriteErr(err)
+	}
+	n, err = withNonblock(fd, func() (int, error) { return syscall.Write(fd, data) })
+	if errors.Is(err, syscall.EAGAIN) {
+		return 0, true, nil
+	}
+	return max(n, 0), false, err
 }
 
 // __read_nonblock(maxlen) -> String, :wait_readable or nil at EOF

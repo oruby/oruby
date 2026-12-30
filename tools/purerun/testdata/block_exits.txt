@@ -1,0 +1,59 @@
+IO.pipe [ArgumentError, 5, 6, 8]
+File.open [ArgumentError, 5, 6, 8]
+IO.popen [ArgumentError, 5, 6, 8]
+Dir.open [ArgumentError, 5, 6, 8]
+Dir.chdir [ArgumentError, 5, 6, 8]
+Dir.mktmpdir [ArgumentError, 5, 6, 8]
+Tempfile.create [ArgumentError, 5, 6, 8]
+Tempfile.open [ArgumentError, 5, 6, 8]
+File.foreach [ArgumentError, 5, 6, 8]
+each_line [ArgumentError, 5, 6, 8]
+each_byte [ArgumentError, 5, 6, 8]
+each_char [ArgumentError, 5, 6, 8]
+Dir.each_child [ArgumentError, 5, 6, 8]
+Dir.foreach [ArgumentError, 5, 6, 8]
+Dir.glob [ArgumentError, 5, 6, 8]
+Kernel.open [ArgumentError, 5, 6, 8]
+IO.open [ArgumentError, 5, 6, 8]
+TCPSocket.open [ArgumentError, 5, 6, 8]
+Socket.tcp [ArgumentError, 5, 6, 8]
+TCPServer.open [ArgumentError, 5, 6, 8]
+UNIXSocket.pair [ArgumentError, 5, 6, 8]
+GzipReader.open [ArgumentError, 5, 6, 8]
+GzipWriter.open [ArgumentError, 5, 6, 8]
+GzipReader.wrap [ArgumentError, 5, 6, 8]
+StringIO.open [ArgumentError, 5, 6, 8]
+StringIO.each [ArgumentError, 5, 6, 8]
+popen3 [ArgumentError, 5, 6, 8]
+CSV.open [ArgumentError, 5, 6, 8]
+CSV.foreach [ArgumentError, 5, 6, 8]
+Timeout [ArgumentError, 5, 6, 8]
+Mutex [ArgumentError, 5, 6, 8]
+umask [ArgumentError, 5, 6, 8]
+ENV.each [ArgumentError, 5, 6, 8]
+ObjectSpace [ArgumentError, 5, 6, 8]
+flock [ArgumentError, 5, 6, 8]
+Hash.new [ArgumentError, 5, 6, 8]
+Process.clock [ArgumentError, 5, 6, 8]
+Comparable [ArgumentError, 5, 6, 8]
+gsub [ArgumentError, 5, 6, 8]
+scan [ArgumentError, 5, 6, 8]
+define_method [ArgumentError, 5, 6, 8]
+instance_exec [ArgumentError, 5, 6, 8]
+File.write open [ArgumentError, 5, 6, 8]
+5
+5
+5
+6
+7
+7
+8
+9
+1
+1
+"a"
+[1]
+7
+9
+"b"
+4

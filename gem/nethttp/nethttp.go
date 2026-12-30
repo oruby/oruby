@@ -1,7 +1,7 @@
-// Package nethttp implements Ruby's net/http library. The protocol layer
-// (headers, requests, responses, buffered IO) is Ruby code over the socket
-// gem; HTTPS uses Go crypto/tls (Net::TLSSocket). It also provides a small
-// "openssl" library: SSL constants, digests, HMAC, and secure random bytes.
+// Package nethttp has Ruby's net/http and openssl. net/http is the release's
+// own Ruby code (mri/, scripts/gen_release_libs.rb), as is the Ruby part of
+// OpenSSL::SSL; the rest of openssl, what MRI's extension has in C, is here
+// over Go's crypto packages.
 package nethttp
 
 import (
@@ -12,56 +12,60 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/subtle"
-	"crypto/tls"
-	"crypto/x509"
-	_ "embed"
-	"errors"
+	"embed"
 	"hash"
 	"io"
 	"math"
-	"net"
-	"os"
 	"strings"
-	"time"
 
 	_ "github.com/oruby/oruby/gem/digest"
 	"github.com/oruby/oruby/gem/rb"
 	rt "github.com/oruby/oruby/rt"
 )
 
-//go:embed net_http.rb
-var netHTTPRb []byte
+//go:embed mri/*.rb
+var releaseRb embed.FS
 
 //go:embed openssl.rb
 var opensslRb []byte
 
+func loadRelease(mrb *rt.MrbState, name string) error {
+	src, err := releaseRb.ReadFile("mri/" + name)
+	if err != nil {
+		return err
+	}
+	return rb.LoadRubyE(mrb, name, src)
+}
+
 func init() {
-	rt.LazyGem("net/http", func(mrb *rt.MrbState) interface{} {
-		// its TLS takes the Go openssl's objects: the openssl gem's C
-		// extension goes with MRI's net/http instead (gem/load)
-		for _, dep := range []string{"socket", "uri", "timeout", "stringio", "openssl"} {
+	for feature, file := range map[string]string{
+		"net/protocol": "protocol.rb", "net/http": "http.rb", "net/http/status": "status.rb",
+	} {
+		rt.LazyGem(feature, func(mrb *rt.MrbState) interface{} {
+			if err := loadRelease(mrb, file); err != nil {
+				return err
+			}
+			return nil
+		})
+	}
+	rt.LazyGem("net/https", func(mrb *rt.MrbState) interface{} {
+		for _, dep := range []string{"net/http", "openssl"} {
 			if _, err := mrb.Resolve(dep); err != nil {
 				return err
 			}
 		}
-		netMod := mrb.DefineModule("Net")
-		tlsClass := rb.DataClass(mrb.DefineClassUnder(netMod, "TLSSocket", mrb.ObjectClass()))
-		tlsClass.DefineClassMethod("__connect", tlsConnect, mrb.ArgsArg(6, 1))
-		tlsClass.DefineMethod("__tls_read", tlsRead, mrb.ArgsReq(2))
-		tlsClass.DefineMethod("write", tlsWrite, mrb.ArgsReq(1))
-		tlsClass.DefineMethod("close", tlsClose, mrb.ArgsNone())
-		tlsClass.DefineMethod("closed?", tlsClosed, mrb.ArgsNone())
-		tlsClass.DefineMethod("peer_cert_subject", tlsPeerSubject, mrb.ArgsNone())
-		tlsClass.DefineMethod("ssl_version", tlsVersion, mrb.ArgsNone())
-		rb.LoadRuby(mrb, "net_http.rb", netHTTPRb)
 		return nil
 	})
-	rt.GemAlias("net/https", "net/http")
-	rt.GemAlias("net/protocol", "net/http")
+	// mri/http.rb has them all
+	for _, part := range []string{"exceptions", "header", "generic_request", "request", "requests", "response", "responses", "proxy_delta"} {
+		rt.GemAlias("net/http/"+part, "net/http")
+	}
 
 	rt.LazyGem("openssl", func(mrb *rt.MrbState) interface{} {
-		if _, err := mrb.Resolve("digest"); err != nil {
-			return err
+		for _, dep := range []string{"digest", "socket"} {
+			if _, err := mrb.Resolve(dep); err != nil {
+				return err
+			}
 		}
 		mod := mrb.DefineModule("OpenSSL")
 		mod.DefineClassMethod("__hmac", hmacDigest, mrb.ArgsReq(3))
@@ -70,191 +74,18 @@ func init() {
 		mod.DefineClassMethod("__secure_compare", secureCompare, mrb.ArgsReq(2))
 		initOpenSSLGo(mrb, mod)
 		rb.LoadRuby(mrb, "openssl.rb", opensslRb)
+		for _, name := range []string{"buffering.rb", "ssl.rb"} {
+			if err := loadRelease(mrb, name); err != nil {
+				return err
+			}
+		}
+		// ssl.rb gives a library that is not OpenSSL LibreSSL's defaults:
+		// TLS 1.0, and ciphers Go has not
+		if _, err := rt.Funcall(mrb, rb.ClassPath(mrb, "OpenSSL::SSL::SSLContext").Value(), "__own_defaults"); err != nil {
+			return err
+		}
 		return nil
 	})
-}
-
-type tlsSock struct {
-	conn   *tls.Conn
-	closed bool
-}
-
-func sslError(mrb *rt.MrbState, err error) rt.MrbValue {
-	cls := rb.ClassPath(mrb, "OpenSSL::SSL::SSLError")
-	if cls.IsNil() {
-		cls = rb.ClassPath(mrb, "Net::TLSSocket::Error")
-	}
-	return mrb.Raise(cls, err.Error())
-}
-
-// __connect(fd, hostname, verify, ca_file, ca_path, timeout_s[, store]) -> Net::TLSSocket
-// wraps the connected TCP socket fd (duplicated) into a TLS client.
-func tlsConnect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	a := mrb.GetArgs().Slice()
-	// a dup on Unix; Winsock calls on the Ruby socket's handle on Windows
-	// (net.FileConn cannot take one); the Ruby IO keeps its own descriptor
-	conn, err := socketConn(int(a[0].Int64()))
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	host := ""
-	if !a[1].IsNil() {
-		host = a[1].String()
-	}
-	cfg := &tls.Config{ServerName: host, InsecureSkipVerify: !a[2].Bool()}
-	// an OpenSSL::X509::Store (Net::HTTP#cert_store, or the default store):
-	// its roots, with the ca_file and ca_path certificates added
-	var store *x509Store
-	if len(a) > 6 {
-		store, _ = rb.Get[*x509Store](mrb, a[6])
-	}
-	if store != nil || !a[3].IsNil() || !a[4].IsNil() {
-		pool := x509.NewCertPool()
-		if store != nil {
-			pool = store.rootPool()
-		}
-		if !a[3].IsNil() {
-			pem, err := os.ReadFile(a[3].String())
-			if err != nil {
-				conn.Close()
-				return mrb.RaiseError(err)
-			}
-			pool.AppendCertsFromPEM(pem)
-		}
-		if !a[4].IsNil() {
-			entries, _ := os.ReadDir(a[4].String())
-			for _, e := range entries {
-				if pem, err := os.ReadFile(a[4].String() + "/" + e.Name()); err == nil {
-					pool.AppendCertsFromPEM(pem)
-				}
-			}
-		}
-		cfg.RootCAs = pool
-	}
-	tc := tls.Client(conn, cfg)
-	if !a[5].IsNil() {
-		tc.SetDeadline(time.Now().Add(time.Duration(a[5].Float64() * float64(time.Second))))
-	}
-	var herr error
-	mrb.Blocking(func() {
-		herr = tc.Handshake()
-	})
-	if herr != nil {
-		tc.Close()
-		var ne net.Error
-		if errors.As(herr, &ne) && ne.Timeout() {
-			return rb.Raise(mrb, "Net::OpenTimeout", "SSL handshake timed out")
-		}
-		return sslError(mrb, herr)
-	}
-	tc.SetDeadline(time.Time{})
-	obj := mrb.ObjAlloc(rt.MrbTTCData, mrb.ClassPtr(self)).Value()
-	rb.Set(mrb, obj, &tlsSock{conn: tc})
-	return obj
-}
-
-func getTLS(mrb *rt.MrbState, self rt.Value) (*tlsSock, rt.MrbValue) {
-	s, ok := rb.Get[*tlsSock](mrb, self)
-	if !ok || s.closed {
-		return nil, mrb.Raise(mrb.ClassGet("IOError"), "closed stream")
-	}
-	return s, nil
-}
-
-// __tls_read(maxlen, timeout_s) -> String, nil (EOF) or :timeout
-func tlsRead(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	s, exc := getTLS(mrb, self)
-	if exc != nil {
-		return exc
-	}
-	a := mrb.GetArgs().Slice()
-	if a[1].IsNil() {
-		s.conn.SetReadDeadline(time.Time{})
-	} else {
-		s.conn.SetReadDeadline(time.Now().Add(time.Duration(a[1].Float64() * float64(time.Second))))
-	}
-	buf := make([]byte, a[0].Int64())
-	var n int
-	var err error
-	mrb.Blocking(func() {
-		n, err = s.conn.Read(buf)
-	})
-	if n > 0 {
-		return mrb.BytesValue(buf[:n])
-	}
-	if err != nil {
-		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() {
-			return mrb.SymbolValue(mrb.Intern("timeout"))
-		}
-		if errors.Is(err, os.ErrClosed) || strings.Contains(err.Error(), "EOF") {
-			return mrb.NilValue()
-		}
-		return sslError(mrb, err)
-	}
-	return mrb.NilValue()
-}
-
-func tlsWrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	s, exc := getTLS(mrb, self)
-	if exc != nil {
-		return exc
-	}
-	data, err := rb.Bytes(mrb, mrb.GetArgsFirst())
-	if err != nil {
-		return rb.TypeError(mrb, err)
-	}
-	var n int
-	mrb.Blocking(func() {
-		n, err = s.conn.Write(data)
-	})
-	if err != nil {
-		return sslError(mrb, err)
-	}
-	return rt.Int(int(n))
-}
-
-func tlsClose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	if s, ok := rb.Get[*tlsSock](mrb, self); ok && !s.closed {
-		s.closed = true
-		s.conn.Close()
-	}
-	return mrb.NilValue()
-}
-
-func tlsClosed(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	s, ok := rb.Get[*tlsSock](mrb, self)
-	return mrb.BoolValue(!ok || s.closed)
-}
-
-func tlsPeerSubject(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	s, exc := getTLS(mrb, self)
-	if exc != nil {
-		return exc
-	}
-	certs := s.conn.ConnectionState().PeerCertificates
-	if len(certs) == 0 {
-		return mrb.NilValue()
-	}
-	return mrb.StrNew(certs[0].Subject.String())
-}
-
-func tlsVersion(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	s, exc := getTLS(mrb, self)
-	if exc != nil {
-		return exc
-	}
-	switch s.conn.ConnectionState().Version {
-	case tls.VersionTLS10:
-		return mrb.StrNew("TLSv1")
-	case tls.VersionTLS11:
-		return mrb.StrNew("TLSv1.1")
-	case tls.VersionTLS12:
-		return mrb.StrNew("TLSv1.2")
-	case tls.VersionTLS13:
-		return mrb.StrNew("TLSv1.3")
-	}
-	return mrb.NilValue()
 }
 
 const maxRandomBytes = 16 << 20

@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"embed"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -174,7 +173,7 @@ func init() {
 	for _, name := range []string{
 		"delegate", "forwardable", "singleton", "tsort", "timeout",
 		"optparse", "abbrev", "observer", "pp", "prettyprint", "prime",
-		"weakref", "csv", "benchmark", "find", "tmpdir", "expect", "logger", "ostruct", "shellwords",
+		"weakref", "csv", "benchmark", "find", "tmpdir", "expect", "logger", "ostruct", "shellwords", "ipaddr",
 	} {
 		n := name
 		pure.LazyGem(n, func(mrb *pure.MrbState) any {
@@ -351,47 +350,4 @@ func init() {
 	// a bundle carrying Prism's Ripper translation (lib/oruby/4.1.0/ripper.rb) loads it
 	pure.MarkFallbackGem("ripper")
 	pure.MarkFallbackGem("ipaddr")
-	pure.LazyGem("ipaddr", func(mrb *pure.MrbState) any {
-		cls := mrb.DefineClass("IPAddr", mrb.ObjectClass())
-		cls.DefineMethod("initialize", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			s := mrb.GetArgsFirst().String()
-			_, ipNet, err := net.ParseCIDR(s)
-			if err != nil {
-				ip := net.ParseIP(s)
-				if ip == nil {
-					return mrb.Raise(mrb.EArgumentError(), "invalid address: "+s)
-				}
-				bits := 128
-				if ip.To4() != nil {
-					bits = 32
-				}
-				ipNet = &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)}
-			}
-			_ = mrb.SetIV(self, "@cidr", mrb.StringValue(ipNet.String()))
-			_ = mrb.SetIV(self, "@ip", mrb.StringValue(ipNet.IP.String()))
-			return self
-		}, mrb.ArgsArg(1, 1))
-		cls.DefineMethod("include?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			_, ipNet, err := net.ParseCIDR(mrb.GetIV(self, "@cidr").String())
-			if err != nil {
-				return pure.FalseValue()
-			}
-			arg := mrb.GetArgsFirst()
-			var s string
-			if arg.Type() == pure.MrbTTString {
-				s = arg.String()
-			} else {
-				s = mrb.GetIV(arg, "@ip").String()
-			}
-			ip := net.ParseIP(s)
-			if ip == nil {
-				return pure.FalseValue()
-			}
-			return pure.BoolValue(ipNet.Contains(ip))
-		}, mrb.ArgsReq(1))
-		cls.DefineMethod("to_s", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			return mrb.GetIV(self, "@ip")
-		}, mrb.ArgsNone())
-		return cls
-	})
 }

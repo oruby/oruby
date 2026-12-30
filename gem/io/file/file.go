@@ -1992,6 +1992,7 @@ func fileInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		extEnc, intEnc = findEncoding(mrb, ext), findEncoding(mrb, internal)
 	}
 	if !optHash.IsNil() {
+		gemIO.InitAutoclose(mrb, self, optHash)
 		encVal := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("encoding")), mrb.NilValue())
 		if encVal.IsString() {
 			parts := strings.Split(encVal.String(), ":")

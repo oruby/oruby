@@ -834,6 +834,9 @@ func regexMatchArgs(mrb *rt.MrbState, self rt.Value, args rt.RArgs) (regx *Regex
 
 // matchDataEnc is the encoding a MatchData of subject gets.
 func matchDataEnc(mrb *rt.MrbState, subjectValue rt.Value, enc string) string {
+	if subjectValue.IsString() && rt.StrPlainBinary(subjectValue) {
+		return "ASCII-8BIT"
+	}
 	if subjectValue.IsString() && enc == "UTF-8" {
 		return encName(mrb, strEnc(mrb, subjectValue))
 	}

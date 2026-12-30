@@ -1686,8 +1686,29 @@ static mrb_bool p_str_aset(mrb_state *mrb, mrb_value self, mrb_int argc, const m
 /* String#upcase and the like without options */
 static mrb_bool p_str_case(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
   /* a tagged string (UTF-16 and the like) maps in Ruby (22_missing.rb) */
-  return argc == 0 && mrb_nil_p(blk) && !str_tagged(mrb, self);
+  if (!mrb_nil_p(blk) || str_tagged(mrb, self)) return FALSE;
+  return argc == 0 || (argc == 1 && mrb_symbol_p(argv[0]) && mrb_symbol(argv[0]) == MRB_SYM(ascii));
 }
+/* ASCII bytes here, which is all there is to map with :ascii; the builtin
+   maps the rest */
+enum { CASE_UP = 1, CASE_DOWN = 2 };
+static mrb_value str_case(mrb_state *mrb, mrb_value self, int first, int rest) {
+  if (mrb_get_argc(mrb) == 0 && !ascii_only(self)) return mrb_undef_value();
+  struct RString *s = mrb_str_ptr(self);
+  mrb_value out = mrb_str_new(mrb, RSTR_PTR(s), RSTR_LEN(s));
+  RSTR_ENCODING_SET(mrb_str_ptr(out), RSTR_ENCODING(s));
+  unsigned char *p = (unsigned char *)RSTRING_PTR(out);
+  for (mrb_int i = 0, n = RSTRING_LEN(out); i < n; i++) {
+    int how = i ? rest : first;
+    if ((how & CASE_UP) && p[i] >= 'a' && p[i] <= 'z') p[i] -= 32;
+    else if ((how & CASE_DOWN) && p[i] >= 'A' && p[i] <= 'Z') p[i] += 32;
+  }
+  return out;
+}
+static mrb_value d_str_upcase(mrb_state *mrb, mrb_value self) { return str_case(mrb, self, CASE_UP, CASE_UP); }
+static mrb_value d_str_downcase(mrb_state *mrb, mrb_value self) { return str_case(mrb, self, CASE_DOWN, CASE_DOWN); }
+static mrb_value d_str_capitalize(mrb_state *mrb, mrb_value self) { return str_case(mrb, self, CASE_UP, CASE_DOWN); }
+static mrb_value d_str_swapcase(mrb_state *mrb, mrb_value self) { return str_case(mrb, self, CASE_UP | CASE_DOWN, CASE_UP | CASE_DOWN); }
 
 /* ---- Kernel#format / #sprintf, String#% ----
    A simple format string goes to mruby-sprintf's C (a port of MRI's
@@ -3131,6 +3152,128 @@ static mrb_bool p_implicit(mrb_state *mrb, mrb_value self, mrb_int argc, const m
   return argc == 2 && mrb_class_p(argv[1]) && mrb_obj_is_kind_of(mrb, argv[0], mrb_class_ptr(argv[1]));
 }
 
+/* The shared frozen copy of a plain UTF-8 or BINARY String without instance
+   variables: what Kernel.__oruby_fstring (27_string.rb) finds in its table,
+   {encoding => {str => fstr}}; undef for another String. A literal under
+   frozen_string_literal is "lit".-@, so every one comes here. */
+mrb_value _orb_fstring(mrb_state *mrb, mrb_value str) {
+  struct RString *s = mrb_str_ptr(str);
+  int enc = RSTR_ENCODING(s);
+  if (s->c != mrb->string_class || (s->flags & MRB_FL_HAS_GIV) || enc > ORB_ENC_BINARY) return mrb_undef_value();
+  mrb_value kernel = mrb_obj_value(mrb->kernel_module);
+  mrb_sym at = enc == ORB_ENC_BINARY ? MRB_SYM(__oruby_fstr_binary) : MRB_SYM(__oruby_fstr_utf8);
+  mrb_value h = mrb_iv_get(mrb, kernel, at);
+  if (!mrb_hash_p(h)) {
+    struct RClass *c = mrb_class_get_id(mrb, MRB_SYM(Encoding));
+    mrb_value key = mrb_const_get(mrb, mrb_obj_value(c), enc == ORB_ENC_BINARY ? MRB_SYM(BINARY) : MRB_SYM(UTF_8));
+    mrb_value all = mrb_iv_get(mrb, kernel, MRB_IVSYM(__oruby_fstr));
+    if (!mrb_hash_p(all)) {
+      all = mrb_hash_new(mrb);
+      mrb_iv_set(mrb, kernel, MRB_IVSYM(__oruby_fstr), all);
+    }
+    h = mrb_hash_get(mrb, all, key);
+    if (!mrb_hash_p(h)) {
+      h = mrb_hash_new(mrb);
+      mrb_hash_set(mrb, all, key, h);
+    }
+    mrb_iv_set(mrb, kernel, at, h);
+  }
+  mrb_value f = mrb_hash_fetch(mrb, h, str, mrb_undef_value());
+  if (!mrb_undef_p(f)) return f;
+  f = str;
+  if (!mrb_frozen_p(s)) {
+    f = mrb_str_new(mrb, RSTR_PTR(s), RSTR_LEN(s));
+    RSTR_ENCODING_SET(mrb_str_ptr(f), enc);
+    mrb_obj_freeze(mrb, f);
+  }
+  mrb_hash_set(mrb, h, f, f);
+  return f;
+}
+static mrb_bool p_str_dedup(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  struct RString *s = mrb_str_ptr(self);
+  return argc == 0 && s->c == mrb->string_class && !(s->flags & MRB_FL_HAS_GIV) && RSTR_ENCODING(s) <= ORB_ENC_BINARY;
+}
+static mrb_value d_str_dedup(mrb_state *mrb, mrb_value self) { return _orb_fstring(mrb, self); }
+
+/* Kernel#Integer of an Integer, or of a String of decimal digits: with no
+   base one that starts with 0 is octal and the like, and goes to Ruby */
+static mrb_bool p_kernel_int(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  if (!mrb_nil_p(blk) || argc < 1 || argc > 2) return FALSE;
+  if (argc == 1 && int_p(argv[0])) return TRUE;
+  if (argc == 2 && !(mrb_integer_p(argv[1]) && mrb_integer(argv[1]) == 10)) return FALSE;
+  if (!mrb_string_p(argv[0]) || str_tagged(mrb, argv[0])) return FALSE;
+  const char *p = RSTRING_PTR(argv[0]);
+  mrb_int n = RSTRING_LEN(argv[0]);
+  if (n > 0 && (*p == '-' || *p == '+')) { p++; n--; }
+  if (n < 1 || n > 18 || (argc == 1 && *p == '0' && n > 1)) return FALSE;
+  for (mrb_int i = 0; i < n; i++) if (p[i] < '0' || p[i] > '9') return FALSE;
+  return TRUE;
+}
+static mrb_value d_kernel_int(mrb_state *mrb, mrb_value self) {
+  mrb_value v = mrb_get_argv(mrb)[0];
+  if (!mrb_string_p(v)) return v;
+  const char *p = RSTRING_PTR(v), *end = p + RSTRING_LEN(v);
+  mrb_bool neg = *p == '-';
+  if (*p == '-' || *p == '+') p++;
+  mrb_int x = 0;
+  for (; p < end; p++) x = x * 10 + (*p - '0');
+  return mrb_int_value(mrb, neg ? -x : x);
+}
+
+/* String#force_encoding(Encoding::UTF_8 or BINARY) */
+static int enc_arg_flag(mrb_state *mrb, mrb_value enc) {
+  if (!mrb_object_p(enc)) return -1;
+  struct RClass *c = mrb_class_get_id(mrb, MRB_SYM(Encoding));
+  if (mrb_basic_ptr(enc)->c != c) return -1;
+  if (mrb_obj_eq(mrb, enc, mrb_const_get(mrb, mrb_obj_value(c), MRB_SYM(UTF_8)))) return MRB_STR_ENCODING_DEFAULT;
+  if (mrb_obj_eq(mrb, enc, mrb_const_get(mrb, mrb_obj_value(c), MRB_SYM(BINARY)))) return ORB_ENC_BINARY;
+  return -1;
+}
+static mrb_bool p_str_force_enc(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return argc == 1 && mrb_nil_p(blk) && !mrb_frozen_p(mrb_basic_ptr(self)) && !str_tagged(mrb, self) && enc_arg_flag(mrb, argv[0]) >= 0;
+}
+static mrb_value d_str_force_enc(mrb_state *mrb, mrb_value self) {
+  struct RString *s = mrb_str_ptr(self);
+  int enc = enc_arg_flag(mrb, mrb_get_argv(mrb)[0]);
+  if (RSTR_CODERANGE(s) != MRB_STR_CODERANGE_7BIT) RSTR_CODERANGE_SET(s, 0);
+  RSTR_ENCODING_SET(s, enc);
+  return self;
+}
+
+/* String#slice! of Integers or an Integer Range, where a character is a byte */
+static mrb_bool p_str_slice_bang(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  if (!mrb_nil_p(blk) || argc < 1 || argc > 2 || mrb_frozen_p(mrb_basic_ptr(self)) || str_tagged(mrb, self)) return FALSE;
+  if (!(argc == 1 ? mrb_integer_p(argv[0]) || int_range_p(argv[0]) : mrb_integer_p(argv[0]) && mrb_integer_p(argv[1]))) return FALSE;
+  return RSTR_ENCODING(mrb_str_ptr(self)) == ORB_ENC_BINARY || ascii_only(self);
+}
+static mrb_value d_str_slice_bang(mrb_state *mrb, mrb_value self) {
+  const mrb_value *argv = mrb_get_argv(mrb);
+  mrb_int size = RSTRING_LEN(self), beg, n = 1;
+  if (mrb_range_p(argv[0])) {
+    if (mrb_range_beg_len(mrb, argv[0], &beg, &n, size, TRUE) != MRB_RANGE_OK) return mrb_nil_value();
+  }
+  else {
+    mrb_bool one = mrb_get_argc(mrb) == 1;
+    beg = mrb_integer(argv[0]);
+    if (!one) n = mrb_integer(argv[1]);
+    if (beg < 0) beg += size;
+    if (n < 0 || beg < 0 || beg > size || (one && beg == size)) return mrb_nil_value();
+    if (n > size - beg) n = size - beg;
+  }
+  struct RString *s = mrb_str_ptr(self);
+  mrb_value out = mrb_str_new(mrb, RSTR_PTR(s) + beg, n);
+  RSTR_ENCODING_SET(mrb_str_ptr(out), RSTR_ENCODING(s));
+  if (n == 0) return out;
+  int enc = RSTR_ENCODING(s);
+  mrb_str_modify(mrb, s);
+  char *p = RSTR_PTR(s);
+  memmove(p + beg, p + beg + n, (size_t)(size - beg - n));
+  RSTR_SET_LEN(s, size - n);
+  p[size - n] = '\0';
+  RSTR_ENCODING_SET(s, enc);
+  return out;
+}
+
 /* ---- the table ---- */
 
 static const fast_def fast_defs[] = {
@@ -3236,6 +3379,10 @@ static const fast_def fast_defs[] = {
   {"Range", 0, "each_slice", p_e_n, d_e_each_slice, -1},
   {"Range", 0, "each_cons", p_e_n, d_e_each_cons, -1},
   /* String, Symbol */
+  {"Kernel", 0, "Integer", p_kernel_int, d_kernel_int, -1},
+  {"String", 0, "-@", p_str_dedup, d_str_dedup, -1},
+  {"String", 0, "force_encoding", p_str_force_enc, d_str_force_enc, -1},
+  {"String", 0, "slice!", p_str_slice_bang, d_str_slice_bang, -1},
   {"String", 0, "[]", p_str_aref, NULL, -1},
   {"String", 0, "index", p_str_index, NULL, -1},
   {"String", 0, "rindex", p_str_index, NULL, -1},
@@ -3243,10 +3390,10 @@ static const fast_def fast_defs[] = {
   {"String", 0, "byterindex", p_str_index, NULL, -1},
   {"String", 0, "start_with?", p_str_affix, d_str_start_with, -1},
   {"String", 0, "[]=", p_str_aset, NULL, -1},
-  {"String", 0, "upcase", p_str_case, NULL, -1},
-  {"String", 0, "downcase", p_str_case, NULL, -1},
-  {"String", 0, "capitalize", p_str_case, NULL, -1},
-  {"String", 0, "swapcase", p_str_case, NULL, -1},
+  {"String", 0, "upcase", p_str_case, d_str_upcase, -1},
+  {"String", 0, "downcase", p_str_case, d_str_downcase, -1},
+  {"String", 0, "capitalize", p_str_case, d_str_capitalize, -1},
+  {"String", 0, "swapcase", p_str_case, d_str_swapcase, -1},
   {"String", 0, "end_with?", p_str_affix, d_str_end_with, -1},
   {"String", 0, "to_sym", p_str_to_sym, NULL, -1},
   {"Symbol", 0, "inspect", p_sym_inspect, NULL, -1},
@@ -3305,6 +3452,7 @@ static const struct { const char *cls, *alias, *name; } fast_aliases[] = {
   {"Kernel", "format", "sprintf"},
   {"Array", "slice", "[]"},
   {"Array", "collect", "map"},
+  {"String", "dedup", "-@"},
   {"Array", "filter", "select"},
   {"Array", "detect", "find"},
   {"Array", "reduce", "inject"},
@@ -3398,8 +3546,11 @@ static mrb_value fast_call(mrb_state *mrb, mrb_value self, int n) {
     const mrb_value *argv = mrb_get_argv(mrb);
     mrb_value blk = ci->blk ? mrb_obj_value(ci->blk) : mrb_nil_value();
     if (d->pred(mrb, self, argc, argv, blk)) {
-      if (d->direct) return d->hiter ? hash_iter_call(mrb, self, d->direct) : d->direct(mrb, self);
-      return fast_builtin[n](mrb, self);
+      if (d->direct) {
+        mrb_value v = d->hiter ? hash_iter_call(mrb, self, d->direct) : d->direct(mrb, self);
+        if (!mrb_undef_p(v)) return v; /* the builtin answers */
+      }
+      if (fast_builtin[n]) return fast_builtin[n](mrb, self);
     }
   }
   return fast_slow(mrb, self, n);

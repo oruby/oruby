@@ -175,9 +175,9 @@ class Hash
   # (Oj::EasyHash#[] calls fetch)
   def fetch(key, *default, &block)
     raise ArgumentError, "wrong number of arguments (given #{default.size + 1}, expected 1..2)" if default.size > 1
+    ::Kernel.__oruby_warn_here("block supersedes default value argument") if block && !default.empty?
     return __oruby_hash_aref(key) if __oruby_hash_key?(key)
     if block
-      warn("warning: block supersedes default value argument") unless default.empty?
       return block.call(key)
     end
     return default[0] unless default.empty?

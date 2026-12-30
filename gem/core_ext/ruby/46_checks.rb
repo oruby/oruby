@@ -10,7 +10,8 @@ class String
   alias __chk_slice_bang slice!
   def slice!(*args)
     raise FrozenError.new("can't modify frozen String: #{inspect}", receiver: self) if frozen?
-    __chk_slice_bang(*args)
+    cut = __chk_slice_bang(*args)
+    cut && String === args[0] ? String.new(args[0]) : cut # in the argument's encoding
   end
 end
 

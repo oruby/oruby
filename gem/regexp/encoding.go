@@ -615,7 +615,9 @@ func matchEncoding(mrb *rt.MrbState, self, str rt.Value) (string, bool) {
 	case rt.StrASCII:
 		// only a regexp of a fixed encoding that is not ASCII compatible refuses it
 		senc := "UTF-8"
-		if rt.StrEncoded(str) {
+		if rt.StrPlainBinary(str) {
+			senc = "ASCII-8BIT"
+		} else if rt.StrEncoded(str) {
 			senc = encName(mrb, strEnc(mrb, str))
 		}
 		if r != nil && r.enc != "" && !asciiCompatibleName(r.enc) {

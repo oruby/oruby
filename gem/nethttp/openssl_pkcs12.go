@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
-	"crypto/x509/pkix"
 
 	"github.com/oruby/oruby/gem/rb"
 	rt "github.com/oruby/oruby/rt"
@@ -46,47 +45,6 @@ func wrapPKey(mrb *rt.MrbState, key any) rt.Value {
 	}
 }
 
-func pkixNameToRuby(mrb *rt.MrbState, pn pkix.Name) rt.Value {
-	nameCls := rb.ClassPath(mrb, "OpenSSL::X509::Name")
-	obj := mrb.ObjAlloc(rt.MrbTTCData, nameCls)
-	xn := &x509Name{}
-	oidToKey := func(oidStr string) string {
-		switch oidStr {
-		case "2.5.4.3":
-			return "CN"
-		case "2.5.4.6":
-			return "C"
-		case "2.5.4.7":
-			return "L"
-		case "2.5.4.8":
-			return "ST"
-		case "2.5.4.10":
-			return "O"
-		case "2.5.4.11":
-			return "OU"
-		case "2.5.4.5":
-			return "serialNumber"
-		case "1.2.840.113549.1.9.1":
-			return "emailAddress"
-		default:
-			return oidStr
-		}
-	}
-	for _, atv := range pn.Names {
-		s, ok := atv.Value.(string)
-		if !ok {
-			continue
-		}
-		xn.entries = append(xn.entries, x509NameEntry{
-			key: oidToKey(atv.Type.String()),
-			val: s,
-			oid: atv.Type,
-		})
-	}
-	rb.Set(mrb, obj.Value(), xn)
-	return obj.Value()
-}
-
 func initOpenSSLPKCS12(mrb *rt.MrbState, mod, osslErr rt.RClass) {
 	p12Cls := rb.DataClass(mrb.DefineClassUnder(mod, "PKCS12", mrb.ObjectClass()))
 	p12Err := mrb.DefineClassUnder(p12Cls, "PKCS12Error", osslErr)
@@ -111,10 +69,10 @@ func initOpenSSLPKCS12(mrb *rt.MrbState, mod, osslErr rt.RClass) {
 		}
 		rb.Set(mrb, self, &osslPKCS12{der: append([]byte(nil), der...)})
 		mrb.SetIV(self, "@key", wrapPKey(mrb, priv))
-		mrb.SetIV(self, "@certificate", wrapX509Cert(mrb, cert))
+		mrb.SetIV(self, "@certificate", certificateValue(mrb, cert))
 		caAry := mrb.AryNewCapa(len(caCerts))
 		for _, c := range caCerts {
-			mrb.AryPush(caAry, wrapX509Cert(mrb, c))
+			mrb.AryPush(caAry, certificateValue(mrb, c))
 		}
 		mrb.SetIV(self, "@ca_certs", caAry.Value())
 		return self

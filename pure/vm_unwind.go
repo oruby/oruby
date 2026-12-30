@@ -270,7 +270,9 @@ func (mrb *MrbState) vmReturnBlk(a int) (int, Value) {
 	env := ci.env
 	dst := p
 	for dst.upper != nil {
-		if dst.isScope() || dst.strict() {
+		// instance_exec and the like run a copy of the block that is a scope
+		// for def alone
+		if dst.isScope() && dst.flags&procEvalTarget == 0 || dst.strict() {
 			break
 		}
 		env = dst.env

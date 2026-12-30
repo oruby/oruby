@@ -94,26 +94,65 @@ one_arg(mrb_state *mrb, mrb_value *arg)
   return TRUE;
 }
 
-/* the pattern of a Regexp the native engine runs as it stands, or NULL */
+/* the pattern of a Regexp the native engine runs as it stands, or NULL.
+   *ascii: for ASCII only subjects (a /n regexp, which warns about others):
+   markNative sets the pointer's low bit */
 static const mrb_regexp_pattern *
-fast_pattern(mrb_state *mrb, mrb_value re)
+fast_pattern(mrb_state *mrb, mrb_value re, mrb_bool *ascii)
 {
   if (!mrb_data_p(re)) return NULL;
   mrb_value p = mrb_iv_get(mrb, re, MRB_SYM(__oruby_rx));
   if (!mrb_cptr_p(p)) return NULL;
-  return (const mrb_regexp_pattern *)mrb_cptr(p);
+  uintptr_t at = (uintptr_t)mrb_cptr(p);
+  *ascii = at & 1;
+  return (const mrb_regexp_pattern *)(at & ~(uintptr_t)1);
 }
 
-/* a subject matched as is: ASCII only, or valid UTF-8 in no other encoding
-   (1 and 2 of _orb_str_cr); *ascii tells which */
+static mrb_bool
+bytes_ascii(const char *p, mrb_int n)
+{
+  for (mrb_int i = 0; i < n; i++) {
+    if ((unsigned char)p[i] >= 0x80) return FALSE;
+  }
+  return TRUE;
+}
+
+#define ENC_BINARY 1
+
+/* a BINARY String, not one of an encoding core_ext tags, with ASCII bytes
+   only; the String remembers the answer */
+static mrb_bool
+binary_ascii(mrb_state *mrb, mrb_value v)
+{
+  struct RString *s = mrb_str_ptr(v);
+  if (RSTR_ENCODING(s) != ENC_BINARY || mrb_iv_defined(mrb, v, MRB_SYM(__encoding))) return FALSE;
+  if (RSTR_CODERANGE(s) == MRB_STR_CODERANGE_7BIT) return TRUE;
+  if (!bytes_ascii(RSTR_PTR(s), RSTR_LEN(s))) return FALSE;
+  RSTR_CODERANGE_SET(s, MRB_STR_CODERANGE_7BIT);
+  return TRUE;
+}
+
+/* a subject matched as is: ASCII only (BINARY too), or valid UTF-8 in no
+   other encoding (1 and 2 of _orb_str_cr); *ascii tells which */
 static mrb_bool
 fast_subject(mrb_state *mrb, mrb_value s, mrb_bool *ascii)
 {
   if (!mrb_string_p(s)) return FALSE;
   int cr = _orb_str_cr(mrb, s);
+  if (cr == 4) return *ascii = binary_ascii(mrb, s);
   if (cr != 1 && cr != 2) return FALSE;
   *ascii = cr == 1;
   return TRUE;
+}
+
+/* the pattern of re when it answers for the subject s, or NULL */
+static const mrb_regexp_pattern *
+fast_pair(mrb_state *mrb, mrb_value re, mrb_value s, mrb_bool *ascii)
+{
+  mrb_bool only_ascii;
+  const mrb_regexp_pattern *pat = fast_pattern(mrb, re, &only_ascii);
+  if (!pat || !fast_subject(mrb, s, ascii) || (only_ascii && !*ascii)) return NULL;
+  return pat;
 }
 
 /* Matches pat in s from 0, or at 0 only (here). 1 a match (caps filled, *ncaps its slots), 0
@@ -179,8 +218,8 @@ static mrb_value
 match_p(mrb_state *mrb, mrb_value re, mrb_value s, mrb_value self, int n)
 {
   mrb_bool ascii;
-  const mrb_regexp_pattern *pat = fast_pattern(mrb, re);
-  if (pat && fast_subject(mrb, s, &ascii)) {
+  const mrb_regexp_pattern *pat = fast_pair(mrb, re, s, &ascii);
+  if (pat) {
     int caps[RE_MAX_CAPTURES * 2 + 2], ncaps;
     int r = fast_match(pat, s, caps, &ncaps, FALSE);
     if (r >= 0) return mrb_bool_value(r);
@@ -193,8 +232,8 @@ static mrb_value
 match_set(mrb_state *mrb, mrb_value re, mrb_value s, mrb_value self, int n, int kind)
 {
   mrb_bool ascii;
-  const mrb_regexp_pattern *pat = fast_pattern(mrb, re);
-  if (pat && fast_subject(mrb, s, &ascii)) {
+  const mrb_regexp_pattern *pat = fast_pair(mrb, re, s, &ascii);
+  if (pat) {
     int caps[RE_MAX_CAPTURES * 2 + 2], ncaps;
     int r = fast_match(pat, s, caps, &ncaps, FALSE);
     if (r == 0) {
@@ -217,8 +256,8 @@ static mrb_value
 match_md(mrb_state *mrb, mrb_value re, mrb_value s, mrb_value self, int n)
 {
   mrb_bool ascii;
-  const mrb_regexp_pattern *pat = fast_pattern(mrb, re);
-  if (pat && fast_subject(mrb, s, &ascii)) {
+  const mrb_regexp_pattern *pat = fast_pair(mrb, re, s, &ascii);
+  if (pat) {
     int caps[RE_MAX_CAPTURES * 2 + 2], ncaps;
     int r = fast_match(pat, s, caps, &ncaps, FALSE);
     if (r == 0) {
@@ -249,8 +288,8 @@ rx_starts(mrb_state *mrb, mrb_value self)
   mrb_value s;
   mrb_bool ascii;
   if (!one_arg(mrb, &s)) return rx_slow(mrb, self, RX_STARTS);
-  const mrb_regexp_pattern *pat = fast_pattern(mrb, self);
-  if (pat && fast_subject(mrb, s, &ascii)) {
+  const mrb_regexp_pattern *pat = fast_pair(mrb, self, s, &ascii);
+  if (pat) {
     int caps[RE_MAX_CAPTURES * 2 + 2], ncaps;
     int r = fast_match(pat, s, caps, &ncaps, TRUE);
     if (r >= 0) {
@@ -316,8 +355,8 @@ str_match(mrb_state *mrb, mrb_value self)
 }
 
 /* the pending match of a MatchData made here whose strings are plain ones
-   (a subject in the default encoding, the Go MatchData's UTF-8), or NULL;
-   *len its slots */
+   (a subject in the default encoding, the Go MatchData's UTF-8, or BINARY),
+   or NULL; *len its slots */
 static const mrb_value *
 md_pending(mrb_state *mrb, mrb_value self, mrb_int *len)
 {
@@ -325,7 +364,9 @@ md_pending(mrb_state *mrb, mrb_value self, mrb_int *len)
   mrb_value ary = mrb_iv_get(mrb, self, MRB_SYM(__oruby_md));
   if (!mrb_array_p(ary) || RARRAY_LEN(ary) < 5) return NULL;
   const mrb_value *p = RARRAY_PTR(ary);
-  if (!mrb_string_p(p[2]) || RSTR_ENCODING(mrb_str_ptr(p[2])) != MRB_STR_ENCODING_DEFAULT) return NULL;
+  if (!mrb_string_p(p[2])) return NULL;
+  int enc = RSTR_ENCODING(mrb_str_ptr(p[2]));
+  if (enc != MRB_STR_ENCODING_DEFAULT && enc != ENC_BINARY) return NULL;
   *len = RARRAY_LEN(ary);
   return p;
 }
@@ -334,7 +375,9 @@ static mrb_value
 md_substr(mrb_state *mrb, mrb_value s, mrb_int b, mrb_int e)
 {
   if (b < 0 || e < b || e > RSTRING_LEN(s)) return mrb_undef_value();
-  return mrb_str_new(mrb, RSTRING_PTR(s) + b, e - b);
+  mrb_value sub = mrb_str_new(mrb, RSTRING_PTR(s) + b, e - b);
+  if (RSTR_ENCODING(mrb_str_ptr(s)) == ENC_BINARY) RSTR_ENCODING_SET(mrb_str_ptr(sub), ENC_BINARY);
+  return sub;
 }
 
 /* group i, nil, or undef for the Go method (an index from the end, out of
@@ -422,15 +465,6 @@ utf8_str(mrb_state *mrb, mrb_value s, mrb_bool *ascii)
   int cr = _orb_str_cr(mrb, s);
   if (cr != 1 && cr != 2) return FALSE;
   if (ascii) *ascii = cr == 1;
-  return TRUE;
-}
-
-static mrb_bool
-bytes_ascii(const char *p, mrb_int n)
-{
-  for (mrb_int i = 0; i < n; i++) {
-    if ((unsigned char)p[i] >= 0x80) return FALSE;
-  }
   return TRUE;
 }
 
@@ -594,8 +628,9 @@ subst(mrb_state *mrb, mrb_value self, mrb_bool all, int n)
   }
   else return rx_slow(mrb, self, n);
   mrb_value re = argv[0];
-  const mrb_regexp_pattern *pat = fast_pattern(mrb, re);
-  if (!pat || !utf8_str(mrb, self, NULL)) return rx_slow(mrb, self, n);
+  mrb_bool only_ascii, ascii;
+  const mrb_regexp_pattern *pat = fast_pattern(mrb, re, &only_ascii);
+  if (!pat || !utf8_str(mrb, self, &ascii) || (only_ascii && !ascii)) return rx_slow(mrb, self, n);
 
   mrb_value snap = snapshot(mrb, self);
   const char *p = RSTRING_PTR(snap);
@@ -682,9 +717,10 @@ str_scan(mrb_state *mrb, mrb_value self)
   mrb_callinfo *ci = mrb->c->ci;
   if (ci->kw || mrb_get_argc(mrb) != 1 || orb_regexp_global_timeout) return rx_slow(mrb, self, STR_SCAN);
   mrb_value re = mrb_get_argv(mrb)[0];
-  const mrb_regexp_pattern *pat = fast_pattern(mrb, re);
+  mrb_bool only_ascii, ascii;
+  const mrb_regexp_pattern *pat = fast_pattern(mrb, re, &only_ascii);
   /* (with named groups the Go method numbers the captures) */
-  if (!pat || pat->num_named || !utf8_str(mrb, self, NULL)) return rx_slow(mrb, self, STR_SCAN);
+  if (!pat || pat->num_named || !utf8_str(mrb, self, &ascii) || (only_ascii && !ascii)) return rx_slow(mrb, self, STR_SCAN);
   mrb_value blk = ci->blk ? mrb_obj_value(ci->blk) : mrb_nil_value();
 
   mrb_value snap = snapshot(mrb, self);
@@ -746,11 +782,13 @@ find_bytes(const char *p, mrb_int n, const char *t, mrb_int tn)
   return NULL;
 }
 
-/* split's pieces, as the Go method's push: with no limit an empty piece
-   waits for a non-empty one, so trailing ones are dropped */
+/* split's pieces, as the Go method's push: with no limit (or 0) an empty
+   piece waits for a non-empty one, so trailing ones are dropped. A piece of a
+   BINARY String is BINARY. */
 struct split_out {
   mrb_value ary;
   const char *p;
+  mrb_bool keep, binary;
   mrb_int empty;
   int ai;
 };
@@ -758,12 +796,16 @@ struct split_out {
 static void
 split_push(mrb_state *mrb, struct split_out *o, mrb_int beg, mrb_int n)
 {
-  if (n == 0) {
+  if (n == 0 && !o->keep) {
     o->empty++;
     return;
   }
-  for (; o->empty > 0; o->empty--) mrb_ary_push(mrb, o->ary, mrb_str_new(mrb, NULL, 0));
-  mrb_ary_push(mrb, o->ary, mrb_str_new(mrb, o->p + beg, n));
+  for (; o->empty >= 0; o->empty--) {
+    mrb_value piece = o->empty > 0 ? mrb_str_new(mrb, NULL, 0) : mrb_str_new(mrb, o->p + beg, n);
+    if (o->binary) RSTR_ENCODING_SET(mrb_str_ptr(piece), ENC_BINARY);
+    mrb_ary_push(mrb, o->ary, piece);
+  }
+  o->empty = 0;
   mrb_gc_arena_restore(mrb, o->ai); /* (the Array holds them) */
 }
 
@@ -772,8 +814,21 @@ str_split(mrb_state *mrb, mrb_value self)
 {
   mrb_callinfo *ci = mrb->c->ci;
   mrb_int argc = mrb_get_argc(mrb);
-  mrb_bool ascii;
-  if (ci->kw || ci->blk || argc > 1 || !utf8_str(mrb, self, &ascii)) return rx_slow(mrb, self, STR_SPLIT);
+  mrb_bool ascii, only_ascii;
+  mrb_bool binary = binary_ascii(mrb, self);
+  if (ci->kw || ci->blk || argc > 2) return rx_slow(mrb, self, STR_SPLIT);
+  if (binary) ascii = TRUE;
+  else if (!utf8_str(mrb, self, &ascii)) return rx_slow(mrb, self, STR_SPLIT);
+  /* left: the pieces still to split off, the rest being the last; negative
+     no limit, but trailing empty pieces stay */
+  mrb_int left = 0;
+  if (argc == 2) {
+    if (!mrb_integer_p(mrb_get_argv(mrb)[1])) return rx_slow(mrb, self, STR_SPLIT);
+    left = mrb_integer(mrb_get_argv(mrb)[1]);
+    if (left == 1 || left != (int)left) return rx_slow(mrb, self, STR_SPLIT);
+    if (left > 0) left--;
+  }
+  const mrb_bool limited = left > 0, keep = left != 0;
   enum { AWK, STRING, REGEXP } mode = AWK;
   const mrb_regexp_pattern *pat = NULL;
   mrb_value sep = mrb_nil_value();
@@ -783,19 +838,19 @@ str_split(mrb_state *mrb, mrb_value self)
   else {
     sep = mrb_get_argv(mrb)[0];
     if (mrb_string_p(sep)) {
-      if (!utf8_str(mrb, sep, NULL) || RSTRING_LEN(sep) == 0) return rx_slow(mrb, self, STR_SPLIT);
+      if (!(binary_ascii(mrb, sep) || (utf8_str(mrb, sep, &only_ascii) && (only_ascii || !binary))) || RSTRING_LEN(sep) == 0) return rx_slow(mrb, self, STR_SPLIT);
       if (!(RSTRING_LEN(sep) == 1 && RSTRING_PTR(sep)[0] == ' ')) mode = STRING;
     }
     else {
-      pat = fast_pattern(mrb, sep);
-      if (!pat || pat->num_named || orb_regexp_global_timeout) return rx_slow(mrb, self, STR_SPLIT);
+      pat = fast_pattern(mrb, sep, &only_ascii);
+      if (!pat || (only_ascii && !ascii) || pat->num_named || orb_regexp_global_timeout) return rx_slow(mrb, self, STR_SPLIT);
       mode = REGEXP;
     }
   }
 
   const char *s = RSTRING_PTR(self);
   mrb_int len = RSTRING_LEN(self), beg = 0;
-  struct split_out o = { mrb_ary_new(mrb), s, 0, 0 };
+  struct split_out o = { mrb_ary_new(mrb), s, keep, binary, 0, 0 };
   o.ai = mrb_gc_arena_save(mrb);
   if (mode == AWK) {
     mrb_bool skip = TRUE;
@@ -807,12 +862,17 @@ str_split(mrb_state *mrb, mrb_value self)
       mrb_bool space = n == 1 && (c == ' ' || (c >= '\t' && c <= '\r'));
       if (skip) {
         if (space) beg = i;
-        else { end = i; skip = FALSE; }
+        else {
+          end = i;
+          skip = FALSE;
+          if (limited && left == 0) break;
+        }
       }
       else if (space) {
         split_push(mrb, &o, beg, end - beg);
         skip = TRUE;
         beg = i;
+        left--;
       }
       else end = i;
     }
@@ -831,6 +891,7 @@ str_split(mrb_state *mrb, mrb_value self)
       split_push(mrb, &o, beg, at - s - beg);
       i = at - s + tn;
       beg = i;
+      if (limited && --left == 0) break;
     }
   }
   else {
@@ -863,9 +924,10 @@ str_split(mrb_state *mrb, mrb_value self)
         if (caps[2 * g] < 0) continue;
         split_push(mrb, &o, caps[2 * g], caps[2 * g + 1] - caps[2 * g]);
       }
+      if (limited && --left == 0) break;
     }
   }
-  if (len > 0 && len > beg) split_push(mrb, &o, beg, len - beg);
+  if (len > 0 && (keep || len > beg)) split_push(mrb, &o, beg, len - beg);
   return o.ary;
 }
 

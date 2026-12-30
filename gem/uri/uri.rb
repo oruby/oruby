@@ -681,8 +681,100 @@ module URI
       [oth, self]
     end
 
-    def find_proxy(env = ENV)
-      nil
+    # the release's uri/generic.rb, as is use_proxy?
+    def find_proxy(env=ENV)
+      raise BadURIError, "relative URI: #{self}" if self.relative?
+      name = self.scheme.downcase + '_proxy'
+      proxy_uri = nil
+      if name == 'http_proxy' && env.include?('REQUEST_METHOD') # CGI?
+        # HTTP_PROXY conflicts with *_proxy for proxy settings and
+        # HTTP_* for header information in CGI.
+        # So it should be careful to use it.
+        pairs = env.reject {|k, v| /\Ahttp_proxy\z/i !~ k }
+        case pairs.length
+        when 0 # no proxy setting anyway.
+          proxy_uri = nil
+        when 1
+          k, _ = pairs.shift
+          if k == 'http_proxy' && env[k.upcase] == nil
+            # http_proxy is safe to use because ENV is case sensitive.
+            proxy_uri = env[name]
+          else
+            proxy_uri = nil
+          end
+        else # http_proxy is safe to use because ENV is case sensitive.
+          proxy_uri = env.to_hash[name]
+        end
+        if !proxy_uri
+          # Use CGI_HTTP_PROXY.  cf. libwww-perl.
+          proxy_uri = env["CGI_#{name.upcase}"]
+        end
+      elsif name == 'http_proxy'
+        unless proxy_uri = env[name]
+          if proxy_uri = env[name.upcase]
+            warn 'The environment variable HTTP_PROXY is discouraged.  Please use http_proxy instead.', uplevel: 1
+          end
+        end
+      else
+        proxy_uri = env[name] || env[name.upcase]
+      end
+
+      if proxy_uri.nil? || proxy_uri.empty?
+        return nil
+      end
+
+      if self.hostname
+        begin
+          require "socket"
+          addr = IPSocket.getaddress(self.hostname)
+          return nil if /\A127\.|\A::1\z/ =~ addr
+        rescue SocketError
+        end
+      end
+
+      name = 'no_proxy'
+      if no_proxy = env[name] || env[name.upcase]
+        return nil unless URI::Generic.use_proxy?(self.hostname, addr, self.port, no_proxy)
+      end
+      URI.parse(proxy_uri)
+    end
+
+    def self.use_proxy?(hostname, addr, port, no_proxy) # :nodoc:
+      hostname = hostname.downcase
+      dothostname = ".#{hostname}"
+      no_proxy.split(/[,\s]+/).each {|entry|
+        next if entry.empty?
+        # Bracketed IPv6: [addr] or [addr]:port
+        if entry =~ /\A\[([^\]]+)\](?::(\d+))?\z/
+          p_port = $2  # read $2 before sub() clobbers global match variables
+          p_host = $1.sub(/%.*\z/, '')  # strip zone ID (e.g. [::1%eth0] -> ::1)
+        # Bare IPv6: address contains more than one colon (e.g. 2001:db8::1 or 2001:db8::/32)
+        elsif entry.count(':') > 1
+          p_host = entry.sub(/%.*\z/, '')  # strip zone ID (e.g. ::1%eth0 -> ::1)
+          p_port = nil
+        # IPv4 or hostname with optional port (trailing colon treated as no port)
+        elsif entry =~ /\A([^:]+)(?::(\d+)?)?\z/
+          p_host = $1
+          p_port = ($2 && !$2.empty?) ? $2 : nil
+        else
+          next
+        end
+        if !p_port || port == p_port.to_i
+          if p_host.start_with?('.')
+            return false if hostname.end_with?(p_host.downcase)
+          else
+            return false if dothostname.end_with?(".#{p_host.downcase}")
+          end
+          if addr
+            begin
+              require "ipaddr"
+              return false if IPAddr.new(p_host).include?(addr)
+            rescue IPAddr::InvalidAddressError
+            end
+          end
+        end
+      }
+      true
     end
   end
 

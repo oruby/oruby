@@ -1271,16 +1271,17 @@ func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs [
 			r.add(s[0], e[0], func(*rewriter) string { return replacement })
 		case C.ORB_LITERAL_ENCODING:
 			// MRI tags a literal with its source encoding; \u escapes make it
-			// UTF-8, which is oruby's default already
+			// UTF-8, which is oruby's default already. Not
+			// #force_encoding: -w would warn of a change to the literal
 			switch {
 			case rc.flags&1 != 0:
 			case rc.flags&2 != 0:
-				r.addAfter(s[0], e[0], func(*rewriter) string { return ".force_encoding(::Encoding::BINARY)" })
+				r.addAfter(s[0], e[0], func(*rewriter) string { return ".__oruby_tag_literal(::Encoding::BINARY)" })
 			case rc.flags&4 != 0:
 				r.addWrap(s[0], e[0], func(*rewriter) string { return "::Kernel.__oruby_dstr_enc(" },
 					func(*rewriter) string { return `, ::Encoding.find("` + encName + `"))` })
 			default:
-				r.addAfter(s[0], e[0], func(*rewriter) string { return `.force_encoding(::Encoding.find("` + encName + `"))` })
+				r.addAfter(s[0], e[0], func(*rewriter) string { return `.__oruby_tag_literal(::Encoding.find("` + encName + `"))` })
 			}
 		case C.ORB_SOURCE_ENCODING:
 			if encName != "" && encName != "UTF-8" {

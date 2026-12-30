@@ -163,6 +163,10 @@ func MrbSetInstanceTT(c RClass, tt Type) {
 }
 func StrBinary(s Value) bool  { return oruby.StrBinary(s) }
 func StrEncoded(s Value) bool { return oruby.StrBinary(s) }
+
+// StrPlainBinary reports whether s is known, without asking Ruby, to be in
+// BINARY (ASCII-8BIT); never here, where another encoding has the same flag
+func StrPlainBinary(Value) bool { return false }
 func StrByteIndex(mrb *MrbState, v Value, pos int) (int, bool, bool) {
 	if !v.IsString() || mrb.StrCoderange(v) != StrASCII {
 		return 0, false, false

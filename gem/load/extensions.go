@@ -36,32 +36,6 @@ var bundleGemLibs = map[string]struct{ gem, src string }{
 	"yaml": {"psych", "require 'psych'\nYAML = Psych unless defined?(YAML)\n"},
 }
 
-// goGemFollows are the Go gems that work only with another Go gem: oruby's
-// Net::HTTP does TLS with the Go openssl's objects. With the other gem from
-// elsewhere (the openssl gem's C extension), require loads MRI's library of
-// the feature (lib/oruby: net-http, net-protocol)
-var goGemFollows = map[string]string{
-	"net/http":     "openssl",
-	"net/https":    "openssl",
-	"net/protocol": "openssl",
-}
-
-// followsGoGem reports whether feature, a goGemFollows entry, is the Go
-// gem: one of its Go gem's features is loaded, or the Go gem lib is, or lib
-// is not loaded yet and the bundle's gem does not win (bundleWins)
-func followsGoGem(mrb *oruby.MrbState, feature, lib string) bool {
-	if mrb.GemGroupInitialized(feature) || mrb.GemGroupInitialized(lib) {
-		return true
-	}
-	if mrb.ObjectClass().ConstDefinedAt(lib2const[lib]) {
-		return false // loaded, not from Go
-	}
-	return !bundleWins(mrb, lib)
-}
-
-// lib2const names the module a goGemFollows library defines
-var lib2const = map[string]string{"openssl": "OpenSSL"}
-
 // extensionsConfig is the extensions section of the app's oruby.yml
 type extensionsConfig struct {
 	Mode string   `yaml:"mode"`

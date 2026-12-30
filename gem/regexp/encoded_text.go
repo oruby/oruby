@@ -286,6 +286,9 @@ func quoteJapaneseRegexp(s, enc string) string {
 
 func regexpSubjectEncoding(mrb *rt.MrbState, v rt.Value) string {
 	if v.IsString() && rt.StrEncoded(v) {
+		if rt.StrPlainBinary(v) {
+			return "ASCII-8BIT"
+		}
 		name := encName(mrb, strEnc(mrb, v))
 		if name != "UTF-8" {
 			return name

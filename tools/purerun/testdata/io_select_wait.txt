@@ -1,0 +1,21 @@
+nil
+[[:r], [], []]
+"x"
+[[:r], [], []]
+true
+"yz"
+nil
+[[:server], [], []]
+true
+"hello"
+true
+[[:r], [], []]
+""
+nil
+nil
+[[:r2], [], []]
+"stop"
+true
+[[:r3], [], []]
+"abcdefghijklmnopqrstuvwxyzabcdefghijklmn"
+"abcdefghijklmnopqrstuvwxyzabcdefghijklmn"

@@ -65,6 +65,21 @@ type options struct {
 	xflag       bool
 	xdir        string
 	chdirs      []string
+	warnCats    [][2]string // -W:category and -W:no-category: name, "true" or ""
+}
+
+// warnCategory takes the argument of a -W that names a category
+func (o *options) warnCategory(s string) bool {
+	cat, ok := strings.CutPrefix(s, ":")
+	if !ok {
+		return false
+	}
+	on := "true"
+	if name, no := strings.CutPrefix(cat, "no-"); no {
+		cat, on = name, ""
+	}
+	o.warnCats = append(o.warnCats, [2]string{cat, on})
+	return true
 }
 
 func newOptions() *options {
@@ -147,7 +162,9 @@ func (o *options) parse(args []string) ([]string, error) {
 				case "2":
 					o.verbose = 2
 				default:
-					return nil, fmt.Errorf("invalid option -W%s", s)
+					if !o.warnCategory(s) {
+						return nil, fmt.Errorf("invalid option -W%s", s)
+					}
 				}
 				break cluster
 			case 'e':
@@ -283,7 +300,9 @@ func (o *options) parseShebang(line []byte) error {
 				case "1":
 					o.verbose = 1
 				default:
-					return fmt.Errorf("invalid option -W%s", s)
+					if !o.warnCategory(s) {
+						return fmt.Errorf("invalid option -W%s", s)
+					}
 				}
 				break cluster
 			case 'I':
@@ -718,6 +737,10 @@ func run() int {
 	mrb.GVSet(mrb.Intern("$VERBOSE"), verboseVal)
 	mrb.GVSet(mrb.Intern("$-v"), verboseVal)
 	mrb.GVSet(mrb.Intern("$-w"), verboseVal)
+	for _, c := range o.warnCats {
+		// one this Ruby does not know is no error, as in MRI
+		_, _ = mrb.Funcall(mrb.ModuleGet("Warning").Value(), "[]=", mrb.SymbolValue(mrb.Intern(c[0])), mrb.BoolValue(c[1] != ""))
+	}
 
 	mrb.SetGV("$-a", o.dashA)
 	mrb.SetGV("$-l", o.dashL)

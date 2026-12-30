@@ -7,18 +7,22 @@ import rt "github.com/oruby/oruby/rt"
 // markNative gives self, a Regexp of r, the hidden ivar __oruby_rx that the
 // C front ends (gem/regexp/full/native_fast.c) match with: the native
 // pattern, when matching it as is answers what the Go methods would. That is
-// a regexp of the native engine with no timeout of its own, no /n, no
+// a regexp of the native engine with no timeout of its own, no
 // source rewritten for a legacy encoding, and no fixed encoding but UTF-8
 // (an ASCII source is US-ASCII, which matchEncoding treats as UTF-8 here);
-// any other has the ivar removed. The pattern lives as long as r, which self
+// any other has the ivar removed. A /n regexp answers for ASCII only subjects
+// this way (it warns about others): the pointer's low bit says so. The pattern lives as long as r, which self
 // holds.
 func markNative(mrb *rt.MrbState, self rt.Value, r *Regexp) {
 	key := mrb.Intern("__oruby_rx")
 	var p uintptr
 	if ne, ok := r.engine.(NativeEngine); ok && nativeInstall != nil &&
-		r.timeout == 0 && r.pattern == "" && r.options&NoEncoding == 0 &&
+		r.timeout == 0 && r.pattern == "" &&
 		(r.enc == "" || r.enc == "UTF-8" || r.enc == "US-ASCII" && r.options&FixedEncoding == 0) {
 		p = ne.NativePattern()
+		if p != 0 && r.options&NoEncoding != 0 {
+			p |= 1
+		}
 	}
 	if p == 0 {
 		if !mrb.IVGet(self, key).IsNil() {
@@ -88,8 +92,8 @@ const (
 // its Go MatchData, from the pending match in its hidden ivar __oruby_md:
 // [kind, regexp, subject, begin0, end0, begin1, ...], the subject a copy
 // taken at the match. It is the one the Go method would have made:
-// String#=~ and Regexp#=~ / #match give it the subject's encoding, === UTF-8
-// (matchEncoding's answer for such a subject). nil for any other object.
+// each gives it the subject's encoding, but === UTF-8 for one that is not
+// BINARY (matchEncoding's answer for such a subject). nil for any other object.
 func materializeMatch(mrb *rt.MrbState, md rt.Value) *MatchData {
 	if !md.IsData() {
 		return nil
@@ -112,6 +116,9 @@ func materializeMatch(mrb *rt.MrbState, md rt.Value) *MatchData {
 	switch kind {
 	case pendingRxEqq:
 		m.enc = "UTF-8"
+		if rt.StrEncoded(str) {
+			m.enc = encName(mrb, strEnc(mrb, str))
+		}
 	case pendingRxEqTilde:
 		m.enc = matchDataEnc(mrb, str, "UTF-8")
 	default:

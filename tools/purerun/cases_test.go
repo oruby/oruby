@@ -17,7 +17,9 @@ import (
 
 // TestCases runs each testdata/NAME.rb (after _prelude.rb) and compares the
 // lines it prints, "label => value", with Ruby 4.1's in NAME.txt. The labels
-// in accepted.txt may differ: methods left out on purpose, mostly.
+// in accepted.txt may differ: methods left out on purpose, mostly. The other
+// lines have to be the same ones in the same order, but for those accepted.txt
+// has as NAME and Ruby's line.
 //
 // Ruby's own output, for a new or changed file:
 //
@@ -73,21 +75,38 @@ func TestCases(t *testing.T) {
 			if err := cmd.Wait(); err != nil {
 				t.Errorf("%v\n%s", err, errs.Bytes())
 			}
-			got := map[string]string{}
+			got, gotPlain, wantPlain := map[string]string{}, []string{}, []string{}
 			for _, l := range strings.Split(strings.ReplaceAll(out.String(), "\r\n", "\n"), "\n") {
 				if k, v, ok := strings.Cut(l, " => \""); ok {
 					got[k] = v
+				} else {
+					gotPlain = append(gotPlain, l)
 				}
 			}
 			for _, l := range strings.Split(string(read(name+".txt")), "\n") {
 				k, want, ok := strings.Cut(l, " => \"")
-				if !ok || accepted[name+" "+k] {
+				if !ok {
+					wantPlain = append(wantPlain, l)
+					continue
+				}
+				if accepted[name+" "+k] {
 					continue
 				}
 				if v, ok := got[k]; !ok {
 					t.Errorf("%s: no result", k)
 				} else if v != want {
 					t.Errorf("%s\n got %s\nwant %s", k, v, want)
+				}
+			}
+			for i := range max(len(gotPlain), len(wantPlain)) {
+				at := func(lines []string) string {
+					if i < len(lines) {
+						return lines[i]
+					}
+					return "(no line)"
+				}
+				if g, w := at(gotPlain), at(wantPlain); g != w && !accepted[name+" "+w] {
+					t.Errorf("line %d outside the labels\n got %s\nwant %s", i+1, g, w)
 				}
 			}
 		})

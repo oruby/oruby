@@ -830,6 +830,26 @@ static mrb_bool enc_plain_same(mrb_state *mrb, mrb_value a, mrb_value b) {
   return mrb_nil_p(mrb_iv_get(mrb, a, sym)) && mrb_nil_p(mrb_iv_get(mrb, b, sym));
 }
 
+mrb_value _orb_fstring(mrb_state *mrb, mrb_value str); /* go-fast.c */
+
+/* strings of UTF-8, US-ASCII or BINARY, either of them ASCII only */
+static mrb_bool enc_plain_ascii(mrb_state *mrb, mrb_value a, mrb_value b) {
+  mrb_sym sym = MRB_SYM(__encoding);
+  if (mrb_iv_defined(mrb, a, sym) || mrb_iv_defined(mrb, b, sym)) return FALSE;
+  mrb_value v[2] = {b, a};
+  for (int k = 0; k < 2; k++) {
+    struct RString *s = mrb_str_ptr(v[k]);
+    if (RSTR_CODERANGE(s) == MRB_STR_CODERANGE_7BIT) return TRUE;
+    const unsigned char *p = (const unsigned char *)RSTR_PTR(s);
+    mrb_int i = 0, n = RSTR_LEN(s);
+    while (i < n && p[i] < 0x80) i++;
+    if (i < n) continue;
+    RSTR_CODERANGE_SET(s, MRB_STR_CODERANGE_7BIT);
+    return TRUE;
+  }
+  return FALSE;
+}
+
 static mrb_value enc_cat_call(mrb_state *mrb, mrb_value self, int i) {
   mrb_int argc = mrb_get_argc(mrb);
   const mrb_value *argv = mrb_get_argv(mrb);
@@ -893,6 +913,8 @@ static mrb_value enc_chk_call(mrb_state *mrb, mrb_value self, int i) {
   for (mrb_int k = arg < 0 ? 0 : arg; k < argc && (arg < 0 || k == arg); k++) {
     mrb_value a = mrb_get_argv(mrb)[k];  /* the stack may move under a call */
     if (!mrb_string_p(a) || enc_plain_same(mrb, self, a)) continue;
+    /* UTF-8 and BINARY, one of them ASCII only: compatible */
+    if (mode != ENC_CHK_RESULT && mode != ENC_CHK_SELF && enc_plain_ascii(mrb, self, a)) continue;
     if (mode == ENC_CHK_NIL) {
       mrb_value e = mrb_funcall_id(mrb, mrb_obj_value(mrb_class_get_id(mrb, MRB_SYM(Encoding))), MRB_SYM_Q(compatible), 2, self, a);
       if (mrb_nil_p(e)) return mrb_nil_value();
@@ -2210,6 +2232,10 @@ static mrb_value method_params_m(mrb_state *mrb, mrb_value self) {
   }
   const mrb_irep *irep = p->body.irep;
   if (irep && irep_core_p(mrb, irep) && irep->ilen >= 4 && irep->iseq[0] == OP_ENTER) {
+    /* MRI has much of socket in Ruby: net/http looks for open_timeout: in
+       Socket.tcp's parameters */
+    const char *f = mrb_debug_get_filename(mrb, irep, 0);
+    if (f && strcmp(f, "<internal:socket.rb>") == 0) return orb_params(mrb, procv, 1);
     return core_params(mrb, PEEK_W(irep->iseq + 1));
   }
   return orb_params(mrb, procv, 1);
@@ -4382,6 +4408,8 @@ static mrb_value literal_freeze_m(mrb_state *mrb, mrb_value self) {
   if (MRB_METHOD_CFUNC_P(method) && MRB_METHOD_CFUNC(method) == mrb_obj_freeze &&
       MRB_METHOD_VISIBILITY(method) == MRB_METHOD_PUBLIC_FL &&
       mrb_respond_to(mrb, self, MRB_SYM(__oruby_fstring))) {
+    mrb_value f = mrb_string_p(str) ? _orb_fstring(mrb, str) : mrb_undef_value();
+    if (!mrb_undef_p(f)) return f;
     return mrb_funcall_id(mrb, self, MRB_SYM(__oruby_fstring), 1, str);
   }
   /* Dispatch from the original lexical scope when freeze has changed. */

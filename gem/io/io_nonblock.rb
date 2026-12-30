@@ -126,14 +126,18 @@ class IO
     if $__oruby_fiber_sched && (s = Fiber.__oruby_sched)
       return __oruby_sched_wait_event(s, READABLE, timeout) ? self : nil
     end
-    IO.select([self], nil, nil, timeout) ? self : nil
+    ready = __oruby_wait_one(false, timeout)
+    ready = IO.select([self], nil, nil, timeout) if nil.equal?(ready)
+    ready ? self : nil
   end
 
   def wait_writable(timeout = nil)
     if $__oruby_fiber_sched && (s = Fiber.__oruby_sched)
       return __oruby_sched_wait_event(s, WRITABLE, timeout) ? self : nil
     end
-    IO.select(nil, [self], nil, timeout) ? self : nil
+    ready = __oruby_wait_one(true, timeout)
+    ready = IO.select(nil, [self], nil, timeout) if nil.equal?(ready)
+    ready ? self : nil
   end
 
   # the events of mask a non-blocking fiber's scheduler reports for self

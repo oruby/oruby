@@ -440,7 +440,7 @@ class Array
   alias __orig_fetch fetch
   def fetch(idx, *rest, &block)
     raise ArgumentError, "wrong number of arguments (given #{1 + rest.size}, expected 1..2)" if rest.size > 1
-    warn "warning: block supersedes default value argument" if !rest.empty? && block
+    ::Kernel.__oruby_warn_here("block supersedes default value argument") if block && !rest.empty?
     orig_idx = idx
     c_idx = Array.__coerce_to_int(idx)
     len = self.length
@@ -1252,7 +1252,7 @@ class Array
       raise ArgumentError, "array size too big" if size > 100_000_000
       self.clear
       if block_given?
-        warn "warning: block supersedes default value argument"
+        ::Kernel.__oruby_warn_here("block supersedes default value argument")
         size.times { |i| self << yield(i) }
       else
         size.times { self << default_obj }

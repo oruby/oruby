@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -601,7 +600,7 @@ func initOpenSSLKDFX509PKey(mrb *rt.MrbState, mod, osslErr, kdfMod, kdfErr, pkey
 		}
 		rb.Set(mrb, self, &x509ReqData{
 			version: parsed.Version,
-			subject: x509NameFromPKIX(parsed.Subject),
+			subject: parseRawName(parsed.RawSubject),
 			pubKey:  parsed.PublicKey,
 			rawDER:  parsed.Raw,
 			parsed:  parsed,
@@ -798,7 +797,7 @@ func initOpenSSLKDFX509PKey(mrb *rt.MrbState, mod, osslErr, kdfMod, kdfErr, pkey
 		}
 		rb.Set(mrb, self, &x509CRLData{
 			version:    1,
-			issuer:     x509NameFromPKIX(parsed.Issuer),
+			issuer:     parseRawName(parsed.RawIssuer),
 			lastUpdate: parsed.ThisUpdate,
 			nextUpdate: parsed.NextUpdate,
 			revoked:    rev,
@@ -963,24 +962,4 @@ func initOpenSSLKDFX509PKey(mrb *rt.MrbState, mod, osslErr, kdfMod, kdfErr, pkey
 		return mrb.StrNew(string(pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: c.rawDER})))
 	}, mrb.ArgsNone())
 	crlCls.DefineAlias("to_s", "to_pem")
-}
-
-func x509NameFromPKIX(pn pkix.Name) *x509Name {
-	n := &x509Name{}
-	for _, tv := range pn.Names {
-		key := tv.Type.String()
-		for k, info := range x509NameOIDs {
-			if info.oid.Equal(tv.Type) && len(k) <= 4 {
-				key = k
-				break
-			}
-		}
-		n.entries = append(n.entries, x509NameEntry{
-			key:      key,
-			val:      fmt.Sprint(tv.Value),
-			asn1Type: asn1UTF8String,
-			oid:      tv.Type,
-		})
-	}
-	return n
 }

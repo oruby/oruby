@@ -152,6 +152,9 @@ func (mrb *MrbState) initArrayExt() {
 		def, hasDef := nilValue, len(args) == 2
 		if hasDef {
 			def = args[1]
+			if !mrb.GetArgsBlock().IsNil() && !mrb.warnBlockSupersedes() {
+				return nilValue
+			}
 		}
 		v, err := fetch(mrb, self, args[0], def, hasDef, mrb.GetArgsBlock())
 		if err != nil {

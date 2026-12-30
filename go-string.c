@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <math.h>
 #include "go-mrb.h"
+#include "oruby-vm-compat.h"
 
 /* ---- UTF-8 & encoding helpers ---- */
 
@@ -105,6 +106,9 @@ static void str_raise_compat_err(mrb_state *mrb, mrb_value a, mrb_value b) {
    Fast path: same internal binary flag & @__encoding tag -> returns nil (no change needed). */
 static mrb_value str_check_compat(mrb_state *mrb, mrb_value a, mrb_value b) {
   if (str_enc_fast_same(mrb, a, b)) return mrb_nil_value();
+  /* UTF-8 with BINARY, b ASCII only: the result is in a's encoding */
+  if (!(mrb_basic_ptr(a)->flags & MRB_FL_HAS_GIV) && !(mrb_basic_ptr(b)->flags & MRB_FL_HAS_GIV) &&
+      str_is_ascii_only((const uint8_t*)RSTRING_PTR(b), RSTRING_LEN(b))) return mrb_nil_value();
   mrb_value enc_cls = mrb_obj_value(mrb_class_get(mrb, "Encoding"));
   mrb_value c = mrb_funcall_id(mrb, enc_cls, mrb_intern_lit(mrb, "compatible?"), 2, a, b);
   if (mrb_nil_p(c)) {
@@ -908,10 +912,10 @@ static mrb_value str_strip_impl(mrb_state *mrb, mrb_value self, mrb_bool left, m
     if (left) while (beg < end && unit_ws(p + beg, uw, be)) beg += uw;
     if (right) while (end > beg && unit_ws(p + end - uw, uw, be)) end -= uw;
   } else if (argc == 0) {
+    mrb_bool utf8 = !single_byte && mrb_nil_p(mrb_iv_get(mrb, self, MRB_SYM(__encoding)));
     if (left) {
       while (beg < end && is_ascii_ws(p[beg], TRUE)) beg++;
-      /* MRI: lstrip! raises ArgumentError if first non-space byte is invalid UTF-8 */
-      if (bang && !right && !single_byte && beg < end && p[beg] >= 0x80) {
+      if (utf8 && beg < end && p[beg] >= 0x80) {
         uint32_t cp;
         if (utf8_decode_one(p + beg, end - beg, &cp) < 0) {
           mrb_raise(mrb, E_ARGUMENT_ERROR, "invalid byte sequence in UTF-8");
@@ -919,19 +923,18 @@ static mrb_value str_strip_impl(mrb_state *mrb, mrb_value self, mrb_bool left, m
       }
     }
     if (right) {
-      while (end > beg && is_ascii_ws(p[end - 1], TRUE)) end--;
-      /* MRI: rstrip! raises Encoding::CompatibilityError if last non-space byte ends an invalid UTF-8 char */
-      if (bang && !left && !single_byte && end > beg && p[end - 1] >= 0x80) {
-        mrb_int start = end - 1;
-        while (start > beg && (p[start] & 0xC0) == 0x80 && (end - start) < 4) start--;
+      /* a String broken anywhere, as MRI's rstrip_offset */
+      for (mrb_int i = beg; utf8 && i < end;) {
         uint32_t cp;
-        int n = utf8_decode_one(p + start, end - start, &cp);
-        if (n < 0 || start + n != end) {
+        int n = p[i] < 0x80 ? 1 : utf8_decode_one(p + i, end - i, &cp);
+        if (n < 0) {
           mrb_value enc_cls = mrb_obj_value(mrb_class_get(mrb, "Encoding"));
           struct RClass *compat_err = mrb_class_get_under(mrb, mrb_class_ptr(enc_cls), "CompatibilityError");
           mrb_raise(mrb, compat_err, "invalid byte sequence in UTF-8");
         }
+        i += n;
       }
+      while (end > beg && is_ascii_ws(p[end - 1], TRUE)) end--;
     }
   } else {
     cset_group_t g;
@@ -984,9 +987,25 @@ static mrb_value str_strip_bang_m(mrb_state *mrb, mrb_value self) { return str_s
 
 /* ---- String#<< & String#concat ---- */
 
+/* a UTF-8 and a BINARY String without another encoding's tag: ASCII bytes
+   appended to one that has some leave its encoding as it is. Decided from arg
+   alone: a body read in pieces must not be scanned whole for each */
+static mrb_bool str_append_keeps_enc(mrb_state *mrb, mrb_value self, mrb_value arg) {
+  if (RSTRING_LEN(self) == 0 || !mrb_nil_p(mrb_iv_get(mrb, self, MRB_SYM(__encoding))) ||
+      !mrb_nil_p(mrb_iv_get(mrb, arg, MRB_SYM(__encoding)))) return FALSE;
+  const char *p = RSTRING_PTR(arg), *e = p + RSTRING_LEN(arg);
+  for (; e - p >= 8; p += 8) {
+    uint64_t w;
+    memcpy(&w, p, 8);
+    if (w & UINT64_C(0x8080808080808080)) return FALSE;
+  }
+  for (; p < e; p++) if (*p & 0x80) return FALSE;
+  return TRUE;
+}
+
 static void str_append_one(mrb_state *mrb, mrb_value self, mrb_value arg) {
   if (mrb_string_p(arg)) {
-    if (str_enc_fast_same(mrb, self, arg)) {
+    if (str_enc_fast_same(mrb, self, arg) || str_append_keeps_enc(mrb, self, arg)) {
       mrb_str_cat(mrb, self, RSTRING_PTR(arg), RSTRING_LEN(arg));
       return;
     }
@@ -1043,6 +1062,16 @@ static void str_append_one(mrb_state *mrb, mrb_value self, mrb_value arg) {
   /* Non-String, non-Integer: implicit #to_str */
   mrb_value s = str_implicit_to_str(mrb, arg);
   str_append_one(mrb, self, s);
+}
+
+/* force_encoding for a literal just made (prism.go): not the change that a
+   chilled String warns of */
+static mrb_value str_tag_literal_m(mrb_state *mrb, mrb_value self) {
+  uint32_t chilled = mrb_basic_ptr(self)->flags & ORUBY_STRING_CHILLED;
+  mrb_basic_ptr(self)->flags &= ~ORUBY_STRING_CHILLED;
+  mrb_funcall_id(mrb, self, MRB_SYM(force_encoding), 1, mrb_get_arg1(mrb));
+  mrb_basic_ptr(self)->flags |= chilled;
+  return self;
 }
 
 static mrb_value str_lshift_m(mrb_state *mrb, mrb_value self) {
@@ -1234,6 +1263,7 @@ void _orb_string_install(mrb_state *mrb) {
   mrb_define_method(mrb, sc, "tr!", str_tr_bang_m, MRB_ARGS_ANY());
   mrb_define_method(mrb, sc, "tr_s", str_tr_s_m, MRB_ARGS_REQ(2));
   mrb_define_method(mrb, sc, "tr_s!", str_tr_s_bang_m, MRB_ARGS_REQ(2));
+  mrb_define_method(mrb, sc, "__oruby_tag_literal", str_tag_literal_m, MRB_ARGS_REQ(1));
   mrb_define_method(mrb, sc, "lstrip", str_lstrip_m, MRB_ARGS_ANY());
   mrb_define_method(mrb, sc, "lstrip!", str_lstrip_bang_m, MRB_ARGS_ANY());
   mrb_define_method(mrb, sc, "rstrip", str_rstrip_m, MRB_ARGS_ANY());

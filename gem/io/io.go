@@ -54,14 +54,13 @@ func init() {
 				return pair
 			}
 			elems := rt.RArraySlice(pair)
-			defer func() {
-				if len(elems) >= 2 {
-					_, _ = rt.Funcall(mrb, elems[0], "close")
-					_, _ = rt.Funcall(mrb, elems[1], "close")
-					rt.ClearExc(mrb)
-				}
-			}()
 			res, err := rt.YieldArgv(mrb, blk.Value(), elems)
+			// closed before the block's exception is raised: a close clears
+			// what is pending
+			for _, e := range elems {
+				_, _ = rt.Funcall(mrb, e, "close")
+			}
+			rt.ClearExc(mrb)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -453,6 +452,9 @@ func ioInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	mrb.DataSetInterface(self, ioObject)
 	InitTextMode(mrb, self, ioObject, mode, opt)
+	for _, o := range []rt.Value{mode, opt, mrb.KeywordArgsValue()} {
+		InitAutoclose(mrb, self, o)
+	}
 	return self
 }
 
@@ -476,6 +478,9 @@ func ioNew(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	mrb.SetIV(self, "@mode", mode)
 	mrb.SetIV(self, "@opt", opt)
 	InitTextMode(mrb, ret, ioObject, mode, opt)
+	for _, o := range []rt.Value{mode, opt, mrb.KeywordArgsValue()} {
+		InitAutoclose(mrb, ret, o)
+	}
 
 	return ret
 }

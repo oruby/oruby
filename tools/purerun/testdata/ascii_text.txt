@@ -1,0 +1,2103 @@
+00 m0: [[[" ", "UTF-8"]], ["GET", "UTF-8"], ["/x HTTP/1.1", "UTF-8"]]
+00 ===0: [true, [[" ", "UTF-8"], ["GET", "UTF-8"], nil]]
+00 =~0: [3, [" ", "UTF-8"], ["/x HTTP/1.1", "UTF-8"]]
+00 ?0: true
+00 to_s0: {}
+00 sp0 : [["GET", "UTF-8"], ["", "UTF-8"], ["x", "UTF-8"], ["HTTP", "UTF-8"], ["1.1", "UTF-8"]]
+00 sp0 -1: [["GET", "UTF-8"], ["", "UTF-8"], ["x", "UTF-8"], ["HTTP", "UTF-8"], ["1.1", "UTF-8"]]
+00 sp0 0: [["GET", "UTF-8"], ["", "UTF-8"], ["x", "UTF-8"], ["HTTP", "UTF-8"], ["1.1", "UTF-8"]]
+00 sp0 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp0 2: [["GET", "UTF-8"], ["/x HTTP/1.1", "UTF-8"]]
+00 sp0 3: [["GET", "UTF-8"], ["", "UTF-8"], ["x HTTP/1.1", "UTF-8"]]
+00 scan0: [[" ", "UTF-8"], ["/", "UTF-8"], [" ", "UTF-8"], ["/", "UTF-8"]]
+00 sub0: ["GET__x_HTTP_1.1", "UTF-8"]
+00 sub0: ["GETé/x HTTP/1.1", "UTF-8"]
+00 m1: [[[" ", "UTF-8"]], ["GET", "UTF-8"], ["/x HTTP/1.1", "UTF-8"]]
+00 ===1: [true, [[" ", "UTF-8"], ["GET", "UTF-8"], nil]]
+00 =~1: [3, [" ", "UTF-8"], ["/x HTTP/1.1", "UTF-8"]]
+00 ?1: true
+00 to_s1: {}
+00 sp1 : [["GET", "UTF-8"], ["", "UTF-8"], ["x", "UTF-8"], ["HTTP", "UTF-8"], ["1.1", "UTF-8"]]
+00 sp1 -1: [["GET", "UTF-8"], ["", "UTF-8"], ["x", "UTF-8"], ["HTTP", "UTF-8"], ["1.1", "UTF-8"]]
+00 sp1 0: [["GET", "UTF-8"], ["", "UTF-8"], ["x", "UTF-8"], ["HTTP", "UTF-8"], ["1.1", "UTF-8"]]
+00 sp1 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp1 2: [["GET", "UTF-8"], ["/x HTTP/1.1", "UTF-8"]]
+00 sp1 3: [["GET", "UTF-8"], ["", "UTF-8"], ["x HTTP/1.1", "UTF-8"]]
+00 scan1: [[" ", "UTF-8"], ["/", "UTF-8"], [" ", "UTF-8"], ["/", "UTF-8"]]
+00 sub1: ["GET__x_HTTP_1.1", "UTF-8"]
+00 sub1: ["GETé/x HTTP/1.1", "UTF-8"]
+00 m2: [[["G", "UTF-8"], ["G", "UTF-8"], nil], ["", "UTF-8"], ["ET /x HTTP/1.1", "UTF-8"]]
+00 ===2: [true, [["G", "UTF-8"], ["", "UTF-8"], ["G", "UTF-8"]]]
+00 =~2: [0, ["G", "UTF-8"], ["ET /x HTTP/1.1", "UTF-8"]]
+00 ?2: true
+00 to_s2: {}
+00 sp2 : [["", "UTF-8"], ["G", "UTF-8"], ["", "UTF-8"], ["E", "UTF-8"], ["", "UTF-8"], ["T", "UTF-8"], [" /", "UTF-8"], ["x", "UTF-8"], [" ", "UTF-8"], ["H", "UTF-8"], ["", "UTF-8"], ["T", "UTF-8"], ["", "UTF-8"], ["T", "UTF-8"], ["", "UTF-8"], ["P", "UTF-8"], ["/", "UTF-8"], ["1", "UTF-8"], [".", "UTF-8"], ["1", "UTF-8"]]
+00 sp2 -1: [["", "UTF-8"], ["G", "UTF-8"], ["", "UTF-8"], ["E", "UTF-8"], ["", "UTF-8"], ["T", "UTF-8"], [" /", "UTF-8"], ["x", "UTF-8"], [" ", "UTF-8"], ["H", "UTF-8"], ["", "UTF-8"], ["T", "UTF-8"], ["", "UTF-8"], ["T", "UTF-8"], ["", "UTF-8"], ["P", "UTF-8"], ["/", "UTF-8"], ["1", "UTF-8"], [".", "UTF-8"], ["1", "UTF-8"], ["", "UTF-8"]]
+00 sp2 0: [["", "UTF-8"], ["G", "UTF-8"], ["", "UTF-8"], ["E", "UTF-8"], ["", "UTF-8"], ["T", "UTF-8"], [" /", "UTF-8"], ["x", "UTF-8"], [" ", "UTF-8"], ["H", "UTF-8"], ["", "UTF-8"], ["T", "UTF-8"], ["", "UTF-8"], ["T", "UTF-8"], ["", "UTF-8"], ["P", "UTF-8"], ["/", "UTF-8"], ["1", "UTF-8"], [".", "UTF-8"], ["1", "UTF-8"]]
+00 sp2 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp2 2: [["", "UTF-8"], ["G", "UTF-8"], ["ET /x HTTP/1.1", "UTF-8"]]
+00 sp2 3: [["", "UTF-8"], ["G", "UTF-8"], ["", "UTF-8"], ["E", "UTF-8"], ["T /x HTTP/1.1", "UTF-8"]]
+00 scan2: [[["G", "UTF-8"], nil], [["E", "UTF-8"], nil], [["T", "UTF-8"], nil], [["x", "UTF-8"], nil], [["H", "UTF-8"], nil], [["T", "UTF-8"], nil], [["T", "UTF-8"], nil], [["P", "UTF-8"], nil], [["1", "UTF-8"], nil], [["1", "UTF-8"], nil]]
+00 sub2: ["___ /_ ____/_._", "UTF-8"]
+00 sub2: ["éET /x HTTP/1.1", "UTF-8"]
+00 m3: nil
+00 ===3: [false, nil]
+00 =~3: [nil, nil, nil]
+00 ?3: false
+00 to_s3: nil
+00 sp3 : [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp3 -1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp3 0: [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp3 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp3 2: [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp3 3: [["GET /x HTTP/1.1", "UTF-8"]]
+00 scan3: []
+00 sub3: ["GET /x HTTP/1.1", "UTF-8"]
+00 sub3: ["GET /x HTTP/1.1", "UTF-8"]
+00 m4: nil
+00 ===4: [false, nil]
+00 =~4: [nil, nil, nil]
+00 ?4: false
+00 to_s4: nil
+00 sp4 : [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp4 -1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp4 0: [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp4 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp4 2: [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp4 3: [["GET /x HTTP/1.1", "UTF-8"]]
+00 scan4: []
+00 sub4: ["GET /x HTTP/1.1", "UTF-8"]
+00 sub4: ["GET /x HTTP/1.1", "UTF-8"]
+00 m5: [[["", "UTF-8"]], ["", "UTF-8"], ["GET /x HTTP/1.1", "UTF-8"]]
+00 ===5: [true, [["", "UTF-8"], ["", "UTF-8"], nil]]
+00 =~5: [0, ["", "UTF-8"], ["GET /x HTTP/1.1", "UTF-8"]]
+00 ?5: true
+00 to_s5: {}
+00 sp5 : [["G", "UTF-8"], ["E", "UTF-8"], ["T", "UTF-8"], [" ", "UTF-8"], ["/", "UTF-8"], ["x", "UTF-8"], [" ", "UTF-8"], ["H", "UTF-8"], ["T", "UTF-8"], ["T", "UTF-8"], ["P", "UTF-8"], ["/", "UTF-8"], ["1", "UTF-8"], [".", "UTF-8"], ["1", "UTF-8"]]
+00 sp5 -1: [["G", "UTF-8"], ["E", "UTF-8"], ["T", "UTF-8"], [" ", "UTF-8"], ["/", "UTF-8"], ["x", "UTF-8"], [" ", "UTF-8"], ["H", "UTF-8"], ["T", "UTF-8"], ["T", "UTF-8"], ["P", "UTF-8"], ["/", "UTF-8"], ["1", "UTF-8"], [".", "UTF-8"], ["1", "UTF-8"], ["", "UTF-8"]]
+00 sp5 0: [["G", "UTF-8"], ["E", "UTF-8"], ["T", "UTF-8"], [" ", "UTF-8"], ["/", "UTF-8"], ["x", "UTF-8"], [" ", "UTF-8"], ["H", "UTF-8"], ["T", "UTF-8"], ["T", "UTF-8"], ["P", "UTF-8"], ["/", "UTF-8"], ["1", "UTF-8"], [".", "UTF-8"], ["1", "UTF-8"]]
+00 sp5 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 sp5 2: [["G", "UTF-8"], ["ET /x HTTP/1.1", "UTF-8"]]
+00 sp5 3: [["G", "UTF-8"], ["E", "UTF-8"], ["T /x HTTP/1.1", "UTF-8"]]
+00 scan5: [["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+00 sub5: ["_G_E_T_ _/_x_ _H_T_T_P_/_1_._1_", "UTF-8"]
+00 sub5: ["éGET /x HTTP/1.1", "UTF-8"]
+00 ss":" : [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss":" -2: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss":" 0: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss":" 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss":" 2: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss":" 3: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss":" 99: [["GET /x HTTP/1.1", "UTF-8"]]
+00 bi:: nil
+00 i:: nil
+00 inc: false
+00 cc: false
+00 sw: [false, false]
+00 rj: [":::::GET /x HTTP/1.1", "UTF-8"]
+00 ss" " : [["GET", "UTF-8"], ["/x", "UTF-8"], ["HTTP/1.1", "UTF-8"]]
+00 ss" " -2: [["GET", "UTF-8"], ["/x", "UTF-8"], ["HTTP/1.1", "UTF-8"]]
+00 ss" " 0: [["GET", "UTF-8"], ["/x", "UTF-8"], ["HTTP/1.1", "UTF-8"]]
+00 ss" " 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss" " 2: [["GET", "UTF-8"], ["/x HTTP/1.1", "UTF-8"]]
+00 ss" " 3: [["GET", "UTF-8"], ["/x", "UTF-8"], ["HTTP/1.1", "UTF-8"]]
+00 ss" " 99: [["GET", "UTF-8"], ["/x", "UTF-8"], ["HTTP/1.1", "UTF-8"]]
+00 bi : 3
+00 i : 3
+00 inc: true
+00 cc: false
+00 sw: [false, false]
+00 rj: ["     GET /x HTTP/1.1", "UTF-8"]
+00 ss"::" : [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"::" -2: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"::" 0: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"::" 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"::" 2: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"::" 3: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"::" 99: [["GET /x HTTP/1.1", "UTF-8"]]
+00 bi::: nil
+00 i::: nil
+00 inc: false
+00 cc: false
+00 sw: [false, false]
+00 rj: [":::::GET /x HTTP/1.1", "UTF-8"]
+00 ss":" : [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss":" -2: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss":" 0: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss":" 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss":" 2: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss":" 3: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss":" 99: [["GET /x HTTP/1.1", "UTF-8"]]
+00 bi:: nil
+00 i:: nil
+00 inc: false
+00 cc: false
+00 sw: [false, false]
+00 rj: [":::::GET /x HTTP/1.1", "UTF-8"]
+00 ss"é" : [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"é" -2: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"é" 0: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"é" 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"é" 2: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"é" 3: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"é" 99: [["GET /x HTTP/1.1", "UTF-8"]]
+00 bié: nil
+00 ié: nil
+00 inc: false
+00 cc: false
+00 sw: [false, false]
+00 rj: ["éééééGET /x HTTP/1.1", "UTF-8"]
+00 ss"\xC3\xA9" : [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"\xC3\xA9" -2: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"\xC3\xA9" 0: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"\xC3\xA9" 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"\xC3\xA9" 2: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"\xC3\xA9" 3: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ss"\xC3\xA9" 99: [["GET /x HTTP/1.1", "UTF-8"]]
+00 bié: nil
+00 ié: nil
+00 inc: false
+00 cc: false
+00 sw: [false, false]
+00 rj: ["\xC3\xA9\xC3\xA9\xC3GET /x HTTP/1.1", "ASCII-8BIT"]
+00 ssnil : [["GET", "UTF-8"], ["/x", "UTF-8"], ["HTTP/1.1", "UTF-8"]]
+00 ssnil -2: [["GET", "UTF-8"], ["/x", "UTF-8"], ["HTTP/1.1", "UTF-8"]]
+00 ssnil 0: [["GET", "UTF-8"], ["/x", "UTF-8"], ["HTTP/1.1", "UTF-8"]]
+00 ssnil 1: [["GET /x HTTP/1.1", "UTF-8"]]
+00 ssnil 2: [["GET", "UTF-8"], ["/x HTTP/1.1", "UTF-8"]]
+00 ssnil 3: [["GET", "UTF-8"], ["/x", "UTF-8"], ["HTTP/1.1", "UTF-8"]]
+00 ssnil 99: [["GET", "UTF-8"], ["/x", "UTF-8"], ["HTTP/1.1", "UTF-8"]]
+00 sl[0]: [["G", "UTF-8"], ["ET /x HTTP/1.1", "UTF-8"]]
+00 sl[1]: [["E", "UTF-8"], ["GT /x HTTP/1.1", "UTF-8"]]
+00 sl[-1]: [["1", "UTF-8"], ["GET /x HTTP/1.", "UTF-8"]]
+00 sl[99]: [nil, ["GET /x HTTP/1.1", "UTF-8"]]
+00 sl[-99]: [nil, ["GET /x HTTP/1.1", "UTF-8"]]
+00 sl[0, 2]: [["GE", "UTF-8"], ["T /x HTTP/1.1", "UTF-8"]]
+00 sl[1, 0]: [["", "UTF-8"], ["GET /x HTTP/1.1", "UTF-8"]]
+00 sl[1, 99]: [["ET /x HTTP/1.1", "UTF-8"], ["G", "UTF-8"]]
+00 sl[2, -1]: [nil, ["GET /x HTTP/1.1", "UTF-8"]]
+00 sl[-2, 1]: [[".", "UTF-8"], ["GET /x HTTP/11", "UTF-8"]]
+00 sl[0..1]: [["GE", "UTF-8"], ["T /x HTTP/1.1", "UTF-8"]]
+00 sl[1..]: [["ET /x HTTP/1.1", "UTF-8"], ["G", "UTF-8"]]
+00 sl[..1]: [["GE", "UTF-8"], ["T /x HTTP/1.1", "UTF-8"]]
+00 sl[5..9]: [["x HTT", "UTF-8"], ["GET /P/1.1", "UTF-8"]]
+00 sl[99..]: [nil, ["GET /x HTTP/1.1", "UTF-8"]]
+00 sl[-2..-1]: [[".1", "UTF-8"], ["GET /x HTTP/1", "UTF-8"]]
+00 sl[0...0]: [["", "UTF-8"], ["GET /x HTTP/1.1", "UTF-8"]]
+00 sl["b"]: [nil, ["GET /x HTTP/1.1", "UTF-8"]]
+00 sl[/b/]: [nil, ["GET /x HTTP/1.1", "UTF-8"]]
+00 feUTF-8: [["GET /x HTTP/1.1", "UTF-8"], true, true, 15]
+00 feASCII-8BIT: [["GET /x HTTP/1.1", "ASCII-8BIT"], true, true, 15]
+00 feASCII-8BIT: [["GET /x HTTP/1.1", "ASCII-8BIT"], true, true, 15]
+00 feUS-ASCII: [["GET /x HTTP/1.1", "US-ASCII"], true, true, 15]
+00 feISO-8859-1: [["GET /x HTTP/1.1", "ISO-8859-1"], true, true, 15]
+00 feUTF-8: [["GET /x HTTP/1.1", "UTF-8"], true, true, 15]
+00 febinary: [["GET /x HTTP/1.1", "ASCII-8BIT"], true, true, 15]
+00 fe: [TypeError, "no implicit conversion of nil into String"]
+00 fe3: [TypeError, "no implicit conversion of Integer into String"]
+01 m0: [[[" ", "ASCII-8BIT"]], ["GET", "ASCII-8BIT"], ["/x HTTP/1.1", "ASCII-8BIT"]]
+01 ===0: [true, [[" ", "ASCII-8BIT"], ["GET", "ASCII-8BIT"], nil]]
+01 =~0: [3, [" ", "ASCII-8BIT"], ["/x HTTP/1.1", "ASCII-8BIT"]]
+01 ?0: true
+01 to_s0: {}
+01 sp0 : [["GET", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["x", "ASCII-8BIT"], ["HTTP", "ASCII-8BIT"], ["1.1", "ASCII-8BIT"]]
+01 sp0 -1: [["GET", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["x", "ASCII-8BIT"], ["HTTP", "ASCII-8BIT"], ["1.1", "ASCII-8BIT"]]
+01 sp0 0: [["GET", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["x", "ASCII-8BIT"], ["HTTP", "ASCII-8BIT"], ["1.1", "ASCII-8BIT"]]
+01 sp0 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp0 2: [["GET", "ASCII-8BIT"], ["/x HTTP/1.1", "ASCII-8BIT"]]
+01 sp0 3: [["GET", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["x HTTP/1.1", "ASCII-8BIT"]]
+01 scan0: [[" ", "ASCII-8BIT"], ["/", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["/", "ASCII-8BIT"]]
+01 sub0: ["GET__x_HTTP_1.1", "ASCII-8BIT"]
+01 sub0: ["GETé/x HTTP/1.1", "UTF-8"]
+01 m1: [[[" ", "ASCII-8BIT"]], ["GET", "ASCII-8BIT"], ["/x HTTP/1.1", "ASCII-8BIT"]]
+01 ===1: [true, [[" ", "ASCII-8BIT"], ["GET", "ASCII-8BIT"], nil]]
+01 =~1: [3, [" ", "ASCII-8BIT"], ["/x HTTP/1.1", "ASCII-8BIT"]]
+01 ?1: true
+01 to_s1: {}
+01 sp1 : [["GET", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["x", "ASCII-8BIT"], ["HTTP", "ASCII-8BIT"], ["1.1", "ASCII-8BIT"]]
+01 sp1 -1: [["GET", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["x", "ASCII-8BIT"], ["HTTP", "ASCII-8BIT"], ["1.1", "ASCII-8BIT"]]
+01 sp1 0: [["GET", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["x", "ASCII-8BIT"], ["HTTP", "ASCII-8BIT"], ["1.1", "ASCII-8BIT"]]
+01 sp1 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp1 2: [["GET", "ASCII-8BIT"], ["/x HTTP/1.1", "ASCII-8BIT"]]
+01 sp1 3: [["GET", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["x HTTP/1.1", "ASCII-8BIT"]]
+01 scan1: [[" ", "ASCII-8BIT"], ["/", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["/", "ASCII-8BIT"]]
+01 sub1: ["GET__x_HTTP_1.1", "ASCII-8BIT"]
+01 sub1: ["GETé/x HTTP/1.1", "UTF-8"]
+01 m2: [[["G", "ASCII-8BIT"], ["G", "ASCII-8BIT"], nil], ["", "ASCII-8BIT"], ["ET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ===2: [true, [["G", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["G", "ASCII-8BIT"]]]
+01 =~2: [0, ["G", "ASCII-8BIT"], ["ET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ?2: true
+01 to_s2: {}
+01 sp2 : [["", "ASCII-8BIT"], ["G", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["E", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["T", "ASCII-8BIT"], [" /", "ASCII-8BIT"], ["x", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["H", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["T", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["T", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["P", "ASCII-8BIT"], ["/", "ASCII-8BIT"], ["1", "ASCII-8BIT"], [".", "ASCII-8BIT"], ["1", "ASCII-8BIT"]]
+01 sp2 -1: [["", "ASCII-8BIT"], ["G", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["E", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["T", "ASCII-8BIT"], [" /", "ASCII-8BIT"], ["x", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["H", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["T", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["T", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["P", "ASCII-8BIT"], ["/", "ASCII-8BIT"], ["1", "ASCII-8BIT"], [".", "ASCII-8BIT"], ["1", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+01 sp2 0: [["", "ASCII-8BIT"], ["G", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["E", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["T", "ASCII-8BIT"], [" /", "ASCII-8BIT"], ["x", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["H", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["T", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["T", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["P", "ASCII-8BIT"], ["/", "ASCII-8BIT"], ["1", "ASCII-8BIT"], [".", "ASCII-8BIT"], ["1", "ASCII-8BIT"]]
+01 sp2 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp2 2: [["", "ASCII-8BIT"], ["G", "ASCII-8BIT"], ["ET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp2 3: [["", "ASCII-8BIT"], ["G", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["E", "ASCII-8BIT"], ["T /x HTTP/1.1", "ASCII-8BIT"]]
+01 scan2: [[["G", "ASCII-8BIT"], nil], [["E", "ASCII-8BIT"], nil], [["T", "ASCII-8BIT"], nil], [["x", "ASCII-8BIT"], nil], [["H", "ASCII-8BIT"], nil], [["T", "ASCII-8BIT"], nil], [["T", "ASCII-8BIT"], nil], [["P", "ASCII-8BIT"], nil], [["1", "ASCII-8BIT"], nil], [["1", "ASCII-8BIT"], nil]]
+01 sub2: ["___ /_ ____/_._", "ASCII-8BIT"]
+01 sub2: ["éET /x HTTP/1.1", "UTF-8"]
+01 m3: nil
+01 ===3: [false, nil]
+01 =~3: [nil, nil, nil]
+01 ?3: false
+01 to_s3: nil
+01 sp3 : [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp3 -1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp3 0: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp3 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp3 2: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp3 3: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 scan3: []
+01 sub3: ["GET /x HTTP/1.1", "ASCII-8BIT"]
+01 sub3: ["GET /x HTTP/1.1", "ASCII-8BIT"]
+01 m4: nil
+01 ===4: [false, nil]
+01 =~4: [nil, nil, nil]
+01 ?4: false
+01 to_s4: nil
+01 sp4 : [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp4 -1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp4 0: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp4 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp4 2: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp4 3: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 scan4: []
+01 sub4: ["GET /x HTTP/1.1", "ASCII-8BIT"]
+01 sub4: ["GET /x HTTP/1.1", "ASCII-8BIT"]
+01 m5: [[["", "ASCII-8BIT"]], ["", "ASCII-8BIT"], ["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ===5: [true, [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], nil]]
+01 =~5: [0, ["", "ASCII-8BIT"], ["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ?5: true
+01 to_s5: {}
+01 sp5 : [["G", "ASCII-8BIT"], ["E", "ASCII-8BIT"], ["T", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["/", "ASCII-8BIT"], ["x", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["H", "ASCII-8BIT"], ["T", "ASCII-8BIT"], ["T", "ASCII-8BIT"], ["P", "ASCII-8BIT"], ["/", "ASCII-8BIT"], ["1", "ASCII-8BIT"], [".", "ASCII-8BIT"], ["1", "ASCII-8BIT"]]
+01 sp5 -1: [["G", "ASCII-8BIT"], ["E", "ASCII-8BIT"], ["T", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["/", "ASCII-8BIT"], ["x", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["H", "ASCII-8BIT"], ["T", "ASCII-8BIT"], ["T", "ASCII-8BIT"], ["P", "ASCII-8BIT"], ["/", "ASCII-8BIT"], ["1", "ASCII-8BIT"], [".", "ASCII-8BIT"], ["1", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+01 sp5 0: [["G", "ASCII-8BIT"], ["E", "ASCII-8BIT"], ["T", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["/", "ASCII-8BIT"], ["x", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["H", "ASCII-8BIT"], ["T", "ASCII-8BIT"], ["T", "ASCII-8BIT"], ["P", "ASCII-8BIT"], ["/", "ASCII-8BIT"], ["1", "ASCII-8BIT"], [".", "ASCII-8BIT"], ["1", "ASCII-8BIT"]]
+01 sp5 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp5 2: [["G", "ASCII-8BIT"], ["ET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sp5 3: [["G", "ASCII-8BIT"], ["E", "ASCII-8BIT"], ["T /x HTTP/1.1", "ASCII-8BIT"]]
+01 scan5: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+01 sub5: ["_G_E_T_ _/_x_ _H_T_T_P_/_1_._1_", "ASCII-8BIT"]
+01 sub5: ["éGET /x HTTP/1.1", "UTF-8"]
+01 ss":" : [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss":" -2: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss":" 0: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss":" 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss":" 2: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss":" 3: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss":" 99: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 bi:: nil
+01 i:: nil
+01 inc: false
+01 cc: false
+01 sw: [false, false]
+01 rj: [":::::GET /x HTTP/1.1", "ASCII-8BIT"]
+01 ss" " : [["GET", "ASCII-8BIT"], ["/x", "ASCII-8BIT"], ["HTTP/1.1", "ASCII-8BIT"]]
+01 ss" " -2: [["GET", "ASCII-8BIT"], ["/x", "ASCII-8BIT"], ["HTTP/1.1", "ASCII-8BIT"]]
+01 ss" " 0: [["GET", "ASCII-8BIT"], ["/x", "ASCII-8BIT"], ["HTTP/1.1", "ASCII-8BIT"]]
+01 ss" " 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss" " 2: [["GET", "ASCII-8BIT"], ["/x HTTP/1.1", "ASCII-8BIT"]]
+01 ss" " 3: [["GET", "ASCII-8BIT"], ["/x", "ASCII-8BIT"], ["HTTP/1.1", "ASCII-8BIT"]]
+01 ss" " 99: [["GET", "ASCII-8BIT"], ["/x", "ASCII-8BIT"], ["HTTP/1.1", "ASCII-8BIT"]]
+01 bi : 3
+01 i : 3
+01 inc: true
+01 cc: false
+01 sw: [false, false]
+01 rj: ["     GET /x HTTP/1.1", "ASCII-8BIT"]
+01 ss"::" : [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"::" -2: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"::" 0: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"::" 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"::" 2: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"::" 3: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"::" 99: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 bi::: nil
+01 i::: nil
+01 inc: false
+01 cc: false
+01 sw: [false, false]
+01 rj: [":::::GET /x HTTP/1.1", "ASCII-8BIT"]
+01 ss":" : [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss":" -2: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss":" 0: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss":" 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss":" 2: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss":" 3: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss":" 99: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 bi:: nil
+01 i:: nil
+01 inc: false
+01 cc: false
+01 sw: [false, false]
+01 rj: [":::::GET /x HTTP/1.1", "ASCII-8BIT"]
+01 ss"é" : [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"é" -2: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"é" 0: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"é" 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"é" 2: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"é" 3: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"é" 99: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 bié: nil
+01 ié: nil
+01 inc: false
+01 cc: false
+01 sw: [false, false]
+01 rj: ["éééééGET /x HTTP/1.1", "UTF-8"]
+01 ss"\xC3\xA9" : [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"\xC3\xA9" -2: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"\xC3\xA9" 0: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"\xC3\xA9" 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"\xC3\xA9" 2: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"\xC3\xA9" 3: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ss"\xC3\xA9" 99: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 bié: nil
+01 ié: nil
+01 inc: false
+01 cc: false
+01 sw: [false, false]
+01 rj: ["\xC3\xA9\xC3\xA9\xC3GET /x HTTP/1.1", "ASCII-8BIT"]
+01 ssnil : [["GET", "ASCII-8BIT"], ["/x", "ASCII-8BIT"], ["HTTP/1.1", "ASCII-8BIT"]]
+01 ssnil -2: [["GET", "ASCII-8BIT"], ["/x", "ASCII-8BIT"], ["HTTP/1.1", "ASCII-8BIT"]]
+01 ssnil 0: [["GET", "ASCII-8BIT"], ["/x", "ASCII-8BIT"], ["HTTP/1.1", "ASCII-8BIT"]]
+01 ssnil 1: [["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 ssnil 2: [["GET", "ASCII-8BIT"], ["/x HTTP/1.1", "ASCII-8BIT"]]
+01 ssnil 3: [["GET", "ASCII-8BIT"], ["/x", "ASCII-8BIT"], ["HTTP/1.1", "ASCII-8BIT"]]
+01 ssnil 99: [["GET", "ASCII-8BIT"], ["/x", "ASCII-8BIT"], ["HTTP/1.1", "ASCII-8BIT"]]
+01 sl[0]: [["G", "ASCII-8BIT"], ["ET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sl[1]: [["E", "ASCII-8BIT"], ["GT /x HTTP/1.1", "ASCII-8BIT"]]
+01 sl[-1]: [["1", "ASCII-8BIT"], ["GET /x HTTP/1.", "ASCII-8BIT"]]
+01 sl[99]: [nil, ["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sl[-99]: [nil, ["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sl[0, 2]: [["GE", "ASCII-8BIT"], ["T /x HTTP/1.1", "ASCII-8BIT"]]
+01 sl[1, 0]: [["", "ASCII-8BIT"], ["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sl[1, 99]: [["ET /x HTTP/1.1", "ASCII-8BIT"], ["G", "ASCII-8BIT"]]
+01 sl[2, -1]: [nil, ["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sl[-2, 1]: [[".", "ASCII-8BIT"], ["GET /x HTTP/11", "ASCII-8BIT"]]
+01 sl[0..1]: [["GE", "ASCII-8BIT"], ["T /x HTTP/1.1", "ASCII-8BIT"]]
+01 sl[1..]: [["ET /x HTTP/1.1", "ASCII-8BIT"], ["G", "ASCII-8BIT"]]
+01 sl[..1]: [["GE", "ASCII-8BIT"], ["T /x HTTP/1.1", "ASCII-8BIT"]]
+01 sl[5..9]: [["x HTT", "ASCII-8BIT"], ["GET /P/1.1", "ASCII-8BIT"]]
+01 sl[99..]: [nil, ["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sl[-2..-1]: [[".1", "ASCII-8BIT"], ["GET /x HTTP/1", "ASCII-8BIT"]]
+01 sl[0...0]: [["", "ASCII-8BIT"], ["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sl["b"]: [nil, ["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 sl[/b/]: [nil, ["GET /x HTTP/1.1", "ASCII-8BIT"]]
+01 feUTF-8: [["GET /x HTTP/1.1", "UTF-8"], true, true, 15]
+01 feASCII-8BIT: [["GET /x HTTP/1.1", "ASCII-8BIT"], true, true, 15]
+01 feASCII-8BIT: [["GET /x HTTP/1.1", "ASCII-8BIT"], true, true, 15]
+01 feUS-ASCII: [["GET /x HTTP/1.1", "US-ASCII"], true, true, 15]
+01 feISO-8859-1: [["GET /x HTTP/1.1", "ISO-8859-1"], true, true, 15]
+01 feUTF-8: [["GET /x HTTP/1.1", "UTF-8"], true, true, 15]
+01 febinary: [["GET /x HTTP/1.1", "ASCII-8BIT"], true, true, 15]
+01 fe: [TypeError, "no implicit conversion of nil into String"]
+01 fe3: [TypeError, "no implicit conversion of Integer into String"]
+10 m0: [[[":", "UTF-8"]], ["a", "UTF-8"], ["b:c::", "UTF-8"]]
+10 ===0: [true, [[":", "UTF-8"], ["a", "UTF-8"], nil]]
+10 =~0: [1, [":", "UTF-8"], ["b:c::", "UTF-8"]]
+10 ?0: true
+10 to_s0: {}
+10 sp0 : [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+10 sp0 -1: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+10 sp0 0: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+10 sp0 1: [["a:b:c::", "UTF-8"]]
+10 sp0 2: [["a", "UTF-8"], ["b:c::", "UTF-8"]]
+10 sp0 3: [["a", "UTF-8"], ["b", "UTF-8"], ["c::", "UTF-8"]]
+10 scan0: [[":", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"]]
+10 sub0: ["a_b_c__", "UTF-8"]
+10 sub0: ["aéb:c::", "UTF-8"]
+10 m1: [[[":", "UTF-8"]], ["a", "UTF-8"], ["b:c::", "UTF-8"]]
+10 ===1: [true, [[":", "UTF-8"], ["a", "UTF-8"], nil]]
+10 =~1: [1, [":", "UTF-8"], ["b:c::", "UTF-8"]]
+10 ?1: true
+10 to_s1: {}
+10 sp1 : [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+10 sp1 -1: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+10 sp1 0: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+10 sp1 1: [["a:b:c::", "UTF-8"]]
+10 sp1 2: [["a", "UTF-8"], ["b:c::", "UTF-8"]]
+10 sp1 3: [["a", "UTF-8"], ["b", "UTF-8"], ["c::", "UTF-8"]]
+10 scan1: [[":", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"]]
+10 sub1: ["a_b_c__", "UTF-8"]
+10 sub1: ["aéb:c::", "UTF-8"]
+10 m2: [[["a:", "UTF-8"], ["a", "UTF-8"], [":", "UTF-8"]], ["", "UTF-8"], ["b:c::", "UTF-8"]]
+10 ===2: [true, [["a:", "UTF-8"], ["", "UTF-8"], ["a", "UTF-8"]]]
+10 =~2: [0, ["a:", "UTF-8"], ["b:c::", "UTF-8"]]
+10 ?2: true
+10 to_s2: {}
+10 sp2 : [["", "UTF-8"], ["a", "UTF-8"], [":", "UTF-8"], ["", "UTF-8"], ["b", "UTF-8"], [":", "UTF-8"], ["", "UTF-8"], ["c", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"]]
+10 sp2 -1: [["", "UTF-8"], ["a", "UTF-8"], [":", "UTF-8"], ["", "UTF-8"], ["b", "UTF-8"], [":", "UTF-8"], ["", "UTF-8"], ["c", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"]]
+10 sp2 0: [["", "UTF-8"], ["a", "UTF-8"], [":", "UTF-8"], ["", "UTF-8"], ["b", "UTF-8"], [":", "UTF-8"], ["", "UTF-8"], ["c", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"]]
+10 sp2 1: [["a:b:c::", "UTF-8"]]
+10 sp2 2: [["", "UTF-8"], ["a", "UTF-8"], [":", "UTF-8"], ["b:c::", "UTF-8"]]
+10 sp2 3: [["", "UTF-8"], ["a", "UTF-8"], [":", "UTF-8"], ["", "UTF-8"], ["b", "UTF-8"], [":", "UTF-8"], ["c::", "UTF-8"]]
+10 scan2: [[["a", "UTF-8"], [":", "UTF-8"]], [["b", "UTF-8"], [":", "UTF-8"]], [["c", "UTF-8"], [":", "UTF-8"]]]
+10 sub2: ["___:", "UTF-8"]
+10 sub2: ["éb:c::", "UTF-8"]
+10 m3: [[["b", "UTF-8"], ["b", "UTF-8"]], ["a:", "UTF-8"], [":c::", "UTF-8"]]
+10 ===3: [true, [["b", "UTF-8"], ["a:", "UTF-8"], ["b", "UTF-8"]]]
+10 =~3: [2, ["b", "UTF-8"], [":c::", "UTF-8"]]
+10 ?3: true
+10 to_s3: {"q" => "b"}
+10 sp3 : [["a:", "UTF-8"], ["b", "UTF-8"], [":c::", "UTF-8"]]
+10 sp3 -1: [["a:", "UTF-8"], ["b", "UTF-8"], [":c::", "UTF-8"]]
+10 sp3 0: [["a:", "UTF-8"], ["b", "UTF-8"], [":c::", "UTF-8"]]
+10 sp3 1: [["a:b:c::", "UTF-8"]]
+10 sp3 2: [["a:", "UTF-8"], ["b", "UTF-8"], [":c::", "UTF-8"]]
+10 sp3 3: [["a:", "UTF-8"], ["b", "UTF-8"], [":c::", "UTF-8"]]
+10 scan3: [[["b", "UTF-8"]]]
+10 sub3: ["a:_:c::", "UTF-8"]
+10 sub3: ["a:é:c::", "UTF-8"]
+10 m4: nil
+10 ===4: [false, nil]
+10 =~4: [nil, nil, nil]
+10 ?4: false
+10 to_s4: nil
+10 sp4 : [["a:b:c::", "UTF-8"]]
+10 sp4 -1: [["a:b:c::", "UTF-8"]]
+10 sp4 0: [["a:b:c::", "UTF-8"]]
+10 sp4 1: [["a:b:c::", "UTF-8"]]
+10 sp4 2: [["a:b:c::", "UTF-8"]]
+10 sp4 3: [["a:b:c::", "UTF-8"]]
+10 scan4: []
+10 sub4: ["a:b:c::", "UTF-8"]
+10 sub4: ["a:b:c::", "UTF-8"]
+10 m5: [[["", "UTF-8"]], ["", "UTF-8"], ["a:b:c::", "UTF-8"]]
+10 ===5: [true, [["", "UTF-8"], ["", "UTF-8"], nil]]
+10 =~5: [0, ["", "UTF-8"], ["a:b:c::", "UTF-8"]]
+10 ?5: true
+10 to_s5: {}
+10 sp5 : [["a", "UTF-8"], [":", "UTF-8"], ["b", "UTF-8"], [":", "UTF-8"], ["c", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"]]
+10 sp5 -1: [["a", "UTF-8"], [":", "UTF-8"], ["b", "UTF-8"], [":", "UTF-8"], ["c", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"], ["", "UTF-8"]]
+10 sp5 0: [["a", "UTF-8"], [":", "UTF-8"], ["b", "UTF-8"], [":", "UTF-8"], ["c", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"]]
+10 sp5 1: [["a:b:c::", "UTF-8"]]
+10 sp5 2: [["a", "UTF-8"], [":b:c::", "UTF-8"]]
+10 sp5 3: [["a", "UTF-8"], [":", "UTF-8"], ["b:c::", "UTF-8"]]
+10 scan5: [["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+10 sub5: ["_a_:_b_:_c_:_:_", "UTF-8"]
+10 sub5: ["éa:b:c::", "UTF-8"]
+10 ss":" : [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+10 ss":" -2: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+10 ss":" 0: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+10 ss":" 1: [["a:b:c::", "UTF-8"]]
+10 ss":" 2: [["a", "UTF-8"], ["b:c::", "UTF-8"]]
+10 ss":" 3: [["a", "UTF-8"], ["b", "UTF-8"], ["c::", "UTF-8"]]
+10 ss":" 99: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+10 bi:: 1
+10 i:: 1
+10 inc: true
+10 cc: false
+10 sw: [false, true]
+10 rj: [":::::::::::::a:b:c::", "UTF-8"]
+10 ss" " : [["a:b:c::", "UTF-8"]]
+10 ss" " -2: [["a:b:c::", "UTF-8"]]
+10 ss" " 0: [["a:b:c::", "UTF-8"]]
+10 ss" " 1: [["a:b:c::", "UTF-8"]]
+10 ss" " 2: [["a:b:c::", "UTF-8"]]
+10 ss" " 3: [["a:b:c::", "UTF-8"]]
+10 ss" " 99: [["a:b:c::", "UTF-8"]]
+10 bi : nil
+10 i : nil
+10 inc: false
+10 cc: false
+10 sw: [false, false]
+10 rj: ["             a:b:c::", "UTF-8"]
+10 ss"::" : [["a:b:c", "UTF-8"]]
+10 ss"::" -2: [["a:b:c", "UTF-8"], ["", "UTF-8"]]
+10 ss"::" 0: [["a:b:c", "UTF-8"]]
+10 ss"::" 1: [["a:b:c::", "UTF-8"]]
+10 ss"::" 2: [["a:b:c", "UTF-8"], ["", "UTF-8"]]
+10 ss"::" 3: [["a:b:c", "UTF-8"], ["", "UTF-8"]]
+10 ss"::" 99: [["a:b:c", "UTF-8"], ["", "UTF-8"]]
+10 bi::: 5
+10 i::: 5
+10 inc: true
+10 cc: false
+10 sw: [false, true]
+10 rj: [":::::::::::::a:b:c::", "UTF-8"]
+10 ss":" : [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+10 ss":" -2: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+10 ss":" 0: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+10 ss":" 1: [["a:b:c::", "UTF-8"]]
+10 ss":" 2: [["a", "UTF-8"], ["b:c::", "UTF-8"]]
+10 ss":" 3: [["a", "UTF-8"], ["b", "UTF-8"], ["c::", "UTF-8"]]
+10 ss":" 99: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+10 bi:: 1
+10 i:: 1
+10 inc: true
+10 cc: false
+10 sw: [false, true]
+10 rj: [":::::::::::::a:b:c::", "UTF-8"]
+10 ss"é" : [["a:b:c::", "UTF-8"]]
+10 ss"é" -2: [["a:b:c::", "UTF-8"]]
+10 ss"é" 0: [["a:b:c::", "UTF-8"]]
+10 ss"é" 1: [["a:b:c::", "UTF-8"]]
+10 ss"é" 2: [["a:b:c::", "UTF-8"]]
+10 ss"é" 3: [["a:b:c::", "UTF-8"]]
+10 ss"é" 99: [["a:b:c::", "UTF-8"]]
+10 bié: nil
+10 ié: nil
+10 inc: false
+10 cc: false
+10 sw: [false, false]
+10 rj: ["éééééééééééééa:b:c::", "UTF-8"]
+10 ss"\xC3\xA9" : [["a:b:c::", "UTF-8"]]
+10 ss"\xC3\xA9" -2: [["a:b:c::", "UTF-8"]]
+10 ss"\xC3\xA9" 0: [["a:b:c::", "UTF-8"]]
+10 ss"\xC3\xA9" 1: [["a:b:c::", "UTF-8"]]
+10 ss"\xC3\xA9" 2: [["a:b:c::", "UTF-8"]]
+10 ss"\xC3\xA9" 3: [["a:b:c::", "UTF-8"]]
+10 ss"\xC3\xA9" 99: [["a:b:c::", "UTF-8"]]
+10 bié: nil
+10 ié: nil
+10 inc: false
+10 cc: false
+10 sw: [false, false]
+10 rj: ["\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3a:b:c::", "ASCII-8BIT"]
+10 ssnil : [["a:b:c::", "UTF-8"]]
+10 ssnil -2: [["a:b:c::", "UTF-8"]]
+10 ssnil 0: [["a:b:c::", "UTF-8"]]
+10 ssnil 1: [["a:b:c::", "UTF-8"]]
+10 ssnil 2: [["a:b:c::", "UTF-8"]]
+10 ssnil 3: [["a:b:c::", "UTF-8"]]
+10 ssnil 99: [["a:b:c::", "UTF-8"]]
+10 sl[0]: [["a", "UTF-8"], [":b:c::", "UTF-8"]]
+10 sl[1]: [[":", "UTF-8"], ["ab:c::", "UTF-8"]]
+10 sl[-1]: [[":", "UTF-8"], ["a:b:c:", "UTF-8"]]
+10 sl[99]: [nil, ["a:b:c::", "UTF-8"]]
+10 sl[-99]: [nil, ["a:b:c::", "UTF-8"]]
+10 sl[0, 2]: [["a:", "UTF-8"], ["b:c::", "UTF-8"]]
+10 sl[1, 0]: [["", "UTF-8"], ["a:b:c::", "UTF-8"]]
+10 sl[1, 99]: [[":b:c::", "UTF-8"], ["a", "UTF-8"]]
+10 sl[2, -1]: [nil, ["a:b:c::", "UTF-8"]]
+10 sl[-2, 1]: [[":", "UTF-8"], ["a:b:c:", "UTF-8"]]
+10 sl[0..1]: [["a:", "UTF-8"], ["b:c::", "UTF-8"]]
+10 sl[1..]: [[":b:c::", "UTF-8"], ["a", "UTF-8"]]
+10 sl[..1]: [["a:", "UTF-8"], ["b:c::", "UTF-8"]]
+10 sl[5..9]: [["::", "UTF-8"], ["a:b:c", "UTF-8"]]
+10 sl[99..]: [nil, ["a:b:c::", "UTF-8"]]
+10 sl[-2..-1]: [["::", "UTF-8"], ["a:b:c", "UTF-8"]]
+10 sl[0...0]: [["", "UTF-8"], ["a:b:c::", "UTF-8"]]
+10 sl["b"]: [["b", "UTF-8"], ["a::c::", "UTF-8"]]
+10 sl[/b/]: [["b", "UTF-8"], ["a::c::", "UTF-8"]]
+10 feUTF-8: [["a:b:c::", "UTF-8"], true, true, 7]
+10 feASCII-8BIT: [["a:b:c::", "ASCII-8BIT"], true, true, 7]
+10 feASCII-8BIT: [["a:b:c::", "ASCII-8BIT"], true, true, 7]
+10 feUS-ASCII: [["a:b:c::", "US-ASCII"], true, true, 7]
+10 feISO-8859-1: [["a:b:c::", "ISO-8859-1"], true, true, 7]
+10 feUTF-8: [["a:b:c::", "UTF-8"], true, true, 7]
+10 febinary: [["a:b:c::", "ASCII-8BIT"], true, true, 7]
+10 fe: [TypeError, "no implicit conversion of nil into String"]
+10 fe3: [TypeError, "no implicit conversion of Integer into String"]
+11 m0: [[[":", "ASCII-8BIT"]], ["a", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 ===0: [true, [[":", "ASCII-8BIT"], ["a", "ASCII-8BIT"], nil]]
+11 =~0: [1, [":", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 ?0: true
+11 to_s0: {}
+11 sp0 : [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+11 sp0 -1: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+11 sp0 0: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+11 sp0 1: [["a:b:c::", "ASCII-8BIT"]]
+11 sp0 2: [["a", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 sp0 3: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c::", "ASCII-8BIT"]]
+11 scan0: [[":", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+11 sub0: ["a_b_c__", "ASCII-8BIT"]
+11 sub0: ["aéb:c::", "UTF-8"]
+11 m1: [[[":", "ASCII-8BIT"]], ["a", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 ===1: [true, [[":", "ASCII-8BIT"], ["a", "ASCII-8BIT"], nil]]
+11 =~1: [1, [":", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 ?1: true
+11 to_s1: {}
+11 sp1 : [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+11 sp1 -1: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+11 sp1 0: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+11 sp1 1: [["a:b:c::", "ASCII-8BIT"]]
+11 sp1 2: [["a", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 sp1 3: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c::", "ASCII-8BIT"]]
+11 scan1: [[":", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+11 sub1: ["a_b_c__", "ASCII-8BIT"]
+11 sub1: ["aéb:c::", "UTF-8"]
+11 m2: [[["a:", "ASCII-8BIT"], ["a", "ASCII-8BIT"], [":", "ASCII-8BIT"]], ["", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 ===2: [true, [["a:", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["a", "ASCII-8BIT"]]]
+11 =~2: [0, ["a:", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 ?2: true
+11 to_s2: {}
+11 sp2 : [["", "ASCII-8BIT"], ["a", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["c", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+11 sp2 -1: [["", "ASCII-8BIT"], ["a", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["c", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+11 sp2 0: [["", "ASCII-8BIT"], ["a", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["c", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+11 sp2 1: [["a:b:c::", "ASCII-8BIT"]]
+11 sp2 2: [["", "ASCII-8BIT"], ["a", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 sp2 3: [["", "ASCII-8BIT"], ["a", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["c::", "ASCII-8BIT"]]
+11 scan2: [[["a", "ASCII-8BIT"], [":", "ASCII-8BIT"]], [["b", "ASCII-8BIT"], [":", "ASCII-8BIT"]], [["c", "ASCII-8BIT"], [":", "ASCII-8BIT"]]]
+11 sub2: ["___:", "ASCII-8BIT"]
+11 sub2: ["éb:c::", "UTF-8"]
+11 m3: [[["b", "ASCII-8BIT"], ["b", "ASCII-8BIT"]], ["a:", "ASCII-8BIT"], [":c::", "ASCII-8BIT"]]
+11 ===3: [true, [["b", "ASCII-8BIT"], ["a:", "ASCII-8BIT"], ["b", "ASCII-8BIT"]]]
+11 =~3: [2, ["b", "ASCII-8BIT"], [":c::", "ASCII-8BIT"]]
+11 ?3: true
+11 to_s3: {"q" => "b"}
+11 sp3 : [["a:", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [":c::", "ASCII-8BIT"]]
+11 sp3 -1: [["a:", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [":c::", "ASCII-8BIT"]]
+11 sp3 0: [["a:", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [":c::", "ASCII-8BIT"]]
+11 sp3 1: [["a:b:c::", "ASCII-8BIT"]]
+11 sp3 2: [["a:", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [":c::", "ASCII-8BIT"]]
+11 sp3 3: [["a:", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [":c::", "ASCII-8BIT"]]
+11 scan3: [[["b", "ASCII-8BIT"]]]
+11 sub3: ["a:_:c::", "ASCII-8BIT"]
+11 sub3: ["a:é:c::", "UTF-8"]
+11 m4: nil
+11 ===4: [false, nil]
+11 =~4: [nil, nil, nil]
+11 ?4: false
+11 to_s4: nil
+11 sp4 : [["a:b:c::", "ASCII-8BIT"]]
+11 sp4 -1: [["a:b:c::", "ASCII-8BIT"]]
+11 sp4 0: [["a:b:c::", "ASCII-8BIT"]]
+11 sp4 1: [["a:b:c::", "ASCII-8BIT"]]
+11 sp4 2: [["a:b:c::", "ASCII-8BIT"]]
+11 sp4 3: [["a:b:c::", "ASCII-8BIT"]]
+11 scan4: []
+11 sub4: ["a:b:c::", "ASCII-8BIT"]
+11 sub4: ["a:b:c::", "ASCII-8BIT"]
+11 m5: [[["", "ASCII-8BIT"]], ["", "ASCII-8BIT"], ["a:b:c::", "ASCII-8BIT"]]
+11 ===5: [true, [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], nil]]
+11 =~5: [0, ["", "ASCII-8BIT"], ["a:b:c::", "ASCII-8BIT"]]
+11 ?5: true
+11 to_s5: {}
+11 sp5 : [["a", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["c", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+11 sp5 -1: [["a", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["c", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+11 sp5 0: [["a", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["c", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+11 sp5 1: [["a:b:c::", "ASCII-8BIT"]]
+11 sp5 2: [["a", "ASCII-8BIT"], [":b:c::", "ASCII-8BIT"]]
+11 sp5 3: [["a", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 scan5: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+11 sub5: ["_a_:_b_:_c_:_:_", "ASCII-8BIT"]
+11 sub5: ["éa:b:c::", "UTF-8"]
+11 ss":" : [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+11 ss":" -2: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+11 ss":" 0: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+11 ss":" 1: [["a:b:c::", "ASCII-8BIT"]]
+11 ss":" 2: [["a", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 ss":" 3: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c::", "ASCII-8BIT"]]
+11 ss":" 99: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+11 bi:: 1
+11 i:: 1
+11 inc: true
+11 cc: false
+11 sw: [false, true]
+11 rj: [":::::::::::::a:b:c::", "ASCII-8BIT"]
+11 ss" " : [["a:b:c::", "ASCII-8BIT"]]
+11 ss" " -2: [["a:b:c::", "ASCII-8BIT"]]
+11 ss" " 0: [["a:b:c::", "ASCII-8BIT"]]
+11 ss" " 1: [["a:b:c::", "ASCII-8BIT"]]
+11 ss" " 2: [["a:b:c::", "ASCII-8BIT"]]
+11 ss" " 3: [["a:b:c::", "ASCII-8BIT"]]
+11 ss" " 99: [["a:b:c::", "ASCII-8BIT"]]
+11 bi : nil
+11 i : nil
+11 inc: false
+11 cc: false
+11 sw: [false, false]
+11 rj: ["             a:b:c::", "ASCII-8BIT"]
+11 ss"::" : [["a:b:c", "ASCII-8BIT"]]
+11 ss"::" -2: [["a:b:c", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+11 ss"::" 0: [["a:b:c", "ASCII-8BIT"]]
+11 ss"::" 1: [["a:b:c::", "ASCII-8BIT"]]
+11 ss"::" 2: [["a:b:c", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+11 ss"::" 3: [["a:b:c", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+11 ss"::" 99: [["a:b:c", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+11 bi::: 5
+11 i::: 5
+11 inc: true
+11 cc: false
+11 sw: [false, true]
+11 rj: [":::::::::::::a:b:c::", "ASCII-8BIT"]
+11 ss":" : [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+11 ss":" -2: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+11 ss":" 0: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+11 ss":" 1: [["a:b:c::", "ASCII-8BIT"]]
+11 ss":" 2: [["a", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 ss":" 3: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c::", "ASCII-8BIT"]]
+11 ss":" 99: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+11 bi:: 1
+11 i:: 1
+11 inc: true
+11 cc: false
+11 sw: [false, true]
+11 rj: [":::::::::::::a:b:c::", "ASCII-8BIT"]
+11 ss"é" : [["a:b:c::", "ASCII-8BIT"]]
+11 ss"é" -2: [["a:b:c::", "ASCII-8BIT"]]
+11 ss"é" 0: [["a:b:c::", "ASCII-8BIT"]]
+11 ss"é" 1: [["a:b:c::", "ASCII-8BIT"]]
+11 ss"é" 2: [["a:b:c::", "ASCII-8BIT"]]
+11 ss"é" 3: [["a:b:c::", "ASCII-8BIT"]]
+11 ss"é" 99: [["a:b:c::", "ASCII-8BIT"]]
+11 bié: nil
+11 ié: nil
+11 inc: false
+11 cc: false
+11 sw: [false, false]
+11 rj: ["éééééééééééééa:b:c::", "UTF-8"]
+11 ss"\xC3\xA9" : [["a:b:c::", "ASCII-8BIT"]]
+11 ss"\xC3\xA9" -2: [["a:b:c::", "ASCII-8BIT"]]
+11 ss"\xC3\xA9" 0: [["a:b:c::", "ASCII-8BIT"]]
+11 ss"\xC3\xA9" 1: [["a:b:c::", "ASCII-8BIT"]]
+11 ss"\xC3\xA9" 2: [["a:b:c::", "ASCII-8BIT"]]
+11 ss"\xC3\xA9" 3: [["a:b:c::", "ASCII-8BIT"]]
+11 ss"\xC3\xA9" 99: [["a:b:c::", "ASCII-8BIT"]]
+11 bié: nil
+11 ié: nil
+11 inc: false
+11 cc: false
+11 sw: [false, false]
+11 rj: ["\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3a:b:c::", "ASCII-8BIT"]
+11 ssnil : [["a:b:c::", "ASCII-8BIT"]]
+11 ssnil -2: [["a:b:c::", "ASCII-8BIT"]]
+11 ssnil 0: [["a:b:c::", "ASCII-8BIT"]]
+11 ssnil 1: [["a:b:c::", "ASCII-8BIT"]]
+11 ssnil 2: [["a:b:c::", "ASCII-8BIT"]]
+11 ssnil 3: [["a:b:c::", "ASCII-8BIT"]]
+11 ssnil 99: [["a:b:c::", "ASCII-8BIT"]]
+11 sl[0]: [["a", "ASCII-8BIT"], [":b:c::", "ASCII-8BIT"]]
+11 sl[1]: [[":", "ASCII-8BIT"], ["ab:c::", "ASCII-8BIT"]]
+11 sl[-1]: [[":", "ASCII-8BIT"], ["a:b:c:", "ASCII-8BIT"]]
+11 sl[99]: [nil, ["a:b:c::", "ASCII-8BIT"]]
+11 sl[-99]: [nil, ["a:b:c::", "ASCII-8BIT"]]
+11 sl[0, 2]: [["a:", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 sl[1, 0]: [["", "ASCII-8BIT"], ["a:b:c::", "ASCII-8BIT"]]
+11 sl[1, 99]: [[":b:c::", "ASCII-8BIT"], ["a", "ASCII-8BIT"]]
+11 sl[2, -1]: [nil, ["a:b:c::", "ASCII-8BIT"]]
+11 sl[-2, 1]: [[":", "ASCII-8BIT"], ["a:b:c:", "ASCII-8BIT"]]
+11 sl[0..1]: [["a:", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 sl[1..]: [[":b:c::", "ASCII-8BIT"], ["a", "ASCII-8BIT"]]
+11 sl[..1]: [["a:", "ASCII-8BIT"], ["b:c::", "ASCII-8BIT"]]
+11 sl[5..9]: [["::", "ASCII-8BIT"], ["a:b:c", "ASCII-8BIT"]]
+11 sl[99..]: [nil, ["a:b:c::", "ASCII-8BIT"]]
+11 sl[-2..-1]: [["::", "ASCII-8BIT"], ["a:b:c", "ASCII-8BIT"]]
+11 sl[0...0]: [["", "ASCII-8BIT"], ["a:b:c::", "ASCII-8BIT"]]
+11 sl["b"]: [["b", "UTF-8"], ["a::c::", "ASCII-8BIT"]]
+11 sl[/b/]: [["b", "ASCII-8BIT"], ["a::c::", "ASCII-8BIT"]]
+11 feUTF-8: [["a:b:c::", "UTF-8"], true, true, 7]
+11 feASCII-8BIT: [["a:b:c::", "ASCII-8BIT"], true, true, 7]
+11 feASCII-8BIT: [["a:b:c::", "ASCII-8BIT"], true, true, 7]
+11 feUS-ASCII: [["a:b:c::", "US-ASCII"], true, true, 7]
+11 feISO-8859-1: [["a:b:c::", "ISO-8859-1"], true, true, 7]
+11 feUTF-8: [["a:b:c::", "UTF-8"], true, true, 7]
+11 febinary: [["a:b:c::", "ASCII-8BIT"], true, true, 7]
+11 fe: [TypeError, "no implicit conversion of nil into String"]
+11 fe3: [TypeError, "no implicit conversion of Integer into String"]
+20 m0: [[[" ", "UTF-8"]], ["", "UTF-8"], [" a  b c  ", "UTF-8"]]
+20 ===0: [true, [[" ", "UTF-8"], ["", "UTF-8"], nil]]
+20 =~0: [0, [" ", "UTF-8"], [" a  b c  ", "UTF-8"]]
+20 ?0: true
+20 to_s0: {}
+20 sp0 : [["", "UTF-8"], ["", "UTF-8"], ["a", "UTF-8"], ["", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+20 sp0 -1: [["", "UTF-8"], ["", "UTF-8"], ["a", "UTF-8"], ["", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+20 sp0 0: [["", "UTF-8"], ["", "UTF-8"], ["a", "UTF-8"], ["", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+20 sp0 1: [["  a  b c  ", "UTF-8"]]
+20 sp0 2: [["", "UTF-8"], [" a  b c  ", "UTF-8"]]
+20 sp0 3: [["", "UTF-8"], ["", "UTF-8"], ["a  b c  ", "UTF-8"]]
+20 scan0: [[" ", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"]]
+20 sub0: ["__a__b_c__", "UTF-8"]
+20 sub0: ["é a  b c  ", "UTF-8"]
+20 m1: [[[" ", "UTF-8"]], ["", "UTF-8"], [" a  b c  ", "UTF-8"]]
+20 ===1: [true, [[" ", "UTF-8"], ["", "UTF-8"], nil]]
+20 =~1: [0, [" ", "UTF-8"], [" a  b c  ", "UTF-8"]]
+20 ?1: true
+20 to_s1: {}
+20 sp1 : [["", "UTF-8"], ["", "UTF-8"], ["a", "UTF-8"], ["", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+20 sp1 -1: [["", "UTF-8"], ["", "UTF-8"], ["a", "UTF-8"], ["", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+20 sp1 0: [["", "UTF-8"], ["", "UTF-8"], ["a", "UTF-8"], ["", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+20 sp1 1: [["  a  b c  ", "UTF-8"]]
+20 sp1 2: [["", "UTF-8"], [" a  b c  ", "UTF-8"]]
+20 sp1 3: [["", "UTF-8"], ["", "UTF-8"], ["a  b c  ", "UTF-8"]]
+20 scan1: [[" ", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"]]
+20 sub1: ["__a__b_c__", "UTF-8"]
+20 sub1: ["é a  b c  ", "UTF-8"]
+20 m2: [[["a", "UTF-8"], ["a", "UTF-8"], nil], ["  ", "UTF-8"], ["  b c  ", "UTF-8"]]
+20 ===2: [true, [["a", "UTF-8"], ["  ", "UTF-8"], ["a", "UTF-8"]]]
+20 =~2: [2, ["a", "UTF-8"], ["  b c  ", "UTF-8"]]
+20 ?2: true
+20 to_s2: {}
+20 sp2 : [["  ", "UTF-8"], ["a", "UTF-8"], ["  ", "UTF-8"], ["b", "UTF-8"], [" ", "UTF-8"], ["c", "UTF-8"], ["  ", "UTF-8"]]
+20 sp2 -1: [["  ", "UTF-8"], ["a", "UTF-8"], ["  ", "UTF-8"], ["b", "UTF-8"], [" ", "UTF-8"], ["c", "UTF-8"], ["  ", "UTF-8"]]
+20 sp2 0: [["  ", "UTF-8"], ["a", "UTF-8"], ["  ", "UTF-8"], ["b", "UTF-8"], [" ", "UTF-8"], ["c", "UTF-8"], ["  ", "UTF-8"]]
+20 sp2 1: [["  a  b c  ", "UTF-8"]]
+20 sp2 2: [["  ", "UTF-8"], ["a", "UTF-8"], ["  b c  ", "UTF-8"]]
+20 sp2 3: [["  ", "UTF-8"], ["a", "UTF-8"], ["  ", "UTF-8"], ["b", "UTF-8"], [" c  ", "UTF-8"]]
+20 scan2: [[["a", "UTF-8"], nil], [["b", "UTF-8"], nil], [["c", "UTF-8"], nil]]
+20 sub2: ["  _  _ _  ", "UTF-8"]
+20 sub2: ["  é  b c  ", "UTF-8"]
+20 m3: [[["b", "UTF-8"], ["b", "UTF-8"]], ["  a  ", "UTF-8"], [" c  ", "UTF-8"]]
+20 ===3: [true, [["b", "UTF-8"], ["  a  ", "UTF-8"], ["b", "UTF-8"]]]
+20 =~3: [5, ["b", "UTF-8"], [" c  ", "UTF-8"]]
+20 ?3: true
+20 to_s3: {"q" => "b"}
+20 sp3 : [["  a  ", "UTF-8"], ["b", "UTF-8"], [" c  ", "UTF-8"]]
+20 sp3 -1: [["  a  ", "UTF-8"], ["b", "UTF-8"], [" c  ", "UTF-8"]]
+20 sp3 0: [["  a  ", "UTF-8"], ["b", "UTF-8"], [" c  ", "UTF-8"]]
+20 sp3 1: [["  a  b c  ", "UTF-8"]]
+20 sp3 2: [["  a  ", "UTF-8"], ["b", "UTF-8"], [" c  ", "UTF-8"]]
+20 sp3 3: [["  a  ", "UTF-8"], ["b", "UTF-8"], [" c  ", "UTF-8"]]
+20 scan3: [[["b", "UTF-8"]]]
+20 sub3: ["  a  _ c  ", "UTF-8"]
+20 sub3: ["  a  é c  ", "UTF-8"]
+20 m4: nil
+20 ===4: [false, nil]
+20 =~4: [nil, nil, nil]
+20 ?4: false
+20 to_s4: nil
+20 sp4 : [["  a  b c  ", "UTF-8"]]
+20 sp4 -1: [["  a  b c  ", "UTF-8"]]
+20 sp4 0: [["  a  b c  ", "UTF-8"]]
+20 sp4 1: [["  a  b c  ", "UTF-8"]]
+20 sp4 2: [["  a  b c  ", "UTF-8"]]
+20 sp4 3: [["  a  b c  ", "UTF-8"]]
+20 scan4: []
+20 sub4: ["  a  b c  ", "UTF-8"]
+20 sub4: ["  a  b c  ", "UTF-8"]
+20 m5: [[["", "UTF-8"]], ["", "UTF-8"], ["  a  b c  ", "UTF-8"]]
+20 ===5: [true, [["", "UTF-8"], ["", "UTF-8"], nil]]
+20 =~5: [0, ["", "UTF-8"], ["  a  b c  ", "UTF-8"]]
+20 ?5: true
+20 to_s5: {}
+20 sp5 : [[" ", "UTF-8"], [" ", "UTF-8"], ["a", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"], ["b", "UTF-8"], [" ", "UTF-8"], ["c", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"]]
+20 sp5 -1: [[" ", "UTF-8"], [" ", "UTF-8"], ["a", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"], ["b", "UTF-8"], [" ", "UTF-8"], ["c", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"], ["", "UTF-8"]]
+20 sp5 0: [[" ", "UTF-8"], [" ", "UTF-8"], ["a", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"], ["b", "UTF-8"], [" ", "UTF-8"], ["c", "UTF-8"], [" ", "UTF-8"], [" ", "UTF-8"]]
+20 sp5 1: [["  a  b c  ", "UTF-8"]]
+20 sp5 2: [[" ", "UTF-8"], [" a  b c  ", "UTF-8"]]
+20 sp5 3: [[" ", "UTF-8"], [" ", "UTF-8"], ["a  b c  ", "UTF-8"]]
+20 scan5: [["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+20 sub5: ["_ _ _a_ _ _b_ _c_ _ _", "UTF-8"]
+20 sub5: ["é  a  b c  ", "UTF-8"]
+20 ss":" : [["  a  b c  ", "UTF-8"]]
+20 ss":" -2: [["  a  b c  ", "UTF-8"]]
+20 ss":" 0: [["  a  b c  ", "UTF-8"]]
+20 ss":" 1: [["  a  b c  ", "UTF-8"]]
+20 ss":" 2: [["  a  b c  ", "UTF-8"]]
+20 ss":" 3: [["  a  b c  ", "UTF-8"]]
+20 ss":" 99: [["  a  b c  ", "UTF-8"]]
+20 bi:: nil
+20 i:: nil
+20 inc: false
+20 cc: false
+20 sw: [false, false]
+20 rj: ["::::::::::  a  b c  ", "UTF-8"]
+20 ss" " : [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+20 ss" " -2: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"], ["", "UTF-8"]]
+20 ss" " 0: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+20 ss" " 1: [["  a  b c  ", "UTF-8"]]
+20 ss" " 2: [["a", "UTF-8"], ["b c  ", "UTF-8"]]
+20 ss" " 3: [["a", "UTF-8"], ["b", "UTF-8"], ["c  ", "UTF-8"]]
+20 ss" " 99: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"], ["", "UTF-8"]]
+20 bi : 0
+20 i : 1
+20 inc: true
+20 cc: false
+20 sw: [true, true]
+20 rj: ["            a  b c  ", "UTF-8"]
+20 ss"::" : [["  a  b c  ", "UTF-8"]]
+20 ss"::" -2: [["  a  b c  ", "UTF-8"]]
+20 ss"::" 0: [["  a  b c  ", "UTF-8"]]
+20 ss"::" 1: [["  a  b c  ", "UTF-8"]]
+20 ss"::" 2: [["  a  b c  ", "UTF-8"]]
+20 ss"::" 3: [["  a  b c  ", "UTF-8"]]
+20 ss"::" 99: [["  a  b c  ", "UTF-8"]]
+20 bi::: nil
+20 i::: nil
+20 inc: false
+20 cc: false
+20 sw: [false, false]
+20 rj: ["::::::::::  a  b c  ", "UTF-8"]
+20 ss":" : [["  a  b c  ", "UTF-8"]]
+20 ss":" -2: [["  a  b c  ", "UTF-8"]]
+20 ss":" 0: [["  a  b c  ", "UTF-8"]]
+20 ss":" 1: [["  a  b c  ", "UTF-8"]]
+20 ss":" 2: [["  a  b c  ", "UTF-8"]]
+20 ss":" 3: [["  a  b c  ", "UTF-8"]]
+20 ss":" 99: [["  a  b c  ", "UTF-8"]]
+20 bi:: nil
+20 i:: nil
+20 inc: false
+20 cc: false
+20 sw: [false, false]
+20 rj: ["::::::::::  a  b c  ", "UTF-8"]
+20 ss"é" : [["  a  b c  ", "UTF-8"]]
+20 ss"é" -2: [["  a  b c  ", "UTF-8"]]
+20 ss"é" 0: [["  a  b c  ", "UTF-8"]]
+20 ss"é" 1: [["  a  b c  ", "UTF-8"]]
+20 ss"é" 2: [["  a  b c  ", "UTF-8"]]
+20 ss"é" 3: [["  a  b c  ", "UTF-8"]]
+20 ss"é" 99: [["  a  b c  ", "UTF-8"]]
+20 bié: nil
+20 ié: nil
+20 inc: false
+20 cc: false
+20 sw: [false, false]
+20 rj: ["éééééééééé  a  b c  ", "UTF-8"]
+20 ss"\xC3\xA9" : [["  a  b c  ", "UTF-8"]]
+20 ss"\xC3\xA9" -2: [["  a  b c  ", "UTF-8"]]
+20 ss"\xC3\xA9" 0: [["  a  b c  ", "UTF-8"]]
+20 ss"\xC3\xA9" 1: [["  a  b c  ", "UTF-8"]]
+20 ss"\xC3\xA9" 2: [["  a  b c  ", "UTF-8"]]
+20 ss"\xC3\xA9" 3: [["  a  b c  ", "UTF-8"]]
+20 ss"\xC3\xA9" 99: [["  a  b c  ", "UTF-8"]]
+20 bié: nil
+20 ié: nil
+20 inc: false
+20 cc: false
+20 sw: [false, false]
+20 rj: ["\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9  a  b c  ", "ASCII-8BIT"]
+20 ssnil : [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+20 ssnil -2: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"], ["", "UTF-8"]]
+20 ssnil 0: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"]]
+20 ssnil 1: [["  a  b c  ", "UTF-8"]]
+20 ssnil 2: [["a", "UTF-8"], ["b c  ", "UTF-8"]]
+20 ssnil 3: [["a", "UTF-8"], ["b", "UTF-8"], ["c  ", "UTF-8"]]
+20 ssnil 99: [["a", "UTF-8"], ["b", "UTF-8"], ["c", "UTF-8"], ["", "UTF-8"]]
+20 sl[0]: [[" ", "UTF-8"], [" a  b c  ", "UTF-8"]]
+20 sl[1]: [[" ", "UTF-8"], [" a  b c  ", "UTF-8"]]
+20 sl[-1]: [[" ", "UTF-8"], ["  a  b c ", "UTF-8"]]
+20 sl[99]: [nil, ["  a  b c  ", "UTF-8"]]
+20 sl[-99]: [nil, ["  a  b c  ", "UTF-8"]]
+20 sl[0, 2]: [["  ", "UTF-8"], ["a  b c  ", "UTF-8"]]
+20 sl[1, 0]: [["", "UTF-8"], ["  a  b c  ", "UTF-8"]]
+20 sl[1, 99]: [[" a  b c  ", "UTF-8"], [" ", "UTF-8"]]
+20 sl[2, -1]: [nil, ["  a  b c  ", "UTF-8"]]
+20 sl[-2, 1]: [[" ", "UTF-8"], ["  a  b c ", "UTF-8"]]
+20 sl[0..1]: [["  ", "UTF-8"], ["a  b c  ", "UTF-8"]]
+20 sl[1..]: [[" a  b c  ", "UTF-8"], [" ", "UTF-8"]]
+20 sl[..1]: [["  ", "UTF-8"], ["a  b c  ", "UTF-8"]]
+20 sl[5..9]: [["b c  ", "UTF-8"], ["  a  ", "UTF-8"]]
+20 sl[99..]: [nil, ["  a  b c  ", "UTF-8"]]
+20 sl[-2..-1]: [["  ", "UTF-8"], ["  a  b c", "UTF-8"]]
+20 sl[0...0]: [["", "UTF-8"], ["  a  b c  ", "UTF-8"]]
+20 sl["b"]: [["b", "UTF-8"], ["  a   c  ", "UTF-8"]]
+20 sl[/b/]: [["b", "UTF-8"], ["  a   c  ", "UTF-8"]]
+20 feUTF-8: [["  a  b c  ", "UTF-8"], true, true, 10]
+20 feASCII-8BIT: [["  a  b c  ", "ASCII-8BIT"], true, true, 10]
+20 feASCII-8BIT: [["  a  b c  ", "ASCII-8BIT"], true, true, 10]
+20 feUS-ASCII: [["  a  b c  ", "US-ASCII"], true, true, 10]
+20 feISO-8859-1: [["  a  b c  ", "ISO-8859-1"], true, true, 10]
+20 feUTF-8: [["  a  b c  ", "UTF-8"], true, true, 10]
+20 febinary: [["  a  b c  ", "ASCII-8BIT"], true, true, 10]
+20 fe: [TypeError, "no implicit conversion of nil into String"]
+20 fe3: [TypeError, "no implicit conversion of Integer into String"]
+21 m0: [[[" ", "ASCII-8BIT"]], ["", "ASCII-8BIT"], [" a  b c  ", "ASCII-8BIT"]]
+21 ===0: [true, [[" ", "ASCII-8BIT"], ["", "ASCII-8BIT"], nil]]
+21 =~0: [0, [" ", "ASCII-8BIT"], [" a  b c  ", "ASCII-8BIT"]]
+21 ?0: true
+21 to_s0: {}
+21 sp0 : [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["a", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+21 sp0 -1: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["a", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+21 sp0 0: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["a", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+21 sp0 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 sp0 2: [["", "ASCII-8BIT"], [" a  b c  ", "ASCII-8BIT"]]
+21 sp0 3: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["a  b c  ", "ASCII-8BIT"]]
+21 scan0: [[" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"]]
+21 sub0: ["__a__b_c__", "ASCII-8BIT"]
+21 sub0: ["é a  b c  ", "UTF-8"]
+21 m1: [[[" ", "ASCII-8BIT"]], ["", "ASCII-8BIT"], [" a  b c  ", "ASCII-8BIT"]]
+21 ===1: [true, [[" ", "ASCII-8BIT"], ["", "ASCII-8BIT"], nil]]
+21 =~1: [0, [" ", "ASCII-8BIT"], [" a  b c  ", "ASCII-8BIT"]]
+21 ?1: true
+21 to_s1: {}
+21 sp1 : [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["a", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+21 sp1 -1: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["a", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+21 sp1 0: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["a", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+21 sp1 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 sp1 2: [["", "ASCII-8BIT"], [" a  b c  ", "ASCII-8BIT"]]
+21 sp1 3: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["a  b c  ", "ASCII-8BIT"]]
+21 scan1: [[" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"]]
+21 sub1: ["__a__b_c__", "ASCII-8BIT"]
+21 sub1: ["é a  b c  ", "UTF-8"]
+21 m2: [[["a", "ASCII-8BIT"], ["a", "ASCII-8BIT"], nil], ["  ", "ASCII-8BIT"], ["  b c  ", "ASCII-8BIT"]]
+21 ===2: [true, [["a", "ASCII-8BIT"], ["  ", "ASCII-8BIT"], ["a", "ASCII-8BIT"]]]
+21 =~2: [2, ["a", "ASCII-8BIT"], ["  b c  ", "ASCII-8BIT"]]
+21 ?2: true
+21 to_s2: {}
+21 sp2 : [["  ", "ASCII-8BIT"], ["a", "ASCII-8BIT"], ["  ", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["  ", "ASCII-8BIT"]]
+21 sp2 -1: [["  ", "ASCII-8BIT"], ["a", "ASCII-8BIT"], ["  ", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["  ", "ASCII-8BIT"]]
+21 sp2 0: [["  ", "ASCII-8BIT"], ["a", "ASCII-8BIT"], ["  ", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["  ", "ASCII-8BIT"]]
+21 sp2 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 sp2 2: [["  ", "ASCII-8BIT"], ["a", "ASCII-8BIT"], ["  b c  ", "ASCII-8BIT"]]
+21 sp2 3: [["  ", "ASCII-8BIT"], ["a", "ASCII-8BIT"], ["  ", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [" c  ", "ASCII-8BIT"]]
+21 scan2: [[["a", "ASCII-8BIT"], nil], [["b", "ASCII-8BIT"], nil], [["c", "ASCII-8BIT"], nil]]
+21 sub2: ["  _  _ _  ", "ASCII-8BIT"]
+21 sub2: ["  é  b c  ", "UTF-8"]
+21 m3: [[["b", "ASCII-8BIT"], ["b", "ASCII-8BIT"]], ["  a  ", "ASCII-8BIT"], [" c  ", "ASCII-8BIT"]]
+21 ===3: [true, [["b", "ASCII-8BIT"], ["  a  ", "ASCII-8BIT"], ["b", "ASCII-8BIT"]]]
+21 =~3: [5, ["b", "ASCII-8BIT"], [" c  ", "ASCII-8BIT"]]
+21 ?3: true
+21 to_s3: {"q" => "b"}
+21 sp3 : [["  a  ", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [" c  ", "ASCII-8BIT"]]
+21 sp3 -1: [["  a  ", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [" c  ", "ASCII-8BIT"]]
+21 sp3 0: [["  a  ", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [" c  ", "ASCII-8BIT"]]
+21 sp3 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 sp3 2: [["  a  ", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [" c  ", "ASCII-8BIT"]]
+21 sp3 3: [["  a  ", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [" c  ", "ASCII-8BIT"]]
+21 scan3: [[["b", "ASCII-8BIT"]]]
+21 sub3: ["  a  _ c  ", "ASCII-8BIT"]
+21 sub3: ["  a  é c  ", "UTF-8"]
+21 m4: nil
+21 ===4: [false, nil]
+21 =~4: [nil, nil, nil]
+21 ?4: false
+21 to_s4: nil
+21 sp4 : [["  a  b c  ", "ASCII-8BIT"]]
+21 sp4 -1: [["  a  b c  ", "ASCII-8BIT"]]
+21 sp4 0: [["  a  b c  ", "ASCII-8BIT"]]
+21 sp4 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 sp4 2: [["  a  b c  ", "ASCII-8BIT"]]
+21 sp4 3: [["  a  b c  ", "ASCII-8BIT"]]
+21 scan4: []
+21 sub4: ["  a  b c  ", "ASCII-8BIT"]
+21 sub4: ["  a  b c  ", "ASCII-8BIT"]
+21 m5: [[["", "ASCII-8BIT"]], ["", "ASCII-8BIT"], ["  a  b c  ", "ASCII-8BIT"]]
+21 ===5: [true, [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], nil]]
+21 =~5: [0, ["", "ASCII-8BIT"], ["  a  b c  ", "ASCII-8BIT"]]
+21 ?5: true
+21 to_s5: {}
+21 sp5 : [[" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["a", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["c", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"]]
+21 sp5 -1: [[" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["a", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["c", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+21 sp5 0: [[" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["a", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["b", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["c", "ASCII-8BIT"], [" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"]]
+21 sp5 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 sp5 2: [[" ", "ASCII-8BIT"], [" a  b c  ", "ASCII-8BIT"]]
+21 sp5 3: [[" ", "ASCII-8BIT"], [" ", "ASCII-8BIT"], ["a  b c  ", "ASCII-8BIT"]]
+21 scan5: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+21 sub5: ["_ _ _a_ _ _b_ _c_ _ _", "ASCII-8BIT"]
+21 sub5: ["é  a  b c  ", "UTF-8"]
+21 ss":" : [["  a  b c  ", "ASCII-8BIT"]]
+21 ss":" -2: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss":" 0: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss":" 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss":" 2: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss":" 3: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss":" 99: [["  a  b c  ", "ASCII-8BIT"]]
+21 bi:: nil
+21 i:: nil
+21 inc: false
+21 cc: false
+21 sw: [false, false]
+21 rj: ["::::::::::  a  b c  ", "ASCII-8BIT"]
+21 ss" " : [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+21 ss" " -2: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+21 ss" " 0: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+21 ss" " 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss" " 2: [["a", "ASCII-8BIT"], ["b c  ", "ASCII-8BIT"]]
+21 ss" " 3: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c  ", "ASCII-8BIT"]]
+21 ss" " 99: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+21 bi : 0
+21 i : 1
+21 inc: true
+21 cc: false
+21 sw: [true, true]
+21 rj: ["            a  b c  ", "ASCII-8BIT"]
+21 ss"::" : [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"::" -2: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"::" 0: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"::" 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"::" 2: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"::" 3: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"::" 99: [["  a  b c  ", "ASCII-8BIT"]]
+21 bi::: nil
+21 i::: nil
+21 inc: false
+21 cc: false
+21 sw: [false, false]
+21 rj: ["::::::::::  a  b c  ", "ASCII-8BIT"]
+21 ss":" : [["  a  b c  ", "ASCII-8BIT"]]
+21 ss":" -2: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss":" 0: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss":" 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss":" 2: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss":" 3: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss":" 99: [["  a  b c  ", "ASCII-8BIT"]]
+21 bi:: nil
+21 i:: nil
+21 inc: false
+21 cc: false
+21 sw: [false, false]
+21 rj: ["::::::::::  a  b c  ", "ASCII-8BIT"]
+21 ss"é" : [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"é" -2: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"é" 0: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"é" 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"é" 2: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"é" 3: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"é" 99: [["  a  b c  ", "ASCII-8BIT"]]
+21 bié: nil
+21 ié: nil
+21 inc: false
+21 cc: false
+21 sw: [false, false]
+21 rj: ["éééééééééé  a  b c  ", "UTF-8"]
+21 ss"\xC3\xA9" : [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"\xC3\xA9" -2: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"\xC3\xA9" 0: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"\xC3\xA9" 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"\xC3\xA9" 2: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"\xC3\xA9" 3: [["  a  b c  ", "ASCII-8BIT"]]
+21 ss"\xC3\xA9" 99: [["  a  b c  ", "ASCII-8BIT"]]
+21 bié: nil
+21 ié: nil
+21 inc: false
+21 cc: false
+21 sw: [false, false]
+21 rj: ["\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9  a  b c  ", "ASCII-8BIT"]
+21 ssnil : [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+21 ssnil -2: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+21 ssnil 0: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"]]
+21 ssnil 1: [["  a  b c  ", "ASCII-8BIT"]]
+21 ssnil 2: [["a", "ASCII-8BIT"], ["b c  ", "ASCII-8BIT"]]
+21 ssnil 3: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c  ", "ASCII-8BIT"]]
+21 ssnil 99: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"], ["c", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+21 sl[0]: [[" ", "ASCII-8BIT"], [" a  b c  ", "ASCII-8BIT"]]
+21 sl[1]: [[" ", "ASCII-8BIT"], [" a  b c  ", "ASCII-8BIT"]]
+21 sl[-1]: [[" ", "ASCII-8BIT"], ["  a  b c ", "ASCII-8BIT"]]
+21 sl[99]: [nil, ["  a  b c  ", "ASCII-8BIT"]]
+21 sl[-99]: [nil, ["  a  b c  ", "ASCII-8BIT"]]
+21 sl[0, 2]: [["  ", "ASCII-8BIT"], ["a  b c  ", "ASCII-8BIT"]]
+21 sl[1, 0]: [["", "ASCII-8BIT"], ["  a  b c  ", "ASCII-8BIT"]]
+21 sl[1, 99]: [[" a  b c  ", "ASCII-8BIT"], [" ", "ASCII-8BIT"]]
+21 sl[2, -1]: [nil, ["  a  b c  ", "ASCII-8BIT"]]
+21 sl[-2, 1]: [[" ", "ASCII-8BIT"], ["  a  b c ", "ASCII-8BIT"]]
+21 sl[0..1]: [["  ", "ASCII-8BIT"], ["a  b c  ", "ASCII-8BIT"]]
+21 sl[1..]: [[" a  b c  ", "ASCII-8BIT"], [" ", "ASCII-8BIT"]]
+21 sl[..1]: [["  ", "ASCII-8BIT"], ["a  b c  ", "ASCII-8BIT"]]
+21 sl[5..9]: [["b c  ", "ASCII-8BIT"], ["  a  ", "ASCII-8BIT"]]
+21 sl[99..]: [nil, ["  a  b c  ", "ASCII-8BIT"]]
+21 sl[-2..-1]: [["  ", "ASCII-8BIT"], ["  a  b c", "ASCII-8BIT"]]
+21 sl[0...0]: [["", "ASCII-8BIT"], ["  a  b c  ", "ASCII-8BIT"]]
+21 sl["b"]: [["b", "UTF-8"], ["  a   c  ", "ASCII-8BIT"]]
+21 sl[/b/]: [["b", "ASCII-8BIT"], ["  a   c  ", "ASCII-8BIT"]]
+21 feUTF-8: [["  a  b c  ", "UTF-8"], true, true, 10]
+21 feASCII-8BIT: [["  a  b c  ", "ASCII-8BIT"], true, true, 10]
+21 feASCII-8BIT: [["  a  b c  ", "ASCII-8BIT"], true, true, 10]
+21 feUS-ASCII: [["  a  b c  ", "US-ASCII"], true, true, 10]
+21 feISO-8859-1: [["  a  b c  ", "ISO-8859-1"], true, true, 10]
+21 feUTF-8: [["  a  b c  ", "UTF-8"], true, true, 10]
+21 febinary: [["  a  b c  ", "ASCII-8BIT"], true, true, 10]
+21 fe: [TypeError, "no implicit conversion of nil into String"]
+21 fe3: [TypeError, "no implicit conversion of Integer into String"]
+30 m0: nil
+30 ===0: [false, nil]
+30 =~0: [nil, nil, nil]
+30 ?0: false
+30 to_s0: nil
+30 sp0 : []
+30 sp0 -1: []
+30 sp0 0: []
+30 sp0 1: []
+30 sp0 2: []
+30 sp0 3: []
+30 scan0: []
+30 sub0: ["", "UTF-8"]
+30 sub0: ["", "UTF-8"]
+30 m1: nil
+30 ===1: [false, nil]
+30 =~1: [nil, nil, nil]
+30 ?1: false
+30 to_s1: nil
+30 sp1 : []
+30 sp1 -1: []
+30 sp1 0: []
+30 sp1 1: []
+30 sp1 2: []
+30 sp1 3: []
+30 scan1: []
+30 sub1: ["", "UTF-8"]
+30 sub1: ["", "UTF-8"]
+30 m2: nil
+30 ===2: [false, nil]
+30 =~2: [nil, nil, nil]
+30 ?2: false
+30 to_s2: nil
+30 sp2 : []
+30 sp2 -1: []
+30 sp2 0: []
+30 sp2 1: []
+30 sp2 2: []
+30 sp2 3: []
+30 scan2: []
+30 sub2: ["", "UTF-8"]
+30 sub2: ["", "UTF-8"]
+30 m3: nil
+30 ===3: [false, nil]
+30 =~3: [nil, nil, nil]
+30 ?3: false
+30 to_s3: nil
+30 sp3 : []
+30 sp3 -1: []
+30 sp3 0: []
+30 sp3 1: []
+30 sp3 2: []
+30 sp3 3: []
+30 scan3: []
+30 sub3: ["", "UTF-8"]
+30 sub3: ["", "UTF-8"]
+30 m4: nil
+30 ===4: [false, nil]
+30 =~4: [nil, nil, nil]
+30 ?4: false
+30 to_s4: nil
+30 sp4 : []
+30 sp4 -1: []
+30 sp4 0: []
+30 sp4 1: []
+30 sp4 2: []
+30 sp4 3: []
+30 scan4: []
+30 sub4: ["", "UTF-8"]
+30 sub4: ["", "UTF-8"]
+30 m5: [[["", "UTF-8"]], ["", "UTF-8"], ["", "UTF-8"]]
+30 ===5: [true, [["", "UTF-8"], ["", "UTF-8"], nil]]
+30 =~5: [0, ["", "UTF-8"], ["", "UTF-8"]]
+30 ?5: true
+30 to_s5: {}
+30 sp5 : []
+30 sp5 -1: []
+30 sp5 0: []
+30 sp5 1: []
+30 sp5 2: []
+30 sp5 3: []
+30 scan5: [["", "UTF-8"]]
+30 sub5: ["_", "UTF-8"]
+30 sub5: ["é", "UTF-8"]
+30 ss":" : []
+30 ss":" -2: []
+30 ss":" 0: []
+30 ss":" 1: []
+30 ss":" 2: []
+30 ss":" 3: []
+30 ss":" 99: []
+30 bi:: nil
+30 i:: nil
+30 inc: false
+30 cc: false
+30 sw: [false, false]
+30 rj: ["::::::::::::::::::::", "UTF-8"]
+30 ss" " : []
+30 ss" " -2: []
+30 ss" " 0: []
+30 ss" " 1: []
+30 ss" " 2: []
+30 ss" " 3: []
+30 ss" " 99: []
+30 bi : nil
+30 i : nil
+30 inc: false
+30 cc: false
+30 sw: [false, false]
+30 rj: ["                    ", "UTF-8"]
+30 ss"::" : []
+30 ss"::" -2: []
+30 ss"::" 0: []
+30 ss"::" 1: []
+30 ss"::" 2: []
+30 ss"::" 3: []
+30 ss"::" 99: []
+30 bi::: nil
+30 i::: nil
+30 inc: false
+30 cc: false
+30 sw: [false, false]
+30 rj: ["::::::::::::::::::::", "UTF-8"]
+30 ss":" : []
+30 ss":" -2: []
+30 ss":" 0: []
+30 ss":" 1: []
+30 ss":" 2: []
+30 ss":" 3: []
+30 ss":" 99: []
+30 bi:: nil
+30 i:: nil
+30 inc: false
+30 cc: false
+30 sw: [false, false]
+30 rj: ["::::::::::::::::::::", "UTF-8"]
+30 ss"é" : []
+30 ss"é" -2: []
+30 ss"é" 0: []
+30 ss"é" 1: []
+30 ss"é" 2: []
+30 ss"é" 3: []
+30 ss"é" 99: []
+30 bié: nil
+30 ié: nil
+30 inc: false
+30 cc: false
+30 sw: [false, false]
+30 rj: ["éééééééééééééééééééé", "UTF-8"]
+30 ss"\xC3\xA9" : []
+30 ss"\xC3\xA9" -2: []
+30 ss"\xC3\xA9" 0: []
+30 ss"\xC3\xA9" 1: []
+30 ss"\xC3\xA9" 2: []
+30 ss"\xC3\xA9" 3: []
+30 ss"\xC3\xA9" 99: []
+30 bié: nil
+30 ié: nil
+30 inc: false
+30 cc: false
+30 sw: [false, false]
+30 rj: ["\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9", "ASCII-8BIT"]
+30 ssnil : []
+30 ssnil -2: []
+30 ssnil 0: []
+30 ssnil 1: []
+30 ssnil 2: []
+30 ssnil 3: []
+30 ssnil 99: []
+30 sl[0]: [nil, ["", "UTF-8"]]
+30 sl[1]: [nil, ["", "UTF-8"]]
+30 sl[-1]: [nil, ["", "UTF-8"]]
+30 sl[99]: [nil, ["", "UTF-8"]]
+30 sl[-99]: [nil, ["", "UTF-8"]]
+30 sl[0, 2]: [["", "UTF-8"], ["", "UTF-8"]]
+30 sl[1, 0]: [nil, ["", "UTF-8"]]
+30 sl[1, 99]: [nil, ["", "UTF-8"]]
+30 sl[2, -1]: [nil, ["", "UTF-8"]]
+30 sl[-2, 1]: [nil, ["", "UTF-8"]]
+30 sl[0..1]: [["", "UTF-8"], ["", "UTF-8"]]
+30 sl[1..]: [nil, ["", "UTF-8"]]
+30 sl[..1]: [["", "UTF-8"], ["", "UTF-8"]]
+30 sl[5..9]: [nil, ["", "UTF-8"]]
+30 sl[99..]: [nil, ["", "UTF-8"]]
+30 sl[-2..-1]: [nil, ["", "UTF-8"]]
+30 sl[0...0]: [["", "UTF-8"], ["", "UTF-8"]]
+30 sl["b"]: [nil, ["", "UTF-8"]]
+30 sl[/b/]: [nil, ["", "UTF-8"]]
+30 feUTF-8: [["", "UTF-8"], true, true, 0]
+30 feASCII-8BIT: [["", "ASCII-8BIT"], true, true, 0]
+30 feASCII-8BIT: [["", "ASCII-8BIT"], true, true, 0]
+30 feUS-ASCII: [["", "US-ASCII"], true, true, 0]
+30 feISO-8859-1: [["", "ISO-8859-1"], true, true, 0]
+30 feUTF-8: [["", "UTF-8"], true, true, 0]
+30 febinary: [["", "ASCII-8BIT"], true, true, 0]
+30 fe: [TypeError, "no implicit conversion of nil into String"]
+30 fe3: [TypeError, "no implicit conversion of Integer into String"]
+31 m0: nil
+31 ===0: [false, nil]
+31 =~0: [nil, nil, nil]
+31 ?0: false
+31 to_s0: nil
+31 sp0 : []
+31 sp0 -1: []
+31 sp0 0: []
+31 sp0 1: []
+31 sp0 2: []
+31 sp0 3: []
+31 scan0: []
+31 sub0: ["", "ASCII-8BIT"]
+31 sub0: ["", "ASCII-8BIT"]
+31 m1: nil
+31 ===1: [false, nil]
+31 =~1: [nil, nil, nil]
+31 ?1: false
+31 to_s1: nil
+31 sp1 : []
+31 sp1 -1: []
+31 sp1 0: []
+31 sp1 1: []
+31 sp1 2: []
+31 sp1 3: []
+31 scan1: []
+31 sub1: ["", "ASCII-8BIT"]
+31 sub1: ["", "ASCII-8BIT"]
+31 m2: nil
+31 ===2: [false, nil]
+31 =~2: [nil, nil, nil]
+31 ?2: false
+31 to_s2: nil
+31 sp2 : []
+31 sp2 -1: []
+31 sp2 0: []
+31 sp2 1: []
+31 sp2 2: []
+31 sp2 3: []
+31 scan2: []
+31 sub2: ["", "ASCII-8BIT"]
+31 sub2: ["", "ASCII-8BIT"]
+31 m3: nil
+31 ===3: [false, nil]
+31 =~3: [nil, nil, nil]
+31 ?3: false
+31 to_s3: nil
+31 sp3 : []
+31 sp3 -1: []
+31 sp3 0: []
+31 sp3 1: []
+31 sp3 2: []
+31 sp3 3: []
+31 scan3: []
+31 sub3: ["", "ASCII-8BIT"]
+31 sub3: ["", "ASCII-8BIT"]
+31 m4: nil
+31 ===4: [false, nil]
+31 =~4: [nil, nil, nil]
+31 ?4: false
+31 to_s4: nil
+31 sp4 : []
+31 sp4 -1: []
+31 sp4 0: []
+31 sp4 1: []
+31 sp4 2: []
+31 sp4 3: []
+31 scan4: []
+31 sub4: ["", "ASCII-8BIT"]
+31 sub4: ["", "ASCII-8BIT"]
+31 m5: [[["", "ASCII-8BIT"]], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+31 ===5: [true, [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], nil]]
+31 =~5: [0, ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+31 ?5: true
+31 to_s5: {}
+31 sp5 : []
+31 sp5 -1: []
+31 sp5 0: []
+31 sp5 1: []
+31 sp5 2: []
+31 sp5 3: []
+31 scan5: [["", "ASCII-8BIT"]]
+31 sub5: ["_", "ASCII-8BIT"]
+31 sub5: ["é", "UTF-8"]
+31 ss":" : []
+31 ss":" -2: []
+31 ss":" 0: []
+31 ss":" 1: []
+31 ss":" 2: []
+31 ss":" 3: []
+31 ss":" 99: []
+31 bi:: nil
+31 i:: nil
+31 inc: false
+31 cc: false
+31 sw: [false, false]
+31 rj: ["::::::::::::::::::::", "ASCII-8BIT"]
+31 ss" " : []
+31 ss" " -2: []
+31 ss" " 0: []
+31 ss" " 1: []
+31 ss" " 2: []
+31 ss" " 3: []
+31 ss" " 99: []
+31 bi : nil
+31 i : nil
+31 inc: false
+31 cc: false
+31 sw: [false, false]
+31 rj: ["                    ", "ASCII-8BIT"]
+31 ss"::" : []
+31 ss"::" -2: []
+31 ss"::" 0: []
+31 ss"::" 1: []
+31 ss"::" 2: []
+31 ss"::" 3: []
+31 ss"::" 99: []
+31 bi::: nil
+31 i::: nil
+31 inc: false
+31 cc: false
+31 sw: [false, false]
+31 rj: ["::::::::::::::::::::", "ASCII-8BIT"]
+31 ss":" : []
+31 ss":" -2: []
+31 ss":" 0: []
+31 ss":" 1: []
+31 ss":" 2: []
+31 ss":" 3: []
+31 ss":" 99: []
+31 bi:: nil
+31 i:: nil
+31 inc: false
+31 cc: false
+31 sw: [false, false]
+31 rj: ["::::::::::::::::::::", "ASCII-8BIT"]
+31 ss"é" : []
+31 ss"é" -2: []
+31 ss"é" 0: []
+31 ss"é" 1: []
+31 ss"é" 2: []
+31 ss"é" 3: []
+31 ss"é" 99: []
+31 bié: nil
+31 ié: nil
+31 inc: false
+31 cc: false
+31 sw: [false, false]
+31 rj: ["éééééééééééééééééééé", "UTF-8"]
+31 ss"\xC3\xA9" : []
+31 ss"\xC3\xA9" -2: []
+31 ss"\xC3\xA9" 0: []
+31 ss"\xC3\xA9" 1: []
+31 ss"\xC3\xA9" 2: []
+31 ss"\xC3\xA9" 3: []
+31 ss"\xC3\xA9" 99: []
+31 bié: nil
+31 ié: nil
+31 inc: false
+31 cc: false
+31 sw: [false, false]
+31 rj: ["\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9", "ASCII-8BIT"]
+31 ssnil : []
+31 ssnil -2: []
+31 ssnil 0: []
+31 ssnil 1: []
+31 ssnil 2: []
+31 ssnil 3: []
+31 ssnil 99: []
+31 sl[0]: [nil, ["", "ASCII-8BIT"]]
+31 sl[1]: [nil, ["", "ASCII-8BIT"]]
+31 sl[-1]: [nil, ["", "ASCII-8BIT"]]
+31 sl[99]: [nil, ["", "ASCII-8BIT"]]
+31 sl[-99]: [nil, ["", "ASCII-8BIT"]]
+31 sl[0, 2]: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+31 sl[1, 0]: [nil, ["", "ASCII-8BIT"]]
+31 sl[1, 99]: [nil, ["", "ASCII-8BIT"]]
+31 sl[2, -1]: [nil, ["", "ASCII-8BIT"]]
+31 sl[-2, 1]: [nil, ["", "ASCII-8BIT"]]
+31 sl[0..1]: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+31 sl[1..]: [nil, ["", "ASCII-8BIT"]]
+31 sl[..1]: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+31 sl[5..9]: [nil, ["", "ASCII-8BIT"]]
+31 sl[99..]: [nil, ["", "ASCII-8BIT"]]
+31 sl[-2..-1]: [nil, ["", "ASCII-8BIT"]]
+31 sl[0...0]: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+31 sl["b"]: [nil, ["", "ASCII-8BIT"]]
+31 sl[/b/]: [nil, ["", "ASCII-8BIT"]]
+31 feUTF-8: [["", "UTF-8"], true, true, 0]
+31 feASCII-8BIT: [["", "ASCII-8BIT"], true, true, 0]
+31 feASCII-8BIT: [["", "ASCII-8BIT"], true, true, 0]
+31 feUS-ASCII: [["", "US-ASCII"], true, true, 0]
+31 feISO-8859-1: [["", "ISO-8859-1"], true, true, 0]
+31 feUTF-8: [["", "UTF-8"], true, true, 0]
+31 febinary: [["", "ASCII-8BIT"], true, true, 0]
+31 fe: [TypeError, "no implicit conversion of nil into String"]
+31 fe3: [TypeError, "no implicit conversion of Integer into String"]
+40 m0: [[[":", "UTF-8"]], ["", "UTF-8"], ["::", "UTF-8"]]
+40 ===0: [true, [[":", "UTF-8"], ["", "UTF-8"], nil]]
+40 =~0: [0, [":", "UTF-8"], ["::", "UTF-8"]]
+40 ?0: true
+40 to_s0: {}
+40 sp0 : []
+40 sp0 -1: [["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+40 sp0 0: []
+40 sp0 1: [[":::", "UTF-8"]]
+40 sp0 2: [["", "UTF-8"], ["::", "UTF-8"]]
+40 sp0 3: [["", "UTF-8"], ["", "UTF-8"], [":", "UTF-8"]]
+40 scan0: [[":", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"]]
+40 sub0: ["___", "UTF-8"]
+40 sub0: ["é::", "UTF-8"]
+40 m1: [[[":", "UTF-8"]], ["", "UTF-8"], ["::", "UTF-8"]]
+40 ===1: [true, [[":", "UTF-8"], ["", "UTF-8"], nil]]
+40 =~1: [0, [":", "UTF-8"], ["::", "UTF-8"]]
+40 ?1: true
+40 to_s1: {}
+40 sp1 : []
+40 sp1 -1: [["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+40 sp1 0: []
+40 sp1 1: [[":::", "UTF-8"]]
+40 sp1 2: [["", "UTF-8"], ["::", "UTF-8"]]
+40 sp1 3: [["", "UTF-8"], ["", "UTF-8"], [":", "UTF-8"]]
+40 scan1: [[":", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"]]
+40 sub1: ["___", "UTF-8"]
+40 sub1: ["é::", "UTF-8"]
+40 m2: nil
+40 ===2: [false, nil]
+40 =~2: [nil, nil, nil]
+40 ?2: false
+40 to_s2: nil
+40 sp2 : [[":::", "UTF-8"]]
+40 sp2 -1: [[":::", "UTF-8"]]
+40 sp2 0: [[":::", "UTF-8"]]
+40 sp2 1: [[":::", "UTF-8"]]
+40 sp2 2: [[":::", "UTF-8"]]
+40 sp2 3: [[":::", "UTF-8"]]
+40 scan2: []
+40 sub2: [":::", "UTF-8"]
+40 sub2: [":::", "UTF-8"]
+40 m3: nil
+40 ===3: [false, nil]
+40 =~3: [nil, nil, nil]
+40 ?3: false
+40 to_s3: nil
+40 sp3 : [[":::", "UTF-8"]]
+40 sp3 -1: [[":::", "UTF-8"]]
+40 sp3 0: [[":::", "UTF-8"]]
+40 sp3 1: [[":::", "UTF-8"]]
+40 sp3 2: [[":::", "UTF-8"]]
+40 sp3 3: [[":::", "UTF-8"]]
+40 scan3: []
+40 sub3: [":::", "UTF-8"]
+40 sub3: [":::", "UTF-8"]
+40 m4: nil
+40 ===4: [false, nil]
+40 =~4: [nil, nil, nil]
+40 ?4: false
+40 to_s4: nil
+40 sp4 : [[":::", "UTF-8"]]
+40 sp4 -1: [[":::", "UTF-8"]]
+40 sp4 0: [[":::", "UTF-8"]]
+40 sp4 1: [[":::", "UTF-8"]]
+40 sp4 2: [[":::", "UTF-8"]]
+40 sp4 3: [[":::", "UTF-8"]]
+40 scan4: []
+40 sub4: [":::", "UTF-8"]
+40 sub4: [":::", "UTF-8"]
+40 m5: [[["", "UTF-8"]], ["", "UTF-8"], [":::", "UTF-8"]]
+40 ===5: [true, [["", "UTF-8"], ["", "UTF-8"], nil]]
+40 =~5: [0, ["", "UTF-8"], [":::", "UTF-8"]]
+40 ?5: true
+40 to_s5: {}
+40 sp5 : [[":", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"]]
+40 sp5 -1: [[":", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"], ["", "UTF-8"]]
+40 sp5 0: [[":", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"]]
+40 sp5 1: [[":::", "UTF-8"]]
+40 sp5 2: [[":", "UTF-8"], ["::", "UTF-8"]]
+40 sp5 3: [[":", "UTF-8"], [":", "UTF-8"], [":", "UTF-8"]]
+40 scan5: [["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+40 sub5: ["_:_:_:_", "UTF-8"]
+40 sub5: ["é:::", "UTF-8"]
+40 ss":" : []
+40 ss":" -2: [["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+40 ss":" 0: []
+40 ss":" 1: [[":::", "UTF-8"]]
+40 ss":" 2: [["", "UTF-8"], ["::", "UTF-8"]]
+40 ss":" 3: [["", "UTF-8"], ["", "UTF-8"], [":", "UTF-8"]]
+40 ss":" 99: [["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+40 bi:: 0
+40 i:: 1
+40 inc: true
+40 cc: false
+40 sw: [true, true]
+40 rj: ["::::::::::::::::::::", "UTF-8"]
+40 ss" " : [[":::", "UTF-8"]]
+40 ss" " -2: [[":::", "UTF-8"]]
+40 ss" " 0: [[":::", "UTF-8"]]
+40 ss" " 1: [[":::", "UTF-8"]]
+40 ss" " 2: [[":::", "UTF-8"]]
+40 ss" " 3: [[":::", "UTF-8"]]
+40 ss" " 99: [[":::", "UTF-8"]]
+40 bi : nil
+40 i : nil
+40 inc: false
+40 cc: false
+40 sw: [false, false]
+40 rj: ["                 :::", "UTF-8"]
+40 ss"::" : [["", "UTF-8"], [":", "UTF-8"]]
+40 ss"::" -2: [["", "UTF-8"], [":", "UTF-8"]]
+40 ss"::" 0: [["", "UTF-8"], [":", "UTF-8"]]
+40 ss"::" 1: [[":::", "UTF-8"]]
+40 ss"::" 2: [["", "UTF-8"], [":", "UTF-8"]]
+40 ss"::" 3: [["", "UTF-8"], [":", "UTF-8"]]
+40 ss"::" 99: [["", "UTF-8"], [":", "UTF-8"]]
+40 bi::: 0
+40 i::: 1
+40 inc: true
+40 cc: false
+40 sw: [true, true]
+40 rj: ["::::::::::::::::::::", "UTF-8"]
+40 ss":" : []
+40 ss":" -2: [["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+40 ss":" 0: []
+40 ss":" 1: [[":::", "UTF-8"]]
+40 ss":" 2: [["", "UTF-8"], ["::", "UTF-8"]]
+40 ss":" 3: [["", "UTF-8"], ["", "UTF-8"], [":", "UTF-8"]]
+40 ss":" 99: [["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"], ["", "UTF-8"]]
+40 bi:: 0
+40 i:: 1
+40 inc: true
+40 cc: false
+40 sw: [true, true]
+40 rj: ["::::::::::::::::::::", "UTF-8"]
+40 ss"é" : [[":::", "UTF-8"]]
+40 ss"é" -2: [[":::", "UTF-8"]]
+40 ss"é" 0: [[":::", "UTF-8"]]
+40 ss"é" 1: [[":::", "UTF-8"]]
+40 ss"é" 2: [[":::", "UTF-8"]]
+40 ss"é" 3: [[":::", "UTF-8"]]
+40 ss"é" 99: [[":::", "UTF-8"]]
+40 bié: nil
+40 ié: nil
+40 inc: false
+40 cc: false
+40 sw: [false, false]
+40 rj: ["ééééééééééééééééé:::", "UTF-8"]
+40 ss"\xC3\xA9" : [[":::", "UTF-8"]]
+40 ss"\xC3\xA9" -2: [[":::", "UTF-8"]]
+40 ss"\xC3\xA9" 0: [[":::", "UTF-8"]]
+40 ss"\xC3\xA9" 1: [[":::", "UTF-8"]]
+40 ss"\xC3\xA9" 2: [[":::", "UTF-8"]]
+40 ss"\xC3\xA9" 3: [[":::", "UTF-8"]]
+40 ss"\xC3\xA9" 99: [[":::", "UTF-8"]]
+40 bié: nil
+40 ié: nil
+40 inc: false
+40 cc: false
+40 sw: [false, false]
+40 rj: ["\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3:::", "ASCII-8BIT"]
+40 ssnil : [[":::", "UTF-8"]]
+40 ssnil -2: [[":::", "UTF-8"]]
+40 ssnil 0: [[":::", "UTF-8"]]
+40 ssnil 1: [[":::", "UTF-8"]]
+40 ssnil 2: [[":::", "UTF-8"]]
+40 ssnil 3: [[":::", "UTF-8"]]
+40 ssnil 99: [[":::", "UTF-8"]]
+40 sl[0]: [[":", "UTF-8"], ["::", "UTF-8"]]
+40 sl[1]: [[":", "UTF-8"], ["::", "UTF-8"]]
+40 sl[-1]: [[":", "UTF-8"], ["::", "UTF-8"]]
+40 sl[99]: [nil, [":::", "UTF-8"]]
+40 sl[-99]: [nil, [":::", "UTF-8"]]
+40 sl[0, 2]: [["::", "UTF-8"], [":", "UTF-8"]]
+40 sl[1, 0]: [["", "UTF-8"], [":::", "UTF-8"]]
+40 sl[1, 99]: [["::", "UTF-8"], [":", "UTF-8"]]
+40 sl[2, -1]: [nil, [":::", "UTF-8"]]
+40 sl[-2, 1]: [[":", "UTF-8"], ["::", "UTF-8"]]
+40 sl[0..1]: [["::", "UTF-8"], [":", "UTF-8"]]
+40 sl[1..]: [["::", "UTF-8"], [":", "UTF-8"]]
+40 sl[..1]: [["::", "UTF-8"], [":", "UTF-8"]]
+40 sl[5..9]: [nil, [":::", "UTF-8"]]
+40 sl[99..]: [nil, [":::", "UTF-8"]]
+40 sl[-2..-1]: [["::", "UTF-8"], [":", "UTF-8"]]
+40 sl[0...0]: [["", "UTF-8"], [":::", "UTF-8"]]
+40 sl["b"]: [nil, [":::", "UTF-8"]]
+40 sl[/b/]: [nil, [":::", "UTF-8"]]
+40 feUTF-8: [[":::", "UTF-8"], true, true, 3]
+40 feASCII-8BIT: [[":::", "ASCII-8BIT"], true, true, 3]
+40 feASCII-8BIT: [[":::", "ASCII-8BIT"], true, true, 3]
+40 feUS-ASCII: [[":::", "US-ASCII"], true, true, 3]
+40 feISO-8859-1: [[":::", "ISO-8859-1"], true, true, 3]
+40 feUTF-8: [[":::", "UTF-8"], true, true, 3]
+40 febinary: [[":::", "ASCII-8BIT"], true, true, 3]
+40 fe: [TypeError, "no implicit conversion of nil into String"]
+40 fe3: [TypeError, "no implicit conversion of Integer into String"]
+41 m0: [[[":", "ASCII-8BIT"]], ["", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 ===0: [true, [[":", "ASCII-8BIT"], ["", "ASCII-8BIT"], nil]]
+41 =~0: [0, [":", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 ?0: true
+41 to_s0: {}
+41 sp0 : []
+41 sp0 -1: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+41 sp0 0: []
+41 sp0 1: [[":::", "ASCII-8BIT"]]
+41 sp0 2: [["", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 sp0 3: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 scan0: [[":", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 sub0: ["___", "ASCII-8BIT"]
+41 sub0: ["é::", "UTF-8"]
+41 m1: [[[":", "ASCII-8BIT"]], ["", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 ===1: [true, [[":", "ASCII-8BIT"], ["", "ASCII-8BIT"], nil]]
+41 =~1: [0, [":", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 ?1: true
+41 to_s1: {}
+41 sp1 : []
+41 sp1 -1: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+41 sp1 0: []
+41 sp1 1: [[":::", "ASCII-8BIT"]]
+41 sp1 2: [["", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 sp1 3: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 scan1: [[":", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 sub1: ["___", "ASCII-8BIT"]
+41 sub1: ["é::", "UTF-8"]
+41 m2: nil
+41 ===2: [false, nil]
+41 =~2: [nil, nil, nil]
+41 ?2: false
+41 to_s2: nil
+41 sp2 : [[":::", "ASCII-8BIT"]]
+41 sp2 -1: [[":::", "ASCII-8BIT"]]
+41 sp2 0: [[":::", "ASCII-8BIT"]]
+41 sp2 1: [[":::", "ASCII-8BIT"]]
+41 sp2 2: [[":::", "ASCII-8BIT"]]
+41 sp2 3: [[":::", "ASCII-8BIT"]]
+41 scan2: []
+41 sub2: [":::", "ASCII-8BIT"]
+41 sub2: [":::", "ASCII-8BIT"]
+41 m3: nil
+41 ===3: [false, nil]
+41 =~3: [nil, nil, nil]
+41 ?3: false
+41 to_s3: nil
+41 sp3 : [[":::", "ASCII-8BIT"]]
+41 sp3 -1: [[":::", "ASCII-8BIT"]]
+41 sp3 0: [[":::", "ASCII-8BIT"]]
+41 sp3 1: [[":::", "ASCII-8BIT"]]
+41 sp3 2: [[":::", "ASCII-8BIT"]]
+41 sp3 3: [[":::", "ASCII-8BIT"]]
+41 scan3: []
+41 sub3: [":::", "ASCII-8BIT"]
+41 sub3: [":::", "ASCII-8BIT"]
+41 m4: nil
+41 ===4: [false, nil]
+41 =~4: [nil, nil, nil]
+41 ?4: false
+41 to_s4: nil
+41 sp4 : [[":::", "ASCII-8BIT"]]
+41 sp4 -1: [[":::", "ASCII-8BIT"]]
+41 sp4 0: [[":::", "ASCII-8BIT"]]
+41 sp4 1: [[":::", "ASCII-8BIT"]]
+41 sp4 2: [[":::", "ASCII-8BIT"]]
+41 sp4 3: [[":::", "ASCII-8BIT"]]
+41 scan4: []
+41 sub4: [":::", "ASCII-8BIT"]
+41 sub4: [":::", "ASCII-8BIT"]
+41 m5: [[["", "ASCII-8BIT"]], ["", "ASCII-8BIT"], [":::", "ASCII-8BIT"]]
+41 ===5: [true, [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], nil]]
+41 =~5: [0, ["", "ASCII-8BIT"], [":::", "ASCII-8BIT"]]
+41 ?5: true
+41 to_s5: {}
+41 sp5 : [[":", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 sp5 -1: [[":", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+41 sp5 0: [[":", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 sp5 1: [[":::", "ASCII-8BIT"]]
+41 sp5 2: [[":", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 sp5 3: [[":", "ASCII-8BIT"], [":", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 scan5: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+41 sub5: ["_:_:_:_", "ASCII-8BIT"]
+41 sub5: ["é:::", "UTF-8"]
+41 ss":" : []
+41 ss":" -2: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+41 ss":" 0: []
+41 ss":" 1: [[":::", "ASCII-8BIT"]]
+41 ss":" 2: [["", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 ss":" 3: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 ss":" 99: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+41 bi:: 0
+41 i:: 1
+41 inc: true
+41 cc: false
+41 sw: [true, true]
+41 rj: ["::::::::::::::::::::", "ASCII-8BIT"]
+41 ss" " : [[":::", "ASCII-8BIT"]]
+41 ss" " -2: [[":::", "ASCII-8BIT"]]
+41 ss" " 0: [[":::", "ASCII-8BIT"]]
+41 ss" " 1: [[":::", "ASCII-8BIT"]]
+41 ss" " 2: [[":::", "ASCII-8BIT"]]
+41 ss" " 3: [[":::", "ASCII-8BIT"]]
+41 ss" " 99: [[":::", "ASCII-8BIT"]]
+41 bi : nil
+41 i : nil
+41 inc: false
+41 cc: false
+41 sw: [false, false]
+41 rj: ["                 :::", "ASCII-8BIT"]
+41 ss"::" : [["", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 ss"::" -2: [["", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 ss"::" 0: [["", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 ss"::" 1: [[":::", "ASCII-8BIT"]]
+41 ss"::" 2: [["", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 ss"::" 3: [["", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 ss"::" 99: [["", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 bi::: 0
+41 i::: 1
+41 inc: true
+41 cc: false
+41 sw: [true, true]
+41 rj: ["::::::::::::::::::::", "ASCII-8BIT"]
+41 ss":" : []
+41 ss":" -2: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+41 ss":" 0: []
+41 ss":" 1: [[":::", "ASCII-8BIT"]]
+41 ss":" 2: [["", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 ss":" 3: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 ss":" 99: [["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"], ["", "ASCII-8BIT"]]
+41 bi:: 0
+41 i:: 1
+41 inc: true
+41 cc: false
+41 sw: [true, true]
+41 rj: ["::::::::::::::::::::", "ASCII-8BIT"]
+41 ss"é" : [[":::", "ASCII-8BIT"]]
+41 ss"é" -2: [[":::", "ASCII-8BIT"]]
+41 ss"é" 0: [[":::", "ASCII-8BIT"]]
+41 ss"é" 1: [[":::", "ASCII-8BIT"]]
+41 ss"é" 2: [[":::", "ASCII-8BIT"]]
+41 ss"é" 3: [[":::", "ASCII-8BIT"]]
+41 ss"é" 99: [[":::", "ASCII-8BIT"]]
+41 bié: nil
+41 ié: nil
+41 inc: false
+41 cc: false
+41 sw: [false, false]
+41 rj: ["ééééééééééééééééé:::", "UTF-8"]
+41 ss"\xC3\xA9" : [[":::", "ASCII-8BIT"]]
+41 ss"\xC3\xA9" -2: [[":::", "ASCII-8BIT"]]
+41 ss"\xC3\xA9" 0: [[":::", "ASCII-8BIT"]]
+41 ss"\xC3\xA9" 1: [[":::", "ASCII-8BIT"]]
+41 ss"\xC3\xA9" 2: [[":::", "ASCII-8BIT"]]
+41 ss"\xC3\xA9" 3: [[":::", "ASCII-8BIT"]]
+41 ss"\xC3\xA9" 99: [[":::", "ASCII-8BIT"]]
+41 bié: nil
+41 ié: nil
+41 inc: false
+41 cc: false
+41 sw: [false, false]
+41 rj: ["\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3:::", "ASCII-8BIT"]
+41 ssnil : [[":::", "ASCII-8BIT"]]
+41 ssnil -2: [[":::", "ASCII-8BIT"]]
+41 ssnil 0: [[":::", "ASCII-8BIT"]]
+41 ssnil 1: [[":::", "ASCII-8BIT"]]
+41 ssnil 2: [[":::", "ASCII-8BIT"]]
+41 ssnil 3: [[":::", "ASCII-8BIT"]]
+41 ssnil 99: [[":::", "ASCII-8BIT"]]
+41 sl[0]: [[":", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 sl[1]: [[":", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 sl[-1]: [[":", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 sl[99]: [nil, [":::", "ASCII-8BIT"]]
+41 sl[-99]: [nil, [":::", "ASCII-8BIT"]]
+41 sl[0, 2]: [["::", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 sl[1, 0]: [["", "ASCII-8BIT"], [":::", "ASCII-8BIT"]]
+41 sl[1, 99]: [["::", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 sl[2, -1]: [nil, [":::", "ASCII-8BIT"]]
+41 sl[-2, 1]: [[":", "ASCII-8BIT"], ["::", "ASCII-8BIT"]]
+41 sl[0..1]: [["::", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 sl[1..]: [["::", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 sl[..1]: [["::", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 sl[5..9]: [nil, [":::", "ASCII-8BIT"]]
+41 sl[99..]: [nil, [":::", "ASCII-8BIT"]]
+41 sl[-2..-1]: [["::", "ASCII-8BIT"], [":", "ASCII-8BIT"]]
+41 sl[0...0]: [["", "ASCII-8BIT"], [":::", "ASCII-8BIT"]]
+41 sl["b"]: [nil, [":::", "ASCII-8BIT"]]
+41 sl[/b/]: [nil, [":::", "ASCII-8BIT"]]
+41 feUTF-8: [[":::", "UTF-8"], true, true, 3]
+41 feASCII-8BIT: [[":::", "ASCII-8BIT"], true, true, 3]
+41 feASCII-8BIT: [[":::", "ASCII-8BIT"], true, true, 3]
+41 feUS-ASCII: [[":::", "US-ASCII"], true, true, 3]
+41 feISO-8859-1: [[":::", "ISO-8859-1"], true, true, 3]
+41 feUTF-8: [[":::", "UTF-8"], true, true, 3]
+41 febinary: [[":::", "ASCII-8BIT"], true, true, 3]
+41 fe: [TypeError, "no implicit conversion of nil into String"]
+41 fe3: [TypeError, "no implicit conversion of Integer into String"]
+Int "0" []: 0
+Int "0" [10]: 0
+Int "0" [16]: 0
+Int "0" [2]: 0
+Int "0" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: 0
+Int "12" []: 12
+Int "12" [10]: 12
+Int "12" [16]: 18
+Int "12" [2]: [ArgumentError, "invalid value for Integer(): \"12\""]
+Int "12" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: 12
+Int "-12" []: -12
+Int "-12" [10]: -12
+Int "-12" [16]: -18
+Int "-12" [2]: [ArgumentError, "invalid value for Integer(): \"-12\""]
+Int "-12" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: -12
+Int "+7" []: 7
+Int "+7" [10]: 7
+Int "+7" [16]: 7
+Int "+7" [2]: [ArgumentError, "invalid value for Integer(): \"+7\""]
+Int "+7" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: 7
+Int "012" []: 10
+Int "012" [10]: 12
+Int "012" [16]: 18
+Int "012" [2]: [ArgumentError, "invalid value for Integer(): \"012\""]
+Int "012" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: 10
+Int "1_000" []: 1000
+Int "1_000" [10]: 1000
+Int "1_000" [16]: 4096
+Int "1_000" [2]: 8
+Int "1_000" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: 1000
+Int " 12 " []: 12
+Int " 12 " [10]: 12
+Int " 12 " [16]: 18
+Int " 12 " [2]: [ArgumentError, "invalid value for Integer(): \" 12 \""]
+Int " 12 " [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: 12
+Int "" []: [ArgumentError, "invalid value for Integer(): \"\""]
+Int "" [10]: [ArgumentError, "invalid value for Integer(): \"\""]
+Int "" [16]: [ArgumentError, "invalid value for Integer(): \"\""]
+Int "" [2]: [ArgumentError, "invalid value for Integer(): \"\""]
+Int "" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: nil
+Int "-" []: [ArgumentError, "invalid value for Integer(): \"-\""]
+Int "-" [10]: [ArgumentError, "invalid value for Integer(): \"-\""]
+Int "-" [16]: [ArgumentError, "invalid value for Integer(): \"-\""]
+Int "-" [2]: [ArgumentError, "invalid value for Integer(): \"-\""]
+Int "-" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: nil
+Int "--1" []: [ArgumentError, "invalid value for Integer(): \"--1\""]
+Int "--1" [10]: [ArgumentError, "invalid value for Integer(): \"--1\""]
+Int "--1" [16]: [ArgumentError, "invalid value for Integer(): \"--1\""]
+Int "--1" [2]: [ArgumentError, "invalid value for Integer(): \"--1\""]
+Int "--1" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: nil
+Int "999999999999999999" []: 999999999999999999
+Int "999999999999999999" [10]: 999999999999999999
+Int "999999999999999999" [16]: 2833419889721787128217
+Int "999999999999999999" [2]: [ArgumentError, "invalid value for Integer(): \"999999999999999999\""]
+Int "999999999999999999" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: 999999999999999999
+Int "9999999999999999999" []: 9999999999999999999
+Int "9999999999999999999" [10]: 9999999999999999999
+Int "9999999999999999999" [16]: 45334718235548594051481
+Int "9999999999999999999" [2]: [ArgumentError, "invalid value for Integer(): \"9999999999999999999\""]
+Int "9999999999999999999" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: 9999999999999999999
+Int "-999999999999999999" []: -999999999999999999
+Int "-999999999999999999" [10]: -999999999999999999
+Int "-999999999999999999" [16]: -2833419889721787128217
+Int "-999999999999999999" [2]: [ArgumentError, "invalid value for Integer(): \"-999999999999999999\""]
+Int "-999999999999999999" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: -999999999999999999
+Int "0x1f" []: 31
+Int "0x1f" [10]: [ArgumentError, "invalid value for Integer(): \"0x1f\""]
+Int "0x1f" [16]: 31
+Int "0x1f" [2]: [ArgumentError, "invalid value for Integer(): \"0x1f\""]
+Int "0x1f" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: 31
+Int "1.5" []: [ArgumentError, "invalid value for Integer(): \"1.5\""]
+Int "1.5" [10]: [ArgumentError, "invalid value for Integer(): \"1.5\""]
+Int "1.5" [16]: [ArgumentError, "invalid value for Integer(): \"1.5\""]
+Int "1.5" [2]: [ArgumentError, "invalid value for Integer(): \"1.5\""]
+Int "1.5" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: nil
+Int "1a" []: [ArgumentError, "invalid value for Integer(): \"1a\""]
+Int "1a" [10]: [ArgumentError, "invalid value for Integer(): \"1a\""]
+Int "1a" [16]: 26
+Int "1a" [2]: [ArgumentError, "invalid value for Integer(): \"1a\""]
+Int "1a" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: nil
+Int "1\u0000" []: [ArgumentError, "invalid value for Integer(): \"1\\u0000\""]
+Int "1\u0000" [10]: [ArgumentError, "invalid value for Integer(): \"1\\u0000\""]
+Int "1\u0000" [16]: [ArgumentError, "invalid value for Integer(): \"1\\u0000\""]
+Int "1\u0000" [2]: [ArgumentError, "invalid value for Integer(): \"1\\u0000\""]
+Int "1\u0000" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: nil
+Int "-0" []: 0
+Int "-0" [10]: 0
+Int "-0" [16]: 0
+Int "-0" [2]: 0
+Int "-0" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: 0
+Int "00" []: 0
+Int "00" [10]: 0
+Int "00" [16]: 0
+Int "00" [2]: 0
+Int "00" [nil]: [TypeError, "no implicit conversion of nil into Integer"]
+x: 0
+Int: 1
+Int: 1
+Int: [TypeError, "can't convert nil into Integer"]
+Int: [TypeError, "can't convert Symbol into Integer"]
+Int: 1180591620717411303424
+Int: 5
+priv: :private
+K: 12
+fz: [FrozenError, "can't modify frozen String: \"a\""]
+fz: [FrozenError, "can't modify frozen String: \"abc\""]
+utf: [["é", "UTF-8"], ["ab", "UTF-8"]]
+$;: [["a", "ASCII-8BIT"], ["b", "ASCII-8BIT"]]
+sub: [String, [String, String]]
+limit 2147483647: [[["a", "UTF-8"], ["b", "UTF-8"]], [["a", "UTF-8"], ["b", "UTF-8"]]]
+limit 2147483648: [RangeError, "integer 2147483648 too big to convert to 'int'"]
+limit -2147483648: [[["a", "UTF-8"], ["b", "UTF-8"]], [["a", "UTF-8"], ["b", "UTF-8"]]]
+limit -2147483649: [RangeError, "integer -2147483649 too small to convert to 'int'"]
+true
+true

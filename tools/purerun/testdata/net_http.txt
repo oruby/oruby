@@ -1,0 +1,51 @@
+get: "root"
+get_response: [Net::HTTPNotFound, "404", "Not Found", "1.1", "nope", Net::HTTPClientException]
+post_form: "POST \"a=1+2&b=x&b=y\" Accept-Encoding: gzip;q=1.0,deflate;q=0.6,identity;q=0.3|Accept: */*|Content-Length: 13|Content-Type: application/x-www-form-urlencoded|User-Agent: Ruby"
+post: "POST \"{}\" Accept-Encoding: gzip;q=1.0,deflate;q=0.6,identity;q=0.3|Accept: */*|Content-Length: 2|Content-Type: application/json|User-Agent: Ruby"
+put: "PUT \"d\" Accept-Encoding: gzip;q=1.0,deflate;q=0.6,identity;q=0.3|Accept: */*|Content-Length: 1|User-Agent: Ruby|X-A: 1"
+keepalive: ["1", "2", "3"]
+chunked: ["200", "Wikipedia "]
+gzip: [350, nil, #<Encoding:BINARY (ASCII-8BIT)>, {"charset" => "utf-8"}]
+gzip raw: ["gzip", true]
+body encoding: #<Encoding:UTF-8>
+/close: ["200", "until eof"]
+/short: ["200", "abc"]
+/drop: EOFError: end of file reached
+/bad: Net::HTTPBadResponse: wrong status line: "garbage"
+/304: ["304", nil]
+/103: ["200", "after"]
+/redir: ["302", ""]
+reconnect: ["bye", "1"]
+head: [nil, 3000000]
+cookies: [["a=1", "b=2"], "a b", {"set-cookie" => ["a=1", "b=2"], "x-fold" => ["a b"], "content-length" => ["0"]}]
+read_body: [3000000, true]
+read_timeout: Net::ReadTimeout: Net::ReadTimeout with #<TCPSocket:(closed)>
+refused: Errno::ECONNREFUSED: Failed to open TCP connection to 127.0.0.1:PORT (Connection refused - connect(2) for "127.0.0.1" port N)
+expect 100: "hello"
+body_stream: "100000"
+big post: "3000000"
+multipart: "BND\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\nBND\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.txt\"\r\nContent-Type: text/plain\r\n\r\ndata\r\nBND\r\n"
+basic auth: "Basic dTpw"
+methods: ["PATCH \"b\" Ac", "DELETE nil A", "OPTIONS nil ", "PROPFIND \"b\""]
+debug: ["opening connection to 127.0.0.1:PORT...", "opened", "<- \"GET /n HTTP/1.1\\r\\nAccept-Encoding: gzip;q=1.0,deflate;q=0.6,identity;q=0.3\\r\\nAccept: */*\\r\\nUser-Agent: Ruby\\r\\nHost: 127.0.0.1:PORT\\r\\n\\r\\n\"", "-> \"HTTP/1.1 200 OK\\r\\n\"", "-> \"Content-Length: 1\\r\\n\"", "-> \"\\r\\n\"", "reading 1 bytes...", "-> \"1\"", "read 1 bytes", "Conn keep-alive"]
+proxy: [true, "127.0.0.1", "root"]
+env proxy: [true, "127.0.0.1", "u"]
+inspect: [#<Net::HTTP a.b:80 open=false>, #<Net::HTTP::Get GET>, #<Net::HTTPOK 200 OK readbody=false>, "0.11.1", "0.4.0", {"accept-encoding" => ["gzip;q=1.0,deflate;q=0.6,identity;q=0.3"], "accept" => ["*/*"], "user-agent" => ["Ruby"], "host" => ["h:81"]}]
+header: ArgumentError: header field value cannot include CR/LF
+errors: ["HTTP request path is empty", #<Net::HTTP a
+b:80 open=false>, Socket::ResolutionError, "Net::ReadTimeout with 1", Net::HTTPTooManyRequests, 61]
+https: ["1", "2", "/CN=localhost"]
+https ip: "1"
+https none: "1"
+https name: OpenSSL::SSL::SSLError: hostname "127.0.0.2" does not match the server certificate
+https opts: ["ECDHE-ECDSA-AES256-GCM-SHA384", "TLSv1.2", 256, 256]
+https min: "TLSv1.3"
+https big: [3000000, "3000000"]
+https keep: ["bye", "1"]
+https timeout: Net::OpenTimeout: Net::OpenTimeout
+https read timeout: Net::ReadTimeout: Net::ReadTimeout with #<TCPSocket:(closed)>
+https store: "root"
+https session: [false, true]
+https proxy: ["1", "CONNECT localhost:PORT HTTP/1.1\r\n"]
+open-uri: ["1", ["200", "OK"], "/n"]
+open-uri ssl: "Wikipedia "

@@ -319,18 +319,21 @@ func (mrb *MrbState) initHash() {
 	}, ArgsReq(2))
 	mrb.DefineMethodV(hc, "fetch", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
+		if len(a) > 1 && !mrb.iterBlock().IsNil() && !mrb.warnBlockSupersedes() {
+			return nilValue
+		}
 		if v, ok := self.hash().get(mrb, a[0]); ok {
 			return v
 		}
 		if mrb.exc != nil {
 			return nilValue
 		}
-		if len(a) > 1 {
-			return a[1]
-		}
 		if b := mrb.iterBlock(); !b.IsNil() {
 			v, _ := mrb.yieldOrRaise(b, a[0])
 			return v
+		}
+		if len(a) > 1 {
+			return a[1]
 		}
 		return mrb.RaiseError(mrb.keyErr(self, a[0]))
 	}, ArgsArg(1, 1))
@@ -1125,4 +1128,16 @@ func hashDigestMethod(mrb *MrbState, self Value) Value {
 		return mrb.RaiseError(err)
 	}
 	return IntValue(digest)
+}
+
+// warnBlockSupersedes warns, at the caller's line, of a default given beside
+// a block; false when warn raised.
+func (mrb *MrbState) warnBlockSupersedes() bool {
+	kw := mrb.HashNew()
+	mrb.HashSet(kw, SymbolValue(mrb.Intern("uplevel")), IntValue(0))
+	if _, err := mrb.FuncallArgvKw(mrb.kernelModule.Value(), mrb.Intern("warn"), []Value{mrb.StrNew("block supersedes default value argument")}, kw, nil); err != nil {
+		mrb.RaiseError(err)
+		return false
+	}
+	return true
 }

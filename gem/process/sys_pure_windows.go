@@ -23,6 +23,7 @@ type waitStatus uint32
 func (st waitStatus) Exited() bool           { return true }
 func (st waitStatus) ExitStatus() int        { return int(st) }
 func (st waitStatus) Signaled() bool         { return false }
+func (st waitStatus) CoreDump() bool         { return false }
 func (st waitStatus) Signal() syscall.Signal { return 0 }
 
 const (

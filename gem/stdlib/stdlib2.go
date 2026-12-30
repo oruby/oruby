@@ -15,6 +15,7 @@ var rubyLibs = map[string][]string{
 	"weakref":     nil,
 	"prime":       nil,
 	"getoptlong":  nil,
+	"ipaddr":      {"socket"},
 	"csv":         {"stringio"},
 	"matrix":      nil,
 	"open-uri":    {"uri", "stringio"},

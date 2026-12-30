@@ -96,6 +96,7 @@ func ioSetAutosclose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	arg := mrb.GetArgsFirst()
 	_ = mrb.IVSet(self, mrb.Intern("@autoclose"), rt.Bool(arg.Bool()))
+	keepOpen(mrb.Data(self), !arg.Bool())
 	return arg
 }
 
@@ -104,6 +105,18 @@ func ioIsAutoclose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.RaiseError(err)
 	}
 	return rt.Bool(autoclose(mrb, self))
+}
+
+// InitAutoclose keeps the autoclose: option of IO.new and File.new: without it
+// the close of an IO made of someone else's descriptor closes theirs
+func InitAutoclose(mrb *rt.MrbState, self rt.Value, opt rt.Value) {
+	if !opt.IsHash() {
+		return
+	}
+	if v := mrb.HashFetch(opt, mrb.SymbolValue(mrb.Intern("autoclose")), rt.True); !v.Bool() {
+		_ = mrb.IVSet(self, mrb.Intern("@autoclose"), rt.False)
+		keepOpen(mrb.Data(self), true)
+	}
 }
 
 func autoclose(mrb *rt.MrbState, self rt.Value) bool {
@@ -238,9 +251,26 @@ func isClosed(mrb *rt.MrbState, self rt.Value) bool {
 	return false
 }
 
-// kept keeps the files whose IO closed without closing them (autoclose =
-// false): Go closes an os.File it collects, the descriptor must stay open
-var kept []*os.File
+// kept keeps the files of the IOs with autoclose = false: Go closes an
+// os.File it collects, and the descriptor must stay open
+var (
+	keptMu sync.Mutex
+	kept   = map[*os.File]struct{}{}
+)
+
+func keepOpen(data interface{}, on bool) {
+	f, ok := data.(*os.File)
+	if !ok || f == nil {
+		return
+	}
+	keptMu.Lock()
+	defer keptMu.Unlock()
+	if on {
+		kept[f] = struct{}{}
+	} else {
+		delete(kept, f)
+	}
+}
 
 func ioClose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if isClosed(mrb, self) {
@@ -268,9 +298,7 @@ func ioCloseNow(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rbufSet(mrb, self, nil)
 	f := mrb.Data(self)
 	if !autoclose(mrb, self) {
-		if file, ok := f.(*os.File); ok {
-			kept = append(kept, file)
-		}
+		keepOpen(f, true)
 		return mrb.NilValue()
 	}
 	if closer, ok := f.(io.Closer); ok {

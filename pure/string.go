@@ -41,6 +41,12 @@ func StrBinary(s Value) bool {
 	return s.Type() == MrbTTString && s.str().flags&strFlagBinary != 0
 }
 
+// StrPlainBinary reports whether s is in BINARY (ASCII-8BIT) itself;
+// StrBinary is true of the single-byte encodings too
+func StrPlainBinary(s Value) bool {
+	return s.Type() == MrbTTString && s.str().flags&strEncodingMask == strFlagBinary
+}
+
 // StrEncoded reports whether a String uses byte or Japanese encoding.
 func StrEncoded(s Value) bool {
 	return s.Type() == MrbTTString && s.str().flags&strEncodingMask != 0

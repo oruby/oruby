@@ -171,6 +171,9 @@ func (mrb *MrbState) initArray() {
 			fill = a[1]
 		}
 		blk := mrb.iterBlock()
+		if len(a) > 1 && !blk.IsNil() && !mrb.warnBlockSupersedes() {
+			return nilValue
+		}
 		if n == 0 {
 			mrb.aryClear(mrb.ary(self))
 			return self

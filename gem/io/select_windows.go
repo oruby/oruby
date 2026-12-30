@@ -38,6 +38,7 @@ func initSelect(mrb *rt.MrbState, cIO rt.RClass) {
 		return value
 	}, mrb.ArgsArg(1, 3))
 	cIO.DefineClassMethod("__poll", ioPoll, mrb.ArgsReq(4))
+	cIO.DefineMethod("__oruby_wait_one", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue { return mrb.NilValue() }, mrb.ArgsReq(2))
 	cIO.DefineMethod("__read_nonblock", ioReadNonblock, mrb.ArgsReq(1))
 	cIO.DefineMethod("__write_nonblock", ioWriteNonblock, mrb.ArgsReq(1))
 	cIO.DefineMethod("__nonblock", ioNonblock, mrb.ArgsReq(1))
@@ -192,6 +193,43 @@ func ioIsNonblock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	_, on := nonblockModes.Load(fd)
 	return mrb.BoolValue(on)
+}
+
+// RecvNonblock reads what socket self has now into buf: 0 bytes at its end,
+// wait when there is nothing yet
+func RecvNonblock(mrb *rt.MrbState, self rt.Value, buf []byte) (n int, wait bool, err error) {
+	fd, ok := fdOf(mrb, self)
+	if !ok {
+		return 0, false, syscall.EBADF
+	}
+	if view := rbufView(mrb, self); len(view) > 0 {
+		n = copy(buf, view)
+		rbufTake(mrb, self, n)
+		return n, false, nil
+	}
+	var from syscall.RawSockaddrAny
+	n, err = SocketRecvfrom(uintptr(fd), buf, 0, &from)
+	if errors.Is(err, windows.WSAEWOULDBLOCK) {
+		return 0, true, nil
+	}
+	return max(n, 0), false, err
+}
+
+// SendNonblock writes what socket self takes of data now
+func SendNonblock(mrb *rt.MrbState, self rt.Value, data []byte) (n int, wait bool, err error) {
+	fd, ok := fdOf(mrb, self)
+	if !ok {
+		return 0, false, syscall.EBADF
+	}
+	rbufDrop(mrb, self)
+	if err := wbufFlush(mrb, self); err != nil {
+		return 0, false, mapWriteErr(err)
+	}
+	n, err = SocketSend(uintptr(fd), data, 0)
+	if errors.Is(err, windows.WSAEWOULDBLOCK) {
+		return 0, true, nil
+	}
+	return max(n, 0), false, err
 }
 
 // __read_nonblock(maxlen) -> String, :wait_readable or nil at EOF: a pipe

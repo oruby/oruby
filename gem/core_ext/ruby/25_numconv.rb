@@ -95,11 +95,11 @@ module Kernel
   # MRI's rb_convert_to_integer: a String is parsed (in base), a Float
   # truncated; anything else by #to_int (an Integer result), #to_str, then
   # #to_i; exception: false gives nil instead of raising
-  def Integer(arg, base = nil, exception: true)
+  def Integer(arg, base = (no_base = true; nil), exception: true)
     unless true.equal?(exception) || false.equal?(exception)
       raise ArgumentError, "expected true or false as exception: #{exception.inspect}"
     end
-    base = Kernel.__to_int(base) unless base.nil?
+    base = Kernel.__to_int(base) unless no_base
     base = nil if base == 0
     if base
       s = String === arg ? arg : (Kernel.__responds?(arg, :to_str) ? arg.to_str : nil)
@@ -114,7 +114,11 @@ module Kernel
     when Float
       return nil if !exception && (arg.nan? || arg.infinite?)
       return arg.to_i
-    when String then return Kernel.__oruby_str_to_i(arg, base, exception)
+    when String
+      if exception && arg.include?("\0")
+        raise ArgumentError, "invalid value for Integer(): #{arg.inspect}"
+      end
+      return Kernel.__oruby_str_to_i(arg, base, exception)
     when nil
       return nil unless exception
       raise TypeError, "can't convert nil into Integer"

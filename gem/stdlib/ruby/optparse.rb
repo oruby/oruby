@@ -1,9 +1,9 @@
+# frozen_string_literal: true
+#
 # MRI 4.1's lib/optparse.rb (lib/oruby/4.1.0/optparse.rb), unchanged but for
 # this line: an embedding (MrbOpen without a program) may have no ARGV.
 ARGV = [] unless defined?(ARGV)
 
-# frozen_string_literal: true
-#
 # optparse.rb - command-line option analysis with the OptionParser class.
 #
 # Author:: Nobu Nakada

@@ -1,0 +1,46 @@
+none: ["HI\n", "TLSv1.3", 4, "/CN=localhost", 20, "localhost", 1]
+peer ok: ["HI\n", 0, true, false]
+ca_file: "HI\n"
+no roots: OpenSSL::SSL::SSLError: SSL_connect returned=1 errno=0 peeraddr=ADDR state=error: certificate verify failed (unable to get local issuer certificate)
+self: OpenSSL::SSL::SSLError: SSL_connect returned=1 errno=0 peeraddr=ADDR state=error: certificate verify failed (self-signed certificate)
+expired: OpenSSL::SSL::SSLError: SSL_connect returned=1 errno=0 peeraddr=ADDR state=error: certificate verify failed (certificate has expired)
+bad host: OpenSSL::SSL::SSLError: SSL_connect returned=1 errno=0 peeraddr=ADDR state=error: certificate verify failed (hostname mismatch)
+bad host off: OpenSSL::SSL::SSLError: hostname "other.test" does not match the server certificate
+ip check: [true, [OpenSSL::SSL::SSLError, "hostname \"127.0.0.2\" does not match the server certificate"]]
+wildcard: "a.example.com"
+wildcard2: OpenSSL::SSL::SSLError: SSL_connect returned=1 errno=0 peeraddr=ADDR state=error: certificate verify failed (hostname mismatch)
+cn only: "localhost"
+verify none result: 20
+tls12: ["A\n", "TLSv1.2", "TLSv1.2"]
+min max: "TLSv1.2"
+no opts: "TLSv1.2"
+bad version: ArgumentError: unrecognized version "FOO"
+bad method: ArgumentError: unknown SSL method `FOO'
+bad cipher: OpenSSL::SSL::SSLError: SSL_CTX_set_cipher_list: no cipher match
+alpn: "http/1.1"
+client cert: "/CN=client\n"
+cb ok: [[true, 0, "ok", 1, "/CN=Test CA", 2], [true, 0, "ok", 0, "/CN=localhost", 2]]
+cb accept: [0, [[false, 18, "self-signed certificate", 0], [true, 0, "ok", 0]]]
+cb reject: OpenSSL::SSL::SSLError: SSL_connect returned=1 errno=0 peeraddr=ADDR state=error: certificate verify failed (certificate rejected)
+sni: "localhost"
+sni ctx: 4
+eof clean: ["ab", nil, true, [EOFError, "end of file reached"], [EOFError, "end of file reached"]]
+eof raw: ["ab", [OpenSSL::SSL::SSLError, "SSL_read: unexpected eof while reading"], [EOFError, "end of file reached"]]
+nonblock: ["x", [OpenSSL::SSL::SSLErrorWaitReadable, "read would block"], TCPSocket, nil]
+write_nonblock: [3000000, true, 3000000]
+big echo: true
+duplex: [2000001, "2000000\n"]
+connect_nonblock: [:wait_readable, [OpenSSL::SSL::SSLErrorWaitReadable, "read would block"], nil, [IO::TimeoutError, "Timed out while waiting to become readable!"]]
+timeout: Timeout::Error: execution expired
+session: [[false, OpenSSL::SSL::Session, true], [true, OpenSSL::SSL::Session, true]]
+misc: [true, true, false, true, 0, TCPSocket, TCPSocket, "127.0.0.1", nil, String, true, nil]
+after close: [[IOError, "closed stream"], [IOError, "closed stream"]]
+not started: [[OpenSSL::SSL::SSLError, "SSL session is not started yet"], nil, nil, "TLSv1.3"]
+ctor2: TypeError: wrong argument type Integer (expected OpenSSL/SSL/CTX)
+set_params: [[:verify_mode, :verify_hostname, :ssl_version], 1, true, OpenSSL::X509::Store]
+set_params bad: NoMethodError: undefined method 'foo=' for an instance of OpenSSL::SSL::SSLContext
+servername ip: "127.0.0.1"
+Name.new: [["DC", "x", 12], ["CN", "a", 19], ["O", "o", 22], ["OU", "u", 12]]
+ca_file missing: OpenSSL::SSL::SSLError
+verify_callback raises: [RuntimeError, "in the callback", 28]
+ssl_shutdown: [0, "abc\n", :wait_readable, 1, [true, 1]]
