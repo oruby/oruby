@@ -1376,10 +1376,10 @@ UTF-8 x5 chomp=false @0 ext= => [["61620d0a0a:UTF-8", 5, "0a0a63640d:UTF-8", 10,
 UTF-8 x5 chomp=false @1 ext= => [["620d0a0a0a:UTF-8", 6, "0a63640d0a:UTF-8", 11, "0d0a78:UTF-8", 14, "c3a978:UTF-8", 17, "0ae697a5e69cac:UTF-8", 24, "0ae0a8800a:UTF-8", 29], 7, true]
 UTF-8 x5 chomp=true @0 ext= => [["61620d0a0a:UTF-8", 5, "0a0a63640d:UTF-8", 10, "0a0d0a:UTF-8", 14, "c3a9:UTF-8", 17, "0ae697a5e69cac:UTF-8", 24, "0ae0a8800a:UTF-8", 29], 7, true]
 UTF-8 x5 chomp=true @1 ext= => [["620d0a0a0a:UTF-8", 6, "0a63640d0a:UTF-8", 11, "0d0a:UTF-8", 14, "c3a9:UTF-8", 17, "0ae697a5e69cac:UTF-8", 24, "0ae0a8800a:UTF-8", 29], 7, true]
-UTF-8 para5 chomp=false @0 ext= => [["61620d0a0a:UTF-8", 5, "63640d:UTF-8", 10, "0d0a78c3a9:UTF-8", 16, "780ae697a5:UTF-8", 21, "e69cac0ae0a880:UTF-8", 28, "e0a88a65:UTF-8", 33], 6, true]
-UTF-8 para5 chomp=false @1 ext= => [["620d0a0a0a:UTF-8", 6, "63640d0a:UTF-8", 11, "0d0a78c3a9:UTF-8", 16, "780ae697a5:UTF-8", 21, "e69cac0ae0a880:UTF-8", 28, "e0a88a65:UTF-8", 33], 6, true]
-UTF-8 para5 chomp=true @0 ext= => [["6162:UTF-8", 5, "63640d:UTF-8", 10, "0d0a78c3a9:UTF-8", 16, "780ae697a5:UTF-8", 21, "e69cac0ae0a880:UTF-8", 28, "e0a88a65:UTF-8", 33], 6, true]
-UTF-8 para5 chomp=true @1 ext= => [["62:UTF-8", 6, "63640d0a:UTF-8", 11, "0d0a78c3a9:UTF-8", 16, "780ae697a5:UTF-8", 21, "e69cac0ae0a880:UTF-8", 28, "e0a88a65:UTF-8", 33], 6, true]
+UTF-8 para5 chomp=false @0 ext= => [["61620d0a0a:UTF-8", 7, "63640d0a0d:UTF-8", 13, "78c3a9780a:UTF-8", 18, "e697a5e69cac:UTF-8", 25, "e0a8800ae0a88a:UTF-8", 32, "65:UTF-8", 33], 6, true]
+UTF-8 para5 chomp=false @1 ext= => [["620d0a0a:UTF-8", 7, "63640d0a0d:UTF-8", 13, "78c3a9780a:UTF-8", 18, "e697a5e69cac:UTF-8", 25, "e0a8800ae0a88a:UTF-8", 32, "65:UTF-8", 33], 6, true]
+UTF-8 para5 chomp=true @0 ext= => [["61620d:UTF-8", 7, "63640d0a0d:UTF-8", 13, "78c3a9780a:UTF-8", 18, "e697a5e69cac:UTF-8", 25, "e0a8800ae0a88a:UTF-8", 32, "65:UTF-8", 33], 6, true]
+UTF-8 para5 chomp=true @1 ext= => [["620d:UTF-8", 7, "63640d0a0d:UTF-8", 13, "78c3a9780a:UTF-8", 18, "e697a5e69cac:UTF-8", 25, "e0a8800ae0a88a:UTF-8", 32, "65:UTF-8", 33], 6, true]
 UTF-8 nil5 chomp=false @0 ext= => [["61620d0a0a:UTF-8", 5, "0a0a63640d:UTF-8", 10, "0a0d0a78c3a9:UTF-8", 16, "780ae697a5:UTF-8", 21, "e69cac0ae0a880:UTF-8", 28, "0ae0a88a65:UTF-8", 33], 6, true]
 UTF-8 nil5 chomp=false @1 ext= => [["620d0a0a0a:UTF-8", 6, "0a63640d0a:UTF-8", 11, "0d0a78c3a9:UTF-8", 16, "780ae697a5:UTF-8", 21, "e69cac0ae0a880:UTF-8", 28, "0ae0a88a65:UTF-8", 33], 6, true]
 UTF-8 nil5 chomp=true @0 ext= => [["61620d0a0a:UTF-8", 5, "0a0a63640d:UTF-8", 10, "0a0d0a78c3a9:UTF-8", 16, "780ae697a5:UTF-8", 21, "e69cac0ae0a880:UTF-8", 28, "0ae0a88a65:UTF-8", 33], 6, true]
@@ -1393,9 +1393,9 @@ UTF-8 neg chomp=false @1 ext= => [["620d0a:UTF-8", 4, "0a:UTF-8", 5, "0a:UTF-8",
 UTF-8 neg chomp=true @0 ext= => [["6162:UTF-8", 4, ":UTF-8", 5, ":UTF-8", 6, ":UTF-8", 7, "6364:UTF-8", 11, ":UTF-8", 13], 10, true]
 UTF-8 neg chomp=true @1 ext= => [["62:UTF-8", 4, ":UTF-8", 5, ":UTF-8", 6, ":UTF-8", 7, "6364:UTF-8", 11, ":UTF-8", 13], 10, true]
 UTF-16LE def chomp=false @0 ext= => [["610062000d000a00:UTF-16LE", 8, "0a00:UTF-16LE", 10, "0a00:UTF-16LE", 12, "0a00:UTF-16LE", 14, "630064000d000a00:UTF-16LE", 22, "0d000a00:UTF-16LE", 26], 10, true]
-UTF-16LE def chomp=false @1 ext= => [["0062000d000a00:UTF-16LE", 8, "0a00:UTF-16LE", 10, "0a00:UTF-16LE", 12, "0a00:UTF-16LE", 14, "630064000d000a00:UTF-16LE", 22, "0d000a00:UTF-16LE", 26], 10, true]
+UTF-16LE def chomp=false @1 ext= => "NoMethodError: undefined method 'unpack1' for nil"
 UTF-16LE def chomp=true @0 ext= => [["610062000d00:UTF-16LE", 8, ":UTF-16LE", 10, ":UTF-16LE", 12, ":UTF-16LE", 14, "630064000d00:UTF-16LE", 22, "0d00:UTF-16LE", 26], 10, true]
-UTF-16LE def chomp=true @1 ext= => [["0062000d00:UTF-16LE", 8, ":UTF-16LE", 10, ":UTF-16LE", 12, ":UTF-16LE", 14, "630064000d00:UTF-16LE", 22, "0d00:UTF-16LE", 26], 10, true]
+UTF-16LE def chomp=true @1 ext= => "NoMethodError: undefined method 'unpack1' for nil"
 UTF-16LE nl chomp=false @0 ext= => "ArgumentError: encoding mismatch: UTF-16LE IO with UTF-8 RS"
 UTF-16LE nl chomp=false @1 ext= => "ArgumentError: encoding mismatch: UTF-16LE IO with UTF-8 RS"
 UTF-16LE nl chomp=true @0 ext= => "ArgumentError: encoding mismatch: UTF-16LE IO with UTF-8 RS"
@@ -1421,32 +1421,32 @@ UTF-16LE enc chomp=false @1 ext= => "NoMethodError: undefined method 'unpack1' f
 UTF-16LE enc chomp=true @0 ext= => "NoMethodError: undefined method 'unpack1' for nil"
 UTF-16LE enc chomp=true @1 ext= => "NoMethodError: undefined method 'unpack1' for nil"
 UTF-16LE nlenc chomp=false @0 ext= => [["610062000d000a00:UTF-16LE", 8, "0a00:UTF-16LE", 10, "0a00:UTF-16LE", 12, "0a00:UTF-16LE", 14, "630064000d000a00:UTF-16LE", 22, "0d000a00:UTF-16LE", 26], 10, true]
-UTF-16LE nlenc chomp=false @1 ext= => [["0062000d000a00:UTF-16LE", 8, "0a00:UTF-16LE", 10, "0a00:UTF-16LE", 12, "0a00:UTF-16LE", 14, "630064000d000a00:UTF-16LE", 22, "0d000a00:UTF-16LE", 26], 10, true]
+UTF-16LE nlenc chomp=false @1 ext= => "NoMethodError: undefined method 'unpack1' for nil"
 UTF-16LE nlenc chomp=true @0 ext= => [["610062000d00:UTF-16LE", 8, ":UTF-16LE", 10, ":UTF-16LE", 12, ":UTF-16LE", 14, "630064000d00:UTF-16LE", 22, "0d00:UTF-16LE", 26], 10, true]
-UTF-16LE nlenc chomp=true @1 ext= => [["0062000d00:UTF-16LE", 8, ":UTF-16LE", 10, ":UTF-16LE", 12, ":UTF-16LE", 14, "630064000d00:UTF-16LE", 22, "0d00:UTF-16LE", 26], 10, true]
+UTF-16LE nlenc chomp=true @1 ext= => "NoMethodError: undefined method 'unpack1' for nil"
 UTF-16LE l1 chomp=false @0 ext= => [["6100:UTF-16LE", 2, "6200:UTF-16LE", 4, "0d00:UTF-16LE", 6, "0a00:UTF-16LE", 8, "0a00:UTF-16LE", 10, "0a00:UTF-16LE", 12], 24, true]
 UTF-16LE l1 chomp=false @1 ext= => [["0062:UTF-16LE", 3, "000d:UTF-16LE", 5, "000a:UTF-16LE", 7, "000a:UTF-16LE", 9, "000a:UTF-16LE", 11, "000a:UTF-16LE", 13], 24, true]
 UTF-16LE l1 chomp=true @0 ext= => [["6100:UTF-16LE", 2, "6200:UTF-16LE", 4, "0d00:UTF-16LE", 6, ":UTF-16LE", 8, ":UTF-16LE", 10, ":UTF-16LE", 12], 24, true]
 UTF-16LE l1 chomp=true @1 ext= => [["0062:UTF-16LE", 3, "000d:UTF-16LE", 5, "000a:UTF-16LE", 7, "000a:UTF-16LE", 9, "000a:UTF-16LE", 11, "000a:UTF-16LE", 13], 24, true]
 UTF-16LE l3 chomp=false @0 ext= => [["61006200:UTF-16LE", 4, "0d000a00:UTF-16LE", 8, "0a00:UTF-16LE", 10, "0a00:UTF-16LE", 12, "0a00:UTF-16LE", 14, "63006400:UTF-16LE", 18], 14, true]
-UTF-16LE l3 chomp=false @1 ext= => [["0062000d:UTF-16LE", 5, "000a00:UTF-16LE", 8, "0a00:UTF-16LE", 10, "0a00:UTF-16LE", 12, "0a00:UTF-16LE", 14, "63006400:UTF-16LE", 18], 14, true]
+UTF-16LE l3 chomp=false @1 ext= => [["0062000d:UTF-16LE", 5, "000a000a:UTF-16LE", 9, "000a000a:UTF-16LE", 13, "00630064:UTF-16LE", 17, "000d000a:UTF-16LE", 21, "000d000a:UTF-16LE", 25], 12, true]
 UTF-16LE l3 chomp=true @0 ext= => [["61006200:UTF-16LE", 4, "0d00:UTF-16LE", 8, ":UTF-16LE", 10, ":UTF-16LE", 12, ":UTF-16LE", 14, "63006400:UTF-16LE", 18], 14, true]
-UTF-16LE l3 chomp=true @1 ext= => [["0062000d:UTF-16LE", 5, "00:UTF-16LE", 8, ":UTF-16LE", 10, ":UTF-16LE", 12, ":UTF-16LE", 14, "63006400:UTF-16LE", 18], 14, true]
+UTF-16LE l3 chomp=true @1 ext= => [["0062000d:UTF-16LE", 5, "000a000a:UTF-16LE", 9, "000a000a:UTF-16LE", 13, "00630064:UTF-16LE", 17, "000d000a:UTF-16LE", 21, "000d000a:UTF-16LE", 25], 12, true]
 UTF-16LE l4 chomp=false @0 ext= => [["61006200:UTF-16LE", 4, "0d000a00:UTF-16LE", 8, "0a00:UTF-16LE", 10, "0a00:UTF-16LE", 12, "0a00:UTF-16LE", 14, "63006400:UTF-16LE", 18], 14, true]
-UTF-16LE l4 chomp=false @1 ext= => [["0062000d:UTF-16LE", 5, "000a00:UTF-16LE", 8, "0a00:UTF-16LE", 10, "0a00:UTF-16LE", 12, "0a00:UTF-16LE", 14, "63006400:UTF-16LE", 18], 14, true]
+UTF-16LE l4 chomp=false @1 ext= => [["0062000d:UTF-16LE", 5, "000a000a:UTF-16LE", 9, "000a000a:UTF-16LE", 13, "00630064:UTF-16LE", 17, "000d000a:UTF-16LE", 21, "000d000a:UTF-16LE", 25], 12, true]
 UTF-16LE l4 chomp=true @0 ext= => [["61006200:UTF-16LE", 4, "0d00:UTF-16LE", 8, ":UTF-16LE", 10, ":UTF-16LE", 12, ":UTF-16LE", 14, "63006400:UTF-16LE", 18], 14, true]
-UTF-16LE l4 chomp=true @1 ext= => [["0062000d:UTF-16LE", 5, "00:UTF-16LE", 8, ":UTF-16LE", 10, ":UTF-16LE", 12, ":UTF-16LE", 14, "63006400:UTF-16LE", 18], 14, true]
+UTF-16LE l4 chomp=true @1 ext= => [["0062000d:UTF-16LE", 5, "000a000a:UTF-16LE", 9, "000a000a:UTF-16LE", 13, "00630064:UTF-16LE", 17, "000d000a:UTF-16LE", 21, "000d000a:UTF-16LE", 25], 12, true]
 UTF-16LE l7 chomp=false @0 ext= => [["610062000d000a00:UTF-16LE", 8, "0a00:UTF-16LE", 10, "0a00:UTF-16LE", 12, "0a00:UTF-16LE", 14, "630064000d000a00:UTF-16LE", 22, "0d000a00:UTF-16LE", 26], 10, true]
-UTF-16LE l7 chomp=false @1 ext= => [["0062000d000a00:UTF-16LE", 8, "0a00:UTF-16LE", 10, "0a00:UTF-16LE", 12, "0a00:UTF-16LE", 14, "630064000d000a00:UTF-16LE", 22, "0d000a00:UTF-16LE", 26], 10, true]
+UTF-16LE l7 chomp=false @1 ext= => [["0062000d000a000a:UTF-16LE", 9, "000a000a00630064:UTF-16LE", 17, "000d000a000d000a:UTF-16LE", 25, "007800e90078000a:UTF-16LE", 33, "00e5652c670a0000:UTF-16LE", 41, "0a0a000a0a6500:UTF-16LE", 48], 6, true]
 UTF-16LE l7 chomp=true @0 ext= => [["610062000d00:UTF-16LE", 8, ":UTF-16LE", 10, ":UTF-16LE", 12, ":UTF-16LE", 14, "630064000d00:UTF-16LE", 22, "0d00:UTF-16LE", 26], 10, true]
-UTF-16LE l7 chomp=true @1 ext= => [["0062000d00:UTF-16LE", 8, ":UTF-16LE", 10, ":UTF-16LE", 12, ":UTF-16LE", 14, "630064000d00:UTF-16LE", 22, "0d00:UTF-16LE", 26], 10, true]
+UTF-16LE l7 chomp=true @1 ext= => [["0062000d000a000a:UTF-16LE", 9, "000a000a00630064:UTF-16LE", 17, "000d000a000d000a:UTF-16LE", 25, "007800e90078000a:UTF-16LE", 33, "00e5652c670a0000:UTF-16LE", 41, "0a0a000a0a6500:UTF-16LE", 48], 6, true]
 UTF-16LE x5 chomp=false @0 ext= => "ArgumentError: encoding mismatch: UTF-16LE IO with UTF-8 RS"
 UTF-16LE x5 chomp=false @1 ext= => "ArgumentError: encoding mismatch: UTF-16LE IO with UTF-8 RS"
 UTF-16LE x5 chomp=true @0 ext= => "ArgumentError: encoding mismatch: UTF-16LE IO with UTF-8 RS"
 UTF-16LE x5 chomp=true @1 ext= => "ArgumentError: encoding mismatch: UTF-16LE IO with UTF-8 RS"
-UTF-16LE para5 chomp=false @0 ext= => [["610062000d00:UTF-16LE", 6, "000a000a00:UTF-16LE", 12, "0063006400:UTF-16LE", 18, "0d000a000d00:UTF-16LE", 24, "007800e900:UTF-16LE", 30, "78000a00e565:UTF-16LE", 36], 9, true]
+UTF-16LE para5 chomp=false @0 ext= => [["610062000d00:UTF-16LE", 7, "000a000a000a:UTF-16LE", 13, "00630064000d:UTF-16LE", 19, "000a000d000a:UTF-16LE", 25, "007800e90078:UTF-16LE", 31, "000a00e5652c:UTF-16LE", 37], 9, true]
 UTF-16LE para5 chomp=false @1 ext= => [["0062000d000a:UTF-16LE", 7, "000a000a000a:UTF-16LE", 13, "00630064000d:UTF-16LE", 19, "000a000d000a:UTF-16LE", 25, "007800e90078:UTF-16LE", 31, "000a00e5652c:UTF-16LE", 37], 9, true]
-UTF-16LE para5 chomp=true @0 ext= => [["610062000d00:UTF-16LE", 6, "000a000a00:UTF-16LE", 12, "0063006400:UTF-16LE", 18, "0d000a000d00:UTF-16LE", 24, "007800e900:UTF-16LE", 30, "78000a00e565:UTF-16LE", 36], 9, true]
+UTF-16LE para5 chomp=true @0 ext= => [["610062000d00:UTF-16LE", 7, "000a000a000a:UTF-16LE", 13, "00630064000d:UTF-16LE", 19, "000a000d000a:UTF-16LE", 25, "007800e90078:UTF-16LE", 31, "000a00e5652c:UTF-16LE", 37], 9, true]
 UTF-16LE para5 chomp=true @1 ext= => [["0062000d000a:UTF-16LE", 7, "000a000a000a:UTF-16LE", 13, "00630064000d:UTF-16LE", 19, "000a000d000a:UTF-16LE", 25, "007800e90078:UTF-16LE", 31, "000a00e5652c:UTF-16LE", 37], 9, true]
 UTF-16LE nil5 chomp=false @0 ext= => [["610062000d00:UTF-16LE", 6, "0a000a000a00:UTF-16LE", 12, "0a0063006400:UTF-16LE", 18, "0d000a000d00:UTF-16LE", 24, "0a007800e900:UTF-16LE", 30, "78000a00e565:UTF-16LE", 36], 8, true]
 UTF-16LE nil5 chomp=false @1 ext= => [["0062000d000a:UTF-16LE", 7, "000a000a000a:UTF-16LE", 13, "00630064000d:UTF-16LE", 19, "000a000d000a:UTF-16LE", 25, "007800e90078:UTF-16LE", 31, "000a00e5652c:UTF-16LE", 37], 8, true]
@@ -1461,9 +1461,9 @@ UTF-16LE neg chomp=false @1 ext= => "ArgumentError: encoding mismatch: UTF-16LE 
 UTF-16LE neg chomp=true @0 ext= => "ArgumentError: encoding mismatch: UTF-16LE IO with UTF-8 RS"
 UTF-16LE neg chomp=true @1 ext= => "ArgumentError: encoding mismatch: UTF-16LE IO with UTF-8 RS"
 UTF-16BE def chomp=false @0 ext= => [["00610062000d000a:UTF-16BE", 8, "000a:UTF-16BE", 10, "000a:UTF-16BE", 12, "000a:UTF-16BE", 14, "00630064000d000a:UTF-16BE", 22, "000d000a:UTF-16BE", 26], 10, true]
-UTF-16BE def chomp=false @1 ext= => [["610062000d000a:UTF-16BE", 8, "000a:UTF-16BE", 10, "000a:UTF-16BE", 12, "000a:UTF-16BE", 14, "00630064000d000a:UTF-16BE", 22, "000d000a:UTF-16BE", 26], 10, true]
+UTF-16BE def chomp=false @1 ext= => "NoMethodError: undefined method 'unpack1' for nil"
 UTF-16BE def chomp=true @0 ext= => [["00610062000d:UTF-16BE", 8, ":UTF-16BE", 10, ":UTF-16BE", 12, ":UTF-16BE", 14, "00630064000d:UTF-16BE", 22, "000d:UTF-16BE", 26], 10, true]
-UTF-16BE def chomp=true @1 ext= => [["610062000d:UTF-16BE", 8, ":UTF-16BE", 10, ":UTF-16BE", 12, ":UTF-16BE", 14, "00630064000d:UTF-16BE", 22, "000d:UTF-16BE", 26], 10, true]
+UTF-16BE def chomp=true @1 ext= => "NoMethodError: undefined method 'unpack1' for nil"
 UTF-16BE nl chomp=false @0 ext= => "ArgumentError: encoding mismatch: UTF-16BE IO with UTF-8 RS"
 UTF-16BE nl chomp=false @1 ext= => "ArgumentError: encoding mismatch: UTF-16BE IO with UTF-8 RS"
 UTF-16BE nl chomp=true @0 ext= => "ArgumentError: encoding mismatch: UTF-16BE IO with UTF-8 RS"
@@ -1489,33 +1489,33 @@ UTF-16BE enc chomp=false @1 ext= => "NoMethodError: undefined method 'unpack1' f
 UTF-16BE enc chomp=true @0 ext= => "NoMethodError: undefined method 'unpack1' for nil"
 UTF-16BE enc chomp=true @1 ext= => "NoMethodError: undefined method 'unpack1' for nil"
 UTF-16BE nlenc chomp=false @0 ext= => [["00610062000d000a:UTF-16BE", 8, "000a:UTF-16BE", 10, "000a:UTF-16BE", 12, "000a:UTF-16BE", 14, "00630064000d000a:UTF-16BE", 22, "000d000a:UTF-16BE", 26], 10, true]
-UTF-16BE nlenc chomp=false @1 ext= => [["610062000d000a:UTF-16BE", 8, "000a:UTF-16BE", 10, "000a:UTF-16BE", 12, "000a:UTF-16BE", 14, "00630064000d000a:UTF-16BE", 22, "000d000a:UTF-16BE", 26], 10, true]
+UTF-16BE nlenc chomp=false @1 ext= => "NoMethodError: undefined method 'unpack1' for nil"
 UTF-16BE nlenc chomp=true @0 ext= => [["00610062000d:UTF-16BE", 8, ":UTF-16BE", 10, ":UTF-16BE", 12, ":UTF-16BE", 14, "00630064000d:UTF-16BE", 22, "000d:UTF-16BE", 26], 10, true]
-UTF-16BE nlenc chomp=true @1 ext= => [["610062000d:UTF-16BE", 8, ":UTF-16BE", 10, ":UTF-16BE", 12, ":UTF-16BE", 14, "00630064000d:UTF-16BE", 22, "000d:UTF-16BE", 26], 10, true]
+UTF-16BE nlenc chomp=true @1 ext= => "NoMethodError: undefined method 'unpack1' for nil"
 UTF-16BE l1 chomp=false @0 ext= => [["0061:UTF-16BE", 2, "0062:UTF-16BE", 4, "000d:UTF-16BE", 6, "000a:UTF-16BE", 8, "000a:UTF-16BE", 10, "000a:UTF-16BE", 12], 24, true]
 UTF-16BE l1 chomp=false @1 ext= => [["6100:UTF-16BE", 3, "6200:UTF-16BE", 5, "0d00:UTF-16BE", 7, "0a00:UTF-16BE", 9, "0a00:UTF-16BE", 11, "0a00:UTF-16BE", 13], 24, true]
 UTF-16BE l1 chomp=true @0 ext= => [["0061:UTF-16BE", 2, "0062:UTF-16BE", 4, "000d:UTF-16BE", 6, ":UTF-16BE", 8, ":UTF-16BE", 10, ":UTF-16BE", 12], 24, true]
 UTF-16BE l1 chomp=true @1 ext= => [["6100:UTF-16BE", 3, "6200:UTF-16BE", 5, "0d00:UTF-16BE", 7, "0a00:UTF-16BE", 9, "0a00:UTF-16BE", 11, "0a00:UTF-16BE", 13], 24, true]
 UTF-16BE l3 chomp=false @0 ext= => [["00610062:UTF-16BE", 4, "000d000a:UTF-16BE", 8, "000a:UTF-16BE", 10, "000a:UTF-16BE", 12, "000a:UTF-16BE", 14, "00630064:UTF-16BE", 18], 14, true]
-UTF-16BE l3 chomp=false @1 ext= => [["61006200:UTF-16BE", 5, "0d000a:UTF-16BE", 8, "000a:UTF-16BE", 10, "000a:UTF-16BE", 12, "000a:UTF-16BE", 14, "00630064:UTF-16BE", 18], 14, true]
+UTF-16BE l3 chomp=false @1 ext= => [["61006200:UTF-16BE", 5, "0d000a00:UTF-16BE", 9, "0a000a00:UTF-16BE", 13, "0a006300:UTF-16BE", 17, "64000d00:UTF-16BE", 21, "0a000d00:UTF-16BE", 25], 12, true]
 UTF-16BE l3 chomp=true @0 ext= => [["00610062:UTF-16BE", 4, "000d:UTF-16BE", 8, ":UTF-16BE", 10, ":UTF-16BE", 12, ":UTF-16BE", 14, "00630064:UTF-16BE", 18], 14, true]
-UTF-16BE l3 chomp=true @1 ext= => [["61006200:UTF-16BE", 5, "0d:UTF-16BE", 8, ":UTF-16BE", 10, ":UTF-16BE", 12, ":UTF-16BE", 14, "00630064:UTF-16BE", 18], 14, true]
+UTF-16BE l3 chomp=true @1 ext= => [["61006200:UTF-16BE", 5, "0d000a00:UTF-16BE", 9, "0a000a00:UTF-16BE", 13, "0a006300:UTF-16BE", 17, "64000d00:UTF-16BE", 21, "0a000d00:UTF-16BE", 25], 12, true]
 UTF-16BE l4 chomp=false @0 ext= => [["00610062:UTF-16BE", 4, "000d000a:UTF-16BE", 8, "000a:UTF-16BE", 10, "000a:UTF-16BE", 12, "000a:UTF-16BE", 14, "00630064:UTF-16BE", 18], 14, true]
-UTF-16BE l4 chomp=false @1 ext= => [["61006200:UTF-16BE", 5, "0d000a:UTF-16BE", 8, "000a:UTF-16BE", 10, "000a:UTF-16BE", 12, "000a:UTF-16BE", 14, "00630064:UTF-16BE", 18], 14, true]
+UTF-16BE l4 chomp=false @1 ext= => [["61006200:UTF-16BE", 5, "0d000a00:UTF-16BE", 9, "0a000a00:UTF-16BE", 13, "0a006300:UTF-16BE", 17, "64000d00:UTF-16BE", 21, "0a000d00:UTF-16BE", 25], 12, true]
 UTF-16BE l4 chomp=true @0 ext= => [["00610062:UTF-16BE", 4, "000d:UTF-16BE", 8, ":UTF-16BE", 10, ":UTF-16BE", 12, ":UTF-16BE", 14, "00630064:UTF-16BE", 18], 14, true]
-UTF-16BE l4 chomp=true @1 ext= => [["61006200:UTF-16BE", 5, "0d:UTF-16BE", 8, ":UTF-16BE", 10, ":UTF-16BE", 12, ":UTF-16BE", 14, "00630064:UTF-16BE", 18], 14, true]
+UTF-16BE l4 chomp=true @1 ext= => [["61006200:UTF-16BE", 5, "0d000a00:UTF-16BE", 9, "0a000a00:UTF-16BE", 13, "0a006300:UTF-16BE", 17, "64000d00:UTF-16BE", 21, "0a000d00:UTF-16BE", 25], 12, true]
 UTF-16BE l7 chomp=false @0 ext= => [["00610062000d000a:UTF-16BE", 8, "000a:UTF-16BE", 10, "000a:UTF-16BE", 12, "000a:UTF-16BE", 14, "00630064000d000a:UTF-16BE", 22, "000d000a:UTF-16BE", 26], 10, true]
-UTF-16BE l7 chomp=false @1 ext= => [["610062000d000a:UTF-16BE", 8, "000a:UTF-16BE", 10, "000a:UTF-16BE", 12, "000a:UTF-16BE", 14, "00630064000d000a:UTF-16BE", 22, "000d000a:UTF-16BE", 26], 10, true]
+UTF-16BE l7 chomp=false @1 ext= => [["610062000d000a00:UTF-16BE", 9, "0a000a000a006300:UTF-16BE", 17, "64000d000a000d00:UTF-16BE", 25, "0a007800e9007800:UTF-16BE", 33, "0a65e5672c000a0a:UTF-16BE", 41, "00000a0a0a0065:UTF-16BE", 48], 6, true]
 UTF-16BE l7 chomp=true @0 ext= => [["00610062000d:UTF-16BE", 8, ":UTF-16BE", 10, ":UTF-16BE", 12, ":UTF-16BE", 14, "00630064000d:UTF-16BE", 22, "000d:UTF-16BE", 26], 10, true]
-UTF-16BE l7 chomp=true @1 ext= => [["610062000d:UTF-16BE", 8, ":UTF-16BE", 10, ":UTF-16BE", 12, ":UTF-16BE", 14, "00630064000d:UTF-16BE", 22, "000d:UTF-16BE", 26], 10, true]
+UTF-16BE l7 chomp=true @1 ext= => [["610062000d000a00:UTF-16BE", 9, "0a000a000a006300:UTF-16BE", 17, "64000d000a000d00:UTF-16BE", 25, "0a007800e9007800:UTF-16BE", 33, "0a65e5672c000a0a:UTF-16BE", 41, "00000a0a0a0065:UTF-16BE", 48], 6, true]
 UTF-16BE x5 chomp=false @0 ext= => "ArgumentError: encoding mismatch: UTF-16BE IO with UTF-8 RS"
 UTF-16BE x5 chomp=false @1 ext= => "ArgumentError: encoding mismatch: UTF-16BE IO with UTF-8 RS"
 UTF-16BE x5 chomp=true @0 ext= => "ArgumentError: encoding mismatch: UTF-16BE IO with UTF-8 RS"
 UTF-16BE x5 chomp=true @1 ext= => "ArgumentError: encoding mismatch: UTF-16BE IO with UTF-8 RS"
 UTF-16BE para5 chomp=false @0 ext= => [["00610062000d:UTF-16BE", 6, "000a000a000a:UTF-16BE", 12, "000a00630064:UTF-16BE", 18, "000d000a000d:UTF-16BE", 24, "000a007800e9:UTF-16BE", 30, "0078000a65e5:UTF-16BE", 36], 9, true]
-UTF-16BE para5 chomp=false @1 ext= => [["610062000d00:UTF-16BE", 7, "000a000a00:UTF-16BE", 13, "0063006400:UTF-16BE", 19, "0d000a000d00:UTF-16BE", 25, "007800e900:UTF-16BE", 31, "78000a65e567:UTF-16BE", 37], 9, true]
+UTF-16BE para5 chomp=false @1 ext= => [["610062000d00:UTF-16BE", 8, "000a000a000a:UTF-16BE", 14, "00630064000d:UTF-16BE", 20, "000a000d000a:UTF-16BE", 26, "007800e90078:UTF-16BE", 32, "000a65e5672c:UTF-16BE", 38], 9, true]
 UTF-16BE para5 chomp=true @0 ext= => [["00610062000d:UTF-16BE", 6, "000a000a000a:UTF-16BE", 12, "000a00630064:UTF-16BE", 18, "000d000a000d:UTF-16BE", 24, "000a007800e9:UTF-16BE", 30, "0078000a65e5:UTF-16BE", 36], 9, true]
-UTF-16BE para5 chomp=true @1 ext= => [["610062000d00:UTF-16BE", 7, "000a000a00:UTF-16BE", 13, "0063006400:UTF-16BE", 19, "0d000a000d00:UTF-16BE", 25, "007800e900:UTF-16BE", 31, "78000a65e567:UTF-16BE", 37], 9, true]
+UTF-16BE para5 chomp=true @1 ext= => [["610062000d00:UTF-16BE", 8, "000a000a000a:UTF-16BE", 14, "00630064000d:UTF-16BE", 20, "000a000d000a:UTF-16BE", 26, "007800e90078:UTF-16BE", 32, "000a65e5672c:UTF-16BE", 38], 9, true]
 UTF-16BE nil5 chomp=false @0 ext= => [["00610062000d:UTF-16BE", 6, "000a000a000a:UTF-16BE", 12, "000a00630064:UTF-16BE", 18, "000d000a000d:UTF-16BE", 24, "000a007800e9:UTF-16BE", 30, "0078000a65e5:UTF-16BE", 36], 8, true]
 UTF-16BE nil5 chomp=false @1 ext= => [["610062000d00:UTF-16BE", 7, "0a000a000a00:UTF-16BE", 13, "0a0063006400:UTF-16BE", 19, "0d000a000d00:UTF-16BE", 25, "0a007800e900:UTF-16BE", 31, "78000a65e567:UTF-16BE", 37], 8, true]
 UTF-16BE nil5 chomp=true @0 ext= => [["00610062000d:UTF-16BE", 6, "000a000a000a:UTF-16BE", 12, "000a00630064:UTF-16BE", 18, "000d000a000d:UTF-16BE", 24, "000a007800e9:UTF-16BE", 30, "0078000a65e5:UTF-16BE", 36], 8, true]

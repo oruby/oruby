@@ -343,7 +343,9 @@ func (g *jsonGen) array(buf []byte, v pure.Value) ([]byte, error) {
 			if i > 0 {
 				buf = append(buf, g.arrayNL...)
 			}
-			buf = g.indentTo(buf)
+			if g.arrayNL != "" { // nothing is indented on one line
+				buf = g.indentTo(buf)
+			}
 		}
 		if buf, err = g.value(buf, x, false); err != nil {
 			return nil, err
@@ -391,8 +393,10 @@ func (g *jsonGen) hash(buf []byte, v pure.Value) ([]byte, error) {
 			buf = append(buf, ',')
 		}
 		if g.pretty {
-			buf = append(buf, g.objectNL...)
-			buf = g.indentTo(buf)
+			if g.objectNL != "" {
+				buf = append(buf, g.objectNL...)
+				buf = g.indentTo(buf)
+			}
 		}
 		switch k := kv[0]; k.Type() {
 		case pure.MrbTTString:
@@ -513,6 +517,16 @@ func errValue(err error) pure.Value {
 	return pure.NilValue()
 }
 
+// scriptTag reports whether what follows a "<" makes it unsafe in a <script>:
+// "!--", "script" or "/script", in any case.
+func scriptTag(rest string) bool {
+	if strings.HasPrefix(rest, "!--") {
+		return true
+	}
+	rest = strings.TrimPrefix(rest, "/")
+	return len(rest) >= 6 && strings.EqualFold(rest[:6], "script")
+}
+
 func (g *jsonGen) escaped(buf []byte, s string) []byte {
 	if !g.asciiOnly && !g.scriptSafe {
 		return appendJSONString(buf, s)
@@ -522,10 +536,10 @@ func (g *jsonGen) escaped(buf []byte, s string) []byte {
 		buf = append(buf, '\\', 'u', hex[r>>12&15], hex[r>>8&15], hex[r>>4&15], hex[r&15])
 	}
 	buf = append(buf, '"')
-	for _, r := range s {
+	for i, r := range s {
 		switch {
-		case r == '/' && g.scriptSafe:
-			buf = append(buf, '\\', '/')
+		case r == '<' && g.scriptSafe && scriptTag(s[i+1:]):
+			u(r)
 		case r < 0x80:
 			b := appendJSONString(nil, string(r))
 			buf = append(buf, b[1:len(b)-1]...)
@@ -533,7 +547,7 @@ func (g *jsonGen) escaped(buf []byte, s string) []byte {
 			hi, lo := utf16.EncodeRune(r)
 			u(hi)
 			u(lo)
-		case g.asciiOnly, r == 0x2028, r == 0x2029:
+		case g.asciiOnly:
 			u(r)
 		default:
 			buf = utf8.AppendRune(buf, r)

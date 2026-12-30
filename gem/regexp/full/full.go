@@ -43,6 +43,12 @@ func compile(source string, options int) (rx.Engine, error) {
 			return e, nil
 		}
 	}
+	// grapheme clusters: the C engine has none
+	if strings.Contains(source, `\X`) {
+		if e, err := compileGo(source, options); err == nil {
+			return e, nil
+		}
+	}
 	pattern, named, err := rx.TranslateFull(source, options)
 	if rx.NeedsNativeSyntax(err) {
 		return compileNative(source, options)

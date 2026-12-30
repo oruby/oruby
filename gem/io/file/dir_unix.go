@@ -42,7 +42,10 @@ func dirSysRmdir(path string) error {
 func dirMkdirMode(string, int) {}
 
 // openDir opens a directory a Dir reads
-func openDir(path string) (*os.File, error) { return os.Open(path) }
+func openDir(path string) (*os.File, error) {
+	f, err := os.Open(path)
+	return f, dirOpenError(err)
+}
 
 func dirFileno(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	f, err := dirFile(mrb, self)

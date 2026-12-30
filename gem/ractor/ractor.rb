@@ -74,6 +74,8 @@ class Ractor
     end
   end
 
+  def alive? = __oruby_status != "terminated"
+
   def send(obj, move: false)
     __oruby_send(obj, move ? true : false)
   end
@@ -101,6 +103,8 @@ class Ractor
       __oruby_send(obj, move ? true : false)
     end
     alias << send
+
+    def initialize_copy(_) = raise(TypeError, "allocator undefined for Ractor::Port")
 
     def inspect
       "#<Ractor::Port:##{__oruby_id}#{closed? ? ' closed' : ''}>"

@@ -86,9 +86,8 @@ module REXML
       end
 
       def write_text( node, output )
-        s = node.to_s()
-        s.gsub!(/\s/,' ')
-        s.squeeze!(" ")
+        # Not gsub!/squeeze!: Text#to_s returns the node's own string.
+        s = node.to_s().gsub(/\s/, ' ').squeeze(" ")
         s = wrap(s, @width - @level)
         s = indent_text(s, @level, " ", true)
         output << (' '*@level + s)
@@ -100,6 +99,11 @@ module REXML
       end
 
       def write_cdata( node, output)
+        output << ' ' * @level
+        super
+      end
+
+      def write_instruction( node, output )
         output << ' ' * @level
         super
       end
@@ -127,12 +131,30 @@ module REXML
       end
 
       def wrap(string, width)
+        return string if width < 0
+        remaining = string.length
+        return string if remaining <= width
         parts = []
-        while string.length > width and place = string.rindex(' ', width)
-          parts << string[0...place]
-          string = string[place+1..-1]
+        pos = 0
+        # A UTF-8 (or other ASCII-compatible multi-byte) character is at most 4 bytes.
+        max_bytes = string.ascii_only? ? width.to_i + 1 : (width.to_i + 1) * 4
+        valid = string.valid_encoding?
+        while remaining > width
+          window = string.byteslice(pos, max_bytes)
+          if valid
+            # A truncated multi-byte character at the end of window is at most 3 bytes (4 - 1).
+            3.times do
+              break if window.valid_encoding?
+              window.chop!
+            end
+          end
+          break unless (place = window.rindex(' ', width))
+          line = window[0...place]
+          parts << line
+          pos += line.bytesize + 1
+          remaining -= place + 1
         end
-        parts << string
+        parts << string.byteslice(pos, string.bytesize - pos)
         parts.join("\n")
       end
 

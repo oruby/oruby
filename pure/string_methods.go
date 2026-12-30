@@ -11,8 +11,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/oruby/oruby/internal/ucd"
 )
 
 func (mrb *MrbState) initString() {
@@ -240,7 +241,7 @@ func (mrb *MrbState) initString() {
 		if out, ok := asciiCaseBytes(self.str().bytes(), true); ok {
 			return mrb.strValue(out)
 		}
-		return mrb.StrNew(strings.ToUpper(self.String()))
+		return mrb.strValue(ucd.Map(self.str().bytes(), ucd.Upper))
 	}, ArgsAny())
 	mrb.DefineMethodV(sc, "downcase", func(mrb *MrbState, self Value) Value {
 		if args := mrb.GetArgs(); len(args) > 0 {
@@ -253,7 +254,7 @@ func (mrb *MrbState) initString() {
 		if out, ok := asciiCaseBytes(self.str().bytes(), false); ok {
 			return mrb.strValue(out)
 		}
-		return mrb.StrNew(strings.ToLower(self.String()))
+		return mrb.strValue(ucd.Map(self.str().bytes(), ucd.Lower))
 	}, ArgsAny())
 	mrb.DefineMethodV(sc, "upcase!", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
@@ -270,7 +271,7 @@ func (mrb *MrbState) initString() {
 			return self
 		}
 		orig := self.String()
-		up := strings.ToUpper(orig)
+		up := string(ucd.Map([]byte(orig), ucd.Upper))
 		if up == orig {
 			return nilValue
 		}
@@ -292,7 +293,7 @@ func (mrb *MrbState) initString() {
 			return self
 		}
 		orig := self.String()
-		lo := strings.ToLower(orig)
+		lo := string(ucd.Map([]byte(orig), ucd.Lower))
 		if lo == orig {
 			return nilValue
 		}
@@ -701,7 +702,7 @@ func (mrb *MrbState) initString() {
 		if _, ok := strCompat(self.str(), other.str()); !ok {
 			return nilValue
 		}
-		return BoolValue(strings.EqualFold(self.String(), other.String()))
+		return BoolValue(bytes.Equal(ucd.Map(self.str().bytes(), ucd.Fold), ucd.Map(other.str().bytes(), ucd.Fold)))
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "ascii_only?", func(mrb *MrbState, self Value) Value {
 		return BoolValue(!strWide(self.str().flags) && strASCII(self.str()))
@@ -957,22 +958,11 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "partition", strPartition, ArgsReq(1))
 	mrb.DefineMethodV(sc, "rpartition", strRpartition, ArgsReq(1))
 	mrb.DefineMethodV(sc, "[]=", strAset, ArgsArg(2, 1))
-	strCapitalize := func(s string) string {
-		r := []rune(strings.ToLower(s))
-		if len(r) > 0 {
-			first := []rune{unicode.ToTitle(r[0])}
-			if r[0] == 'ß' {
-				first = []rune("Ss")
-			}
-			r = append(first, r[1:]...)
-		}
-		return string(r)
-	}
 	// capitalized is self capitalized, with the options of upcase and downcase
 	capitalized := func(mrb *MrbState, self Value) (string, error) {
 		s, args := self.String(), mrb.GetArgs()
 		if len(args) == 0 {
-			return strCapitalize(s), nil
+			return string(ucd.Capitalize([]byte(s))), nil
 		}
 		low, err := mrb.strCaseOpts(self, args, false)
 		if err != nil || len(low) == 0 {
@@ -1029,7 +1019,11 @@ func (mrb *MrbState) initString() {
 			return mrb.Raise(mrb.argumentError, "empty string")
 		}
 		if flags := self.str().flags; flags&strEncodingMask != 0 {
-			if r, _, st := encDecode(b, flags); strWide(flags) && st == encOK {
+			r, _, st := encDecode(b, flags)
+			if st == encInvalid {
+				return mrb.Raisef(mrb.argumentError, "invalid byte sequence in %s", strEncName(flags))
+			}
+			if strWide(flags) && st == encOK {
 				return IntValue(int64(r))
 			}
 			c := 0
@@ -1038,9 +1032,9 @@ func (mrb *MrbState) initString() {
 			}
 			return IntValue(int64(c))
 		}
-		r, _ := utf8.DecodeRune(b)
-		if r == utf8.RuneError {
-			return IntValue(int64(b[0]))
+		r, n := utf8.DecodeRune(b)
+		if r == utf8.RuneError && n == 1 {
+			return mrb.Raise(mrb.argumentError, "invalid byte sequence in UTF-8")
 		}
 		return IntValue(int64(r))
 	}, ArgsNone())
@@ -2085,8 +2079,9 @@ func strAset(mrb *MrbState, self Value) Value {
 	if s := mrb.str(self); eb-bb == len(rep) {
 		keepOffs := cs.offs
 		ascii := keepOffs == nil && len(b) >= strSpanMin && s.flags&strEncodingMask == 0 && bytesASCII(rep)
+		_, repChar := utf8.DecodeRune(rep)
 		sameChar := keepOffs != nil && end-beg == 1 && len(rep) > 0 && len(b) >= strSpanMin && s.flags&strEncodingMask == enc &&
-			((enc == 0 && utf8CharLen(rep, 0) == len(rep)) || (enc == strFlagBinary && len(rep) == 1))
+			((enc == 0 && repChar == len(rep)) || (enc == strFlagBinary && len(rep) == 1))
 		copy(mrb.strMutableBytes(s)[bb:eb], rep)
 		s.flags &^= strFlagCRMask
 		if ascii && enc == 0 {

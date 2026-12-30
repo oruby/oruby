@@ -29,10 +29,10 @@ module ORubyVMCompat
   end
 end
 
-SRC = %w[vm gc state class refinement proc array variable error kernel object symbol numeric string].to_h do |n|
+SRC = %w[vm gc state class refinement proc array variable error kernel object symbol numeric string unicase].to_h do |n|
   ["src/#{n}.c", { "vm" => :vm, "class" => :const_names, "refinement" => :refinement, "proc" => :proc_identity,
                    "array" => :array_splat, "error" => :chilled_mutation, "kernel" => :defined_queries,
-                   "object" => :kind_of_mt, "symbol" => :symbol_encodings, "string" => :string_splice }.fetch(n, n.to_sym)]
+                   "object" => :kind_of_mt, "symbol" => :symbol_encodings, "string" => :string_splice, "unicase" => :unicode_case }.fetch(n, n.to_sym)]
 end
 GEMS = {
   "mruby-objectspace-weakmap/src/weakmap.c" => :weakmap,
@@ -46,7 +46,8 @@ GEMS = {
   "mruby-eval/src/eval.c" => :eval_source,
   "mruby-metaprog/src/metaprog.c" => :metaclass_singleton_methods,
   "mruby-regexp/src/re_exec.c" => :regexp_executor,
-  "mruby-regexp/src/re_compile.c" => :regexp_compiler
+  "mruby-regexp/src/re_compile.c" => :regexp_compiler,
+  "mruby-regexp/src/re_utf8.c" => :regexp_unicode
 }.transform_keys { |k| "mrbgems/#{k}" }
 
 errors = []

@@ -265,12 +265,15 @@ func splitWords(s string) ([]string, error) {
 				inWord = false
 			}
 		case c == '\\':
+			// a backslash before a newline continues the line: no word of its own
+			if i+1 < len(s) && s[i+1] == '\n' {
+				i++
+				continue
+			}
 			inWord = true
 			if i+1 < len(s) {
 				i++
-				if s[i] != '\n' {
-					cur.WriteByte(s[i])
-				}
+				cur.WriteByte(s[i])
 			}
 		case c == '\'':
 			inWord = true

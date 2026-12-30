@@ -11,6 +11,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
+
+	"github.com/oruby/oruby/internal/ucd"
 )
 
 // strOdd reports whether s is one whose bytes alone do not tell which String
@@ -392,7 +394,7 @@ func encInspect(s *RString) string {
 					out = append(out, '\\')
 				}
 			}
-			q := StrInspect([]byte{byte(r)})
+			q := quoteRubyString([]byte{byte(r)}, false, !strWide(s.flags))
 			out = append(out, q[1:len(q)-1]...)
 		case strWide(s.flags):
 			if r > 0xffff {
@@ -480,52 +482,6 @@ func (mrb *MrbState) DefineStringIOWrite() {
 	}, ArgsReq(1))
 }
 
-// utf8CharLen returns the byte length of the UTF-8 character starting at pos,
-// matching stringio.rb's __utf8_len (invalid/truncated bytes count as 1).
-func utf8CharLen(b []byte, pos int) int {
-	c := b[pos]
-	if c < 0x80 {
-		return 1
-	}
-	if c < 0xc2 || c > 0xf4 {
-		return 1
-	}
-	size := len(b)
-	if c < 0xe0 {
-		if pos+2 <= size && (b[pos+1]&0xc0) == 0x80 {
-			return 2
-		}
-		return 1
-	}
-	n := 4
-	if c < 0xf0 {
-		n = 3
-	}
-	if pos+n > size {
-		return 1
-	}
-	b1 := b[pos+1]
-	lo := byte(0x80)
-	hi := byte(0xbf)
-	switch c {
-	case 0xe0:
-		lo = 0xa0
-	case 0xf0:
-		lo = 0x90
-	case 0xed:
-		hi = 0x9f
-	case 0xf4:
-		hi = 0x8f
-	}
-	if b1 < lo || b1 > hi {
-		return 1
-	}
-	if (b[pos+2]&0xc0) != 0x80 || (n == 4 && (b[pos+3]&0xc0) != 0x80) {
-		return 1
-	}
-	return n
-}
-
 // DefineStringIOHelpers defines StringIO's fast-path line and ungetc helpers
 // on the pure runtime.
 func (mrb *MrbState) DefineStringIOHelpers() {
@@ -603,7 +559,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 			} else if enc == 0 {
 				cur := pos
 				for cur < end {
-					cur += utf8CharLen(b, cur)
+					cur += ucd.CharLen(b, cur)
 				}
 				if cur > size {
 					cur = size
@@ -1010,7 +966,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 					if pos >= 0 {
 						clen := 1
 						if enc == 0 && b[pos] >= 0x80 {
-							clen = utf8CharLen(b, pos)
+							clen = ucd.CharLen(b, pos)
 						}
 						ch, _ := mrb.StrByteSubseq(sv, pos, clen)
 						_ = mrb.setIV(&icPos, self, symPos, IntValue(int64(pos+clen)))
@@ -1199,7 +1155,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 			if rs.Type() == MrbTTString && rs.str().slen == 1 && mrb.strBytes(rs.str())[0] == '\n' {
 				if br, ok := mrb.newBlockRunner(blk); ok {
 					if err := br.run(func() error {
-						for mrb.IVGet(self, symEncoding).IsNil() {
+						for mrb.IVGet(self, symReadable).Truthy() && mrb.IVGet(self, symEncoding).IsNil() {
 							sv := mrb.IVGet(self, symString)
 							if sv.Type() != MrbTTString || strWide(sv.str().flags&strEncodingMask) {
 								break
@@ -1233,7 +1189,8 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 					sv := mrb.IVGet(self, symString)
 					if sv.Type() == MrbTTString {
 						pos := int(mrb.IVGet(self, symPos).Int())
-						if pos >= 0 && pos < int(mrb.str(sv).slen) && (!mrb.IVGet(self, symEncoding).IsNil() || strWide(sv.str().flags&strEncodingMask)) {
+						if pos >= 0 && pos < int(mrb.str(sv).slen) && (!mrb.IVGet(self, symEncoding).IsNil() || strWide(sv.str().flags&strEncodingMask)) ||
+							!mrb.IVGet(self, symReadable).Truthy() { // closed by the block: an error
 							var bp *RProc
 							if blk.Type() == MrbTTProc {
 								bp = blk.proc()

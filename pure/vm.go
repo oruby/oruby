@@ -1885,8 +1885,13 @@ func (mrb *MrbState) vmExecCold(pc int, in dinsn) (int, int, Value) {
 	case OpHASHADD:
 		b, ra := in.b(), int(in.a())
 		h := regs[ra].hash()
-		if h.hasDefault() {
-			h.ifnone, h.defProcID = nilValue, 0
+		if h.notPlain() {
+			ci.pc = pc + 1
+			h.plain(mrb)
+			if mrb.exc != nil {
+				return pc, stRaise, nilValue
+			}
+			regs = c.stack[ci.base:]
 		}
 		for i := 0; i < int(b); i++ {
 			h.set(mrb, regs[ra+1+2*i], regs[ra+2+2*i])

@@ -1,5 +1,5 @@
 module Open3
-  VERSION = "0.2.1"
+  VERSION = "0.3.1"
 
   def self.__split_args(cmd)
     env = cmd.first.is_a?(Hash) ? cmd.shift : nil

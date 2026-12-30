@@ -81,48 +81,6 @@ if Object.const_defined?(:MatchData)
       s ? s.length : nil
     end
 
-    def integer_at(n, base = 10)
-      s = self[n]
-      return nil if s.nil?
-      base = Kernel.__to_int(base)
-      if base == 0
-        s = s.lstrip
-        sign = 1
-        if s.start_with?("-")
-          sign = -1
-          s = s[1..]
-        elsif s.start_with?("+")
-          s = s[1..]
-        end
-        # the prefix and its digits without captures: this core code must
-        # leave the caller's $~ alone
-        radix, at = if s.match?(/\A0[xX]\h/) then [16, 2]
-                    elsif s.match?(/\A0[bB][01]/) then [2, 2]
-                    elsif s.match?(/\A0[oO][0-7]/) then [8, 2]
-                    elsif s.match?(/\A0[dD]\d/) then [10, 2]
-                    elsif s.match?(/\A0[0-7]/) then [8, 1]
-                    elsif s.match?(/\A\d/) then [10, 0]
-                    end
-        return nil unless radix
-        digits = "0123456789abcdef"[0, radix]
-        n = at
-        n += 1 while n < s.size && digits.include?(s[n].downcase)
-        return s[at...n].to_i(radix) * sign
-      end
-      raise ArgumentError, "invalid radix #{base}" if base < 2 || base > 36
-      digits = "0123456789abcdefghijklmnopqrstuvwxyz"[0, base]
-      s = s.lstrip
-      sign = 1
-      if s.start_with?("-")
-        sign = -1
-        s = s[1..]
-      elsif s.start_with?("+")
-        s = s[1..]
-      end
-      return nil if s.empty? || !digits.include?(s[0].downcase)
-      s.to_i(base) * sign
-    end
-
     def ==(other)
       return true if equal?(other)
       return false unless MatchData === other
@@ -246,7 +204,7 @@ class Symbol
     # a name in another encoding than UTF-8 is quoted as its String is
     return ":" + raw.inspect if enc != Encoding::UTF_8 && !raw.ascii_only?
     if enc == Encoding::UTF_8 && Encoding.default_external == Encoding::UTF_8 && raw.valid_encoding? && !raw.ascii_only?
-      unless raw.match?(/[\x00-\x20"#'(),.:;<>?\[\\\]`{|}~]/)
+      unless raw.match?(/[\x00-\x20"#'(),.:;<>?\[\\\]`{|}~\p{Cc}\p{Cn}\p{Zl}\p{Zp}]/)
         return ":#{raw}"
       end
     end

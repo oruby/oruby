@@ -1,5 +1,5 @@
 module ZlibGo
-  VERSION = "3.2.1"
+  VERSION = "3.3.3"
   ZLIB_VERSION = "1.3.1"
 
   NO_COMPRESSION = 0
@@ -426,6 +426,10 @@ module ZlibGo
     Inflate.inflate(src)
   end
 
+  # Marshal's names for the two (zlib 3.3)
+  def self.dump(src, level = DEFAULT_COMPRESSION) = deflate(src, level)
+  def self.load(src) = inflate(src)
+
   # -- gzip -------------------------------------------------------------------
 
   class GzipFile
@@ -647,6 +651,11 @@ module ZlibGo
       while (chunk = io.read(2048))
         break if chunk.empty?
         raw << chunk
+      end
+      if raw.bytesize < 10 || raw.getbyte(0) != 0x1f || raw.getbyte(1) != 0x8b
+        e = GzipFile::Error.new("not in gzip format")
+        e.instance_variable_set(:@input, raw) unless raw.empty?
+        raise e
       end
       data, @orig_name, @comment, @mtime, @os_code, @unused, @xfl = ZlibGo.__gunzip(raw)
       @level = case @xfl

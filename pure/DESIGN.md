@@ -107,7 +107,7 @@ The tests compile Ruby with the submodule's `mrbc`, then load and run the
 result. They cover classes, `super`, modules, constants, arguments, blocks,
 break/next/return, exceptions, `retry`, loops, bigints, floats, `send`,
 `method_missing`, singleton methods, hashes and strings. Every expected
-output has been checked against MRI 4.1 (mise `4.1.0-preview1`, the
+output has been checked against MRI 4.1 (mise `4.1`, the
 reference; not the `ruby` on PATH). The test uses that binary by default,
 and `RUBY` overrides it:
 
@@ -128,7 +128,7 @@ fib(27), Apple M-series, timed inside the process:
 | `pure`, first cut | ~75 ms |
 | `pure`, now (warm) | ~17.5 ms |
 
-> **Benchmarking rule:** Future benchmark tables must include **MRI 4.1 + YJIT** as a column alongside the MRI 4.1 interpreter (the local `4.1.0-preview1` build has no YJIT, so a YJIT-enabled MRI 4.1 build is required for the real target bar).
+> **Benchmarking rule:** Future benchmark tables must include **MRI 4.1 + YJIT** as a column alongside the MRI 4.1 interpreter (mise `4.1` with `--yjit`; `4.1.0-preview1` was built without YJIT).
 
 `pure` is about 2× slower than both on this call-heavy test. A slow first
 run in a fresh process (about 36 ms) is the CPU ramping up: after a 200 ms

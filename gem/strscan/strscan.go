@@ -1,5 +1,5 @@
 // Package strscan provides a native pure-Go implementation of Ruby's
-// StringScanner (strscan 3.1.8) with O(1) zero-copy scanning over strings.
+// StringScanner (strscan 3.2.1) with O(1) zero-copy scanning over strings.
 package strscan
 
 import (
@@ -381,9 +381,35 @@ func toIntArg(mrb *rt.MrbState, v rt.Value) (int, error) {
 	return 0, rt.ETypeError("no implicit conversion of %s into Integer", name)
 }
 
+// startsWithDigit reports whether String#to_i(base) finds a digit in s, which
+// tells a 0 from no number (integer_at)
+func startsWithDigit(s string, base int) bool {
+	s = strings.TrimLeft(s, " \t\n\v\f\r")
+	if s != "" && (s[0] == '-' || s[0] == '+') {
+		s = s[1:]
+	}
+	if s == "" {
+		return false
+	}
+	if s[0] == '0' { // of a prefix or a digit itself
+		return true
+	}
+	if base <= 0 {
+		base = max(10, -base)
+	}
+	c, d := s[0]|0x20, 99
+	switch {
+	case s[0] >= '1' && s[0] <= '9':
+		d = int(s[0] - '0')
+	case c >= 'a' && c <= 'z':
+		d = int(c-'a') + 10
+	}
+	return d < base
+}
+
 func initStrscan(mrb *rt.MrbState) any {
 	cls := rb.DataClass(mrb.DefineClass("StringScanner", mrb.ObjectClass()))
-	ver := mrb.StrNew("3.1.8")
+	ver := mrb.StrNew("3.2.1")
 	mrb.ObjFreeze(ver)
 	mrb.ConstSet(cls, mrb.Intern("Version"), ver)
 	id := mrb.StrNew("$Id$")
@@ -449,15 +475,10 @@ func initStrscan(mrb *rt.MrbState) any {
 	cls.DefineMethodV("initialize_copy", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		otherVal := mrb.GetArgsFirst()
 		other := checkSC(mrb, otherVal)
-		// strscan_init_copy (strscan.c:322) does NOT copy fixed_anchor_p or regex.
-		cp := &scanner{
-			strVal:    mrb.GetIV(otherVal, "@string"),
-			pos:       other.pos,
-			prev:      other.prev,
-			matched:   other.matched,
-			matchBase: other.matchBase,
-			loc:       append([]int(nil), other.loc...),
-		}
+		cp := new(scanner)
+		*cp = *other
+		cp.strVal = mrb.GetIV(otherVal, "@string")
+		cp.loc = append([]int(nil), other.loc...)
 		rb.Set(mrb, self, cp)
 		mrb.SetIV(self, "@string", cp.strVal)
 		return self
@@ -583,7 +604,6 @@ func initStrscan(mrb *rt.MrbState) any {
 		return self
 	}
 	cls.DefineMethod("terminate", termFn, mrb.ArgsNone())
-	cls.DefineMethod("clear", termFn, mrb.ArgsNone())
 
 	cls.DefineMethodV("unscan", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		sc, _, ok := requireSC(mrb, self)
@@ -606,7 +626,6 @@ func initStrscan(mrb *rt.MrbState) any {
 		return mrb.BoolValue(sc.pos >= len(view(mrb, sv)))
 	}
 	cls.DefineMethod("eos?", eosFn, mrb.ArgsNone())
-	cls.DefineMethod("empty?", eosFn, mrb.ArgsNone())
 
 	cls.DefineMethodV("rest?", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		sc, sv, ok := requireSC(mrb, self)
@@ -640,7 +659,6 @@ func initStrscan(mrb *rt.MrbState) any {
 		return rt.MrbFixnumValue(rem)
 	}
 	cls.DefineMethod("rest_size", restSizeFn, mrb.ArgsNone())
-	cls.DefineMethod("restsize", restSizeFn, mrb.ArgsNone())
 
 	bolFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		sc, sv, ok := requireSC(mrb, self)
@@ -678,7 +696,9 @@ func initStrscan(mrb *rt.MrbState) any {
 		var loc []int
 		var base int
 
-		if !isAtCharBoundary(s, sc.pos, enc) {
+		// no match from within a character; UTF-16 and UTF-32 go with no
+		// Regexp at all, which is the error below
+		if !isAtCharBoundary(s, sc.pos, enc) && asciiCompatEncName(enc) {
 			return mrb.NilValue()
 		}
 
@@ -919,7 +939,6 @@ func initStrscan(mrb *rt.MrbState) any {
 		return sc.sliceRubyChecked(mrb, sv, sc.prev, 1)
 	}
 	cls.DefineMethod("get_byte", getByteFn, mrb.ArgsNone())
-	cls.DefineMethod("getbyte", getByteFn, mrb.ArgsNone())
 
 	cls.DefineMethodV("scan_byte", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		sc, sv, ok := requireSC(mrb, self)
@@ -974,7 +993,6 @@ func initStrscan(mrb *rt.MrbState) any {
 		return sc.sliceRuby(mrb, sv, sc.pos, n)
 	}
 	cls.DefineMethod("peek", peekFn, mrb.ArgsReq(1))
-	cls.DefineMethod("peep", peekFn, mrb.ArgsReq(1))
 
 	cls.DefineMethod("scan_integer", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		sc, sv, ok := requireSC(mrb, self)
@@ -1205,6 +1223,9 @@ func initStrscan(mrb *rt.MrbState) any {
 		res, rErr := rt.Funcall(mrb, v, "to_i", rt.MrbFixnumValue(base))
 		if rErr != nil {
 			return mrb.RaiseError(rErr)
+		}
+		if res.IsInt() && res.Int() == 0 && !startsWithDigit(v.String(), base) {
+			return mrb.NilValue()
 		}
 		return res
 	}, mrb.ArgsArg(1, 1))

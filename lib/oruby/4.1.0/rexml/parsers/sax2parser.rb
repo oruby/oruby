@@ -12,7 +12,9 @@ module REXML
         @parser = BaseParser.new(source)
         @listeners = []
         @procs = []
+        @namespaces = {}
         @namespace_stack = []
+        @prefix_stack = []
         @has_listeners = false
         @tag_stack = []
         @entities = {}
@@ -122,9 +124,12 @@ module REXML
               event[2].each {|n, v| event[2][n] = @parser.normalize(v)}
               nsdecl = event[2].find_all { |n, value| n =~ /^xmlns(:|$)/ }
               nsdecl.collect! { |n, value| [ n[6..-1], value ] }
-              @namespace_stack.push({})
+              restore = {}
+              @namespace_stack.push(restore)
+              @prefix_stack.push(nsdecl.collect(&:first))
               nsdecl.each do |n,v|
-                @namespace_stack[-1][n] = v
+                restore[n] = @namespaces[n]
+                @namespaces[n] = v
                 # notify observers of namespaces
                 procs.each { |ob| ob.call( n, v ) } if procs
                 listeners.each { |ob| ob.start_prefix_mapping(n, v) } if listeners
@@ -157,12 +162,21 @@ module REXML
               ob.end_element( uri, local, event[1] )
             } if listeners
 
-            namespace_mapping = @namespace_stack.pop
+            if procs or listeners
+              @namespace_stack.pop.each do |ns_prefix, uri|
+                if uri.nil?
+                  @namespaces.delete(ns_prefix)
+                else
+                  @namespaces[ns_prefix] = uri
+                end
+              end
+              declared_prefixes = @prefix_stack.pop
+            end
             # find the observers for namespaces
             procs = get_procs( :end_prefix_mapping, event[1] )
             listeners = get_listeners( :end_prefix_mapping, event[1] )
             if procs or listeners
-              namespace_mapping.each do |ns_prefix, ns_uri|
+              declared_prefixes.each do |ns_prefix|
                 # notify observers of namespaces
                 procs.each { |ob| ob.call( ns_prefix ) } if procs
                 listeners.each { |ob| ob.end_prefix_mapping(ns_prefix) } if listeners
@@ -226,12 +240,8 @@ module REXML
         return nil if @procs.size == 0
         @procs.find_all do |sym, match, block|
           (
-            (sym.nil? or symbol == sym) and
-            ((name.nil? and match.nil?) or match.nil? or (
-              (name == match) or
-              (match.kind_of? Regexp and name =~ match)
-              )
-            )
+            (sym.nil? or (symbol == sym)) and
+            (match.nil? or (name == match) or (match.kind_of? Regexp and match.match?(name)))
           )
         end.collect{|x| x[-1]}
       end
@@ -239,12 +249,8 @@ module REXML
         return nil if @listeners.size == 0
         @listeners.find_all do |sym, match, block|
           (
-            (sym.nil? or symbol == sym) and
-            ((name.nil? and match.nil?) or match.nil? or (
-              (name == match) or
-              (match.kind_of? Regexp and name =~ match)
-              )
-            )
+            (sym.nil? or (symbol == sym)) and
+            (match.nil? or (name == match) or (match.kind_of? Regexp and match.match?(name)))
           )
         end.collect{|x| x[-1]}
       end
@@ -259,11 +265,7 @@ module REXML
       end
 
       def get_namespace( prefix )
-        return nil if @namespace_stack.empty?
-
-        uris = (@namespace_stack.find_all { |ns| not ns[prefix].nil? }) ||
-          (@namespace_stack.find { |ns| not ns[nil].nil? })
-        uris[-1][prefix] unless uris.nil? or 0 == uris.size
+        @namespaces[prefix] || @namespaces[nil]
       end
     end
   end

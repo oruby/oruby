@@ -58,8 +58,8 @@ cgo output must keep working as it does today.
 ## Working rules (from the previous session; please keep them)
 - **No commits unless I ask.** I review each step, then say "commit".
 - **Reference Ruby is MRI 4.1:**
-  `~/.local/share/mise/installs/ruby/4.1.0-preview1/bin/ruby`. Never the
-  `ruby` on PATH (that's 3.4.8). Use it for behaviour checks and for timing.
+  `~/.local/share/mise/installs/ruby/4.1/bin/ruby` (`--yjit` for YJIT;
+  `4.1.0-preview1` has none). Never the `ruby` on PATH (another version). Use it for behaviour checks and for timing.
 - **Correctness discipline:**
   - every optimisation or new path gets a test program in
     `pure/vm_test.go` `runTests`, checked against MRI with

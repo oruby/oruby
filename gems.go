@@ -432,7 +432,8 @@ func (mrb *MrbState) FeatureExists(name string) bool {
 func (mrb *MrbState) CopyLazyFeatures(to *MrbState) {
 	names := make([]string, 0)
 	for name := range mrb.features {
-		if _, lazy := lazyGems[name]; lazy {
+		// RubyGems is Ruby code and isn't copied: its hook has nothing to extend
+		if _, lazy := lazyGems[name]; lazy && !strings.HasPrefix(name, "rubygems/") {
 			names = append(names, name)
 		}
 	}

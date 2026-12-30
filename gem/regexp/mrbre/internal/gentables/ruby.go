@@ -17,7 +17,7 @@ import (
 )
 
 const rubyEncodingSource = "https://raw.githubusercontent.com/ruby/ruby/2d08b5f42f2cbed4a4e6ecf8d62987a4f21f98c1/enc/"
-const unicodeSource = "https://www.unicode.org/Public/17.0.0/ucd/"
+const unicodeSource = "https://www.unicode.org/Public/18.0.0/ucd/"
 
 func upstream(base, path string) string {
 	if dir := os.Getenv("ORUBY_REGEXP_TABLE_SOURCE"); dir != "" {

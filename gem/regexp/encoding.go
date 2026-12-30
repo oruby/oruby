@@ -321,6 +321,9 @@ func regexQuote(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if exc != nil {
 			return exc
 		}
+		if brokenString(mrb, v) {
+			return raiseBrokenQuote(mrb)
+		}
 		s, enc = mrb.String(v), strEnc(mrb, v)
 	}
 	q := quoteRegexp(s, japaneseRegexpEncoding(mrb, enc))
@@ -332,6 +335,19 @@ func regexQuote(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		_, _ = rt.Funcall(mrb, res, "force_encoding", enc)
 	}
 	return res
+}
+
+// brokenString reports whether v has bytes that are no characters of its
+// encoding: it can't be quoted
+func brokenString(mrb *rt.MrbState, v rt.Value) bool {
+	if rt.StrEncoded(v) {
+		return !mrb.Call(v, "valid_encoding?").Bool()
+	}
+	return mrb.StrCoderange(v) == rt.StrBroken
+}
+
+func raiseBrokenQuote(mrb *rt.MrbState) rt.MrbValue {
+	return mrb.Raise(mrb.ClassGet("RegexpError"), "invalid multibyte character")
 }
 
 // regexUnion is Regexp.union, as MRI's rb_reg_s_union: strings escaped,
@@ -403,6 +419,9 @@ func regexUnion(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			if exc != nil {
 				return exc
 			}
+			if brokenString(mrb, sv) {
+				return raiseBrokenQuote(mrb)
+			}
 			s := mrb.String(sv)
 			enc := strEnc(mrb, sv)
 			name := encName(mrb, enc)
@@ -458,6 +477,10 @@ func regexQuoteValue(mrb *rt.MrbState, v rt.Value) rt.Value {
 	}
 	sv, exc := implicitStr(mrb, v)
 	if exc != nil {
+		return rt.Nil
+	}
+	if brokenString(mrb, sv) {
+		raiseBrokenQuote(mrb)
 		return rt.Nil
 	}
 	enc := strEnc(mrb, sv)

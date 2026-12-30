@@ -48,7 +48,7 @@ func (e *genError) Error() string { return e.err.Error() }
 func init() {
 	oruby.LazyGem("json", func(mrb *oruby.MrbState) interface{} {
 		jsonModule := mrb.DefineModule("JSON")
-		mrb.ConstSet(jsonModule, mrb.Intern("VERSION"), mrb.StrNew("2.10.2"))
+		mrb.ConstSet(jsonModule, mrb.Intern("VERSION"), mrb.StrNew("3.3.2"))
 		mrb.ConstSet(jsonModule, mrb.Intern("NaN"), mrb.FloatValue(math.NaN()))
 		mrb.ConstSet(jsonModule, mrb.Intern("Infinity"), mrb.FloatValue(math.Inf(1)))
 		mrb.ConstSet(jsonModule, mrb.Intern("MinusInfinity"), mrb.FloatValue(math.Inf(-1)))
@@ -254,10 +254,10 @@ module JSON
             @sort_keys = false
           elsif v.is_a?(Proc)
             @sort_keys = v
-          elsif v.respond_to?(:call)
-            @sort_keys = v
-          else
+          elsif v == true
             @sort_keys = DEFAULT_SORT_KEYS
+          else
+            raise TypeError, "The \x60sort_keys\x60 argument must be a boolean or a Proc"
           end
         end
 
@@ -356,13 +356,13 @@ module JSON
             space_before: @space_before,
             object_nl: @object_nl,
             array_nl: @array_nl,
-            max_nesting: @max_nesting,
+            as_json: @as_json,
             allow_nan: @allow_nan,
             ascii_only: @ascii_only,
+            max_nesting: @max_nesting,
             script_safe: @script_safe,
             strict: @strict,
             depth: @depth,
-            as_json: @as_json,
             buffer_initial_length: @buffer_initial_length,
             sort_keys: @sort_keys,
             allow_duplicate_key: @allow_duplicate_key,
@@ -434,7 +434,7 @@ module JSON
             return p
           end
           return v if v.respond_to?(:call)
-          raise TypeError, "#{key} must respond to #call or #to_proc, got #{v.class}"
+          raise TypeError, "#{key} must be a Proc"
         end
       end
     end
@@ -487,6 +487,10 @@ module JSON
         :match_string, :allow_control_characters, :allow_invalid_escape,
         :allow_invalid_escapes, :allow_comments, :deprecated_create_additions
       ].freeze
+
+      def self.parse(source, opts)
+        JSON.__parse(source, validate_opts(opts))
+      end
 
       class Config
         def initialize(opts = nil)
@@ -609,6 +613,13 @@ module JSON
     def load(source)
       JSON.__parse(source, @parse_opts)
     end
+
+    def load_file(path)
+      load(File.read(path, encoding: Encoding::UTF_8))
+    end
+
+    alias generate dump
+    alias parse load
   end
 
   def self.[](object, opts = nil)
@@ -788,19 +799,19 @@ module JSON
       opts = proc
       proc = nil
     end
-    merged = { max_nesting: false, create_additions: true }
+    merged = { max_nesting: false }
     merged.merge!(opts) if opts.is_a?(Hash)
     load(source, proc, merged)
   end
   module_function :unsafe_load
 
   def load_file(path, opts = nil)
-    parse(File.binread(path), opts)
+    parse(File.read(path, encoding: Encoding::UTF_8), opts)
   end
   module_function :load_file
 
   def load_file!(path, opts = nil)
-    parse!(File.binread(path), opts)
+    parse!(File.read(path, encoding: Encoding::UTF_8), opts)
   end
   module_function :load_file!
 end
@@ -1322,7 +1333,7 @@ func appendJSONFloat(mrb *oruby.MrbState, buf []byte, f float64, val oruby.Value
 			}
 			return append(buf, "-Infinity"...), nil
 		}
-		if !opts.asJSON.IsNil() && !opts.inAsJSON {
+		if !opts.asJSON.IsNil() && !opts.inAsJSON && opts.strict {
 			nextOpts := *opts
 			nextOpts.inAsJSON = true
 			converted, err := mrb.Funcall(opts.asJSON, mrb.Intern("call"), val, mrb.FalseValue())
@@ -1383,7 +1394,7 @@ func encodeStringUTF8WithCause(mrb *oruby.MrbState, val oruby.Value) (oruby.Valu
 	if len(elems) == 2 {
 		if !elems[1].IsNil() {
 			return mrb.NilValue(), &genError{
-				err:        errors.New("source sequence is illegal/malformed utf-8"),
+				err:        errors.New(encodeMessage(mrb, elems[1])),
 				invalidObj: val,
 				hasInvalid: true,
 				causeExc:   elems[1],
@@ -1400,6 +1411,14 @@ func encodeStringUTF8WithCause(mrb *oruby.MrbState, val oruby.Value) (oruby.Valu
 		invalidObj: val,
 		hasInvalid: true,
 	}
+}
+
+// encodeMessage is what an encoding error says.
+func encodeMessage(mrb *oruby.MrbState, exc oruby.Value) string {
+	if m, err := mrb.Funcall(exc, mrb.Intern("message")); err == nil && m.IsString() {
+		return mrb.String(m)
+	}
+	return "source sequence is illegal/malformed utf-8"
 }
 
 func convertRubyStringToUTF8(mrb *oruby.MrbState, val oruby.Value) (string, error) {
@@ -1626,7 +1645,7 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 		nextDepth := depth + 1
 		if nextDepth > opts.maxNesting {
 			return nil, &genError{
-				err:        fmt.Errorf("nesting of %d is too deep.", nextDepth),
+				err:        fmt.Errorf("nesting of %d is too deep. Did you try to serialize objects with circular references?", nextDepth),
 				invalidObj: val,
 				hasInvalid: true,
 				isNesting:  true,
@@ -1676,7 +1695,7 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 		nextDepth := depth + 1
 		if nextDepth > opts.maxNesting {
 			return nil, &genError{
-				err:        fmt.Errorf("nesting of %d is too deep.", nextDepth),
+				err:        fmt.Errorf("nesting of %d is too deep. Did you try to serialize objects with circular references?", nextDepth),
 				invalidObj: val,
 				hasInvalid: true,
 				isNesting:  true,
@@ -1937,7 +1956,7 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 			}
 			if depth >= opts.maxNesting {
 				return nil, &genError{
-					err:        fmt.Errorf("nesting of %d is too deep.", depth+1),
+					err:        fmt.Errorf("nesting of %d is too deep. Did you try to serialize objects with circular references?", depth+1),
 					invalidObj: val,
 					hasInvalid: true,
 					isNesting:  true,
@@ -2035,7 +2054,7 @@ func raiseJSONGenErr(mrb *oruby.MrbState, err error) oruby.MrbValue {
 		return mrb.Raisef(cls, "%v", ge.err)
 	}
 	if errors.Is(err, errNesting) {
-		return mrb.Raisef(jsonErrorClass(mrb, "NestingError"), "nesting of %v is too deep.", err)
+		return mrb.Raisef(jsonErrorClass(mrb, "NestingError"), "nesting of %v is too deep. Did you try to serialize objects with circular references?", err)
 	}
 	if _, ok := err.(oruby.MrbValue); ok {
 		return mrb.RaiseError(err)
@@ -2335,6 +2354,18 @@ func symbolizeKeys(mrb *oruby.MrbState, v oruby.Value) oruby.Value {
 	}
 }
 
+// unexpectedAt is the message for a character that starts no value: json
+// calls a comment it may not take a token.
+func unexpectedAt(c byte) string {
+	switch c {
+	case '/':
+		return "unexpected token '%s'"
+	case 0:
+		return "unexpected NULL byte: %s"
+	}
+	return "unexpected character: '%s'"
+}
+
 // Extract a UTF-8 safe snippet of up to 32 bytes from s[pos:], stopping before whitespace.
 func errorSnippet(s string, pos int) string {
 	if pos >= len(s) {
@@ -2439,7 +2470,7 @@ func (p *rdParser) skipWS() error {
 				}
 				if !closed {
 					p.setErrPos(start)
-					return errors.New("unterminated comment")
+					return errors.New("unterminated comment, expected closing '*/'")
 				}
 			} else {
 				return nil
@@ -2541,7 +2572,7 @@ func (p *rdParser) parseValue(depth int) (oruby.Value, error) {
 		if c >= '0' && c <= '9' {
 			val, err = p.parseNumber()
 		} else {
-			err = fmt.Errorf("unexpected character: '%s'", errorSnippet(p.s, p.pos))
+			err = fmt.Errorf(unexpectedAt(c), errorSnippet(p.s, p.pos))
 		}
 	}
 	if err != nil {
@@ -2550,9 +2581,9 @@ func (p *rdParser) parseValue(depth int) (oruby.Value, error) {
 	return p.maybeOnLoad(val)
 }
 
-func (p *rdParser) parseHex4() (rune, error) {
+func (p *rdParser) parseHex4() (rune, bool) {
 	if p.pos+4 > len(p.s) {
-		return 0, errors.New("incomplete unicode escape")
+		return 0, false
 	}
 	var r rune
 	for i := 0; i < 4; i++ {
@@ -2566,12 +2597,17 @@ func (p *rdParser) parseHex4() (rune, error) {
 		case c >= 'A' && c <= 'F':
 			r |= rune(c - 'A' + 10)
 		default:
-			return 0, errors.New("invalid hex digit in unicode escape")
+			return 0, false
 		}
 	}
 	p.pos += 4
-	return r, nil
+	return r, true
 }
+
+const (
+	unclosedString    = "unexpected end of input, expected closing \""
+	incompleteUnicode = "incomplete unicode character escape sequence at '%s'"
+)
 
 func (p *rdParser) parseString() (string, error) {
 	if p.pos >= len(p.s) || p.s[p.pos] != '"' {
@@ -2581,6 +2617,14 @@ func (p *rdParser) parseString() (string, error) {
 	start := p.pos
 	var sb strings.Builder
 	hasEscape := false
+	seg := p.pos // the end of the last escape
+	at := func(pos int, format string) (string, error) {
+		p.setErrPos(pos)
+		if p.s[pos] < 0x20 { // the text from there, unquoted
+			return "", fmt.Errorf(format, p.s[pos:pos+1]+errorSnippet(p.s, pos+1))
+		}
+		return "", fmt.Errorf(format, errorSnippet(p.s, pos))
+	}
 	for p.pos < len(p.s) {
 		c := p.s[p.pos]
 		if c == '"' {
@@ -2594,16 +2638,17 @@ func (p *rdParser) parseString() (string, error) {
 			return sb.String(), nil
 		}
 		if c < 0x20 && !p.opts.allowControlCharacters {
-			return "", errors.New("unescaped control character in string")
+			return at(p.pos, "invalid ASCII control character in string: %s")
 		}
 		if c == '\\' {
 			if !hasEscape {
 				hasEscape = true
 			}
 			sb.WriteString(p.s[start:p.pos])
+			back := p.pos
 			p.pos++
 			if p.pos >= len(p.s) {
-				return "", errors.New("unterminated escape sequence")
+				return "", errors.New(unclosedString)
 			}
 			esc := p.s[p.pos]
 			p.pos++
@@ -2621,24 +2666,25 @@ func (p *rdParser) parseString() (string, error) {
 			case 't':
 				sb.WriteByte('\t')
 			case 'u':
-				r1, err := p.parseHex4()
-				if err != nil {
-					return "", err
+				r1, ok := p.parseHex4()
+				if !ok {
+					return at(back, incompleteUnicode)
 				}
 				if utf16.IsSurrogate(r1) {
 					if r1 >= 0xDC00 {
-						return "", errors.New("unexpected low surrogate")
+						return at(seg, "unpaired trailing surrogate at '%s'")
 					}
 					if p.pos+2 > len(p.s) || p.s[p.pos] != '\\' || p.s[p.pos+1] != 'u' {
-						return "", errors.New("incomplete surrogate pair")
+						return at(seg, "incomplete surrogate pair at '%s'")
 					}
+					low := p.pos
 					p.pos += 2
-					r2, err := p.parseHex4()
-					if err != nil {
-						return "", err
+					r2, ok := p.parseHex4()
+					if !ok {
+						return at(low, incompleteUnicode)
 					}
 					if r2 < 0xDC00 || r2 > 0xDFFF {
-						return "", errors.New("invalid low surrogate")
+						return at(seg, "invalid surrogate pair at '%s'")
 					}
 					sb.WriteRune(utf16.DecodeRune(r1, r2))
 				} else {
@@ -2647,17 +2693,20 @@ func (p *rdParser) parseString() (string, error) {
 			default:
 				if p.opts.allowInvalidEscape && (esc >= 0x20 || p.opts.allowControlCharacters) {
 					sb.WriteByte(esc)
+				} else if esc == '\n' {
+					return at(back, "Invalid unescaped newline character (\\n) in string: '%s'")
+				} else if esc < 0x20 {
+					return at(back, "invalid ASCII control character in string: '%s'")
 				} else {
-					p.pos--
-					return "", fmt.Errorf("invalid escape character \\%c", esc)
+					return at(back, "invalid escape character in string: '%s'")
 				}
 			}
-			start = p.pos
+			start, seg = p.pos, p.pos
 		} else {
 			p.pos++
 		}
 	}
-	return "", errors.New("unterminated string")
+	return "", errors.New(unclosedString)
 }
 
 func (p *rdParser) parseNumber() (oruby.Value, error) {
@@ -2742,9 +2791,6 @@ func (p *rdParser) parseNumber() (oruby.Value, error) {
 }
 
 func (p *rdParser) parseArray(depth int) (oruby.Value, error) {
-	if depth >= p.opts.maxNesting {
-		return p.mrb.NilValue(), errNesting
-	}
 	p.pos++ // skip '['
 	var ary oruby.Value
 	custom := !p.opts.arrayClass.IsNil()
@@ -2763,6 +2809,9 @@ func (p *rdParser) parseArray(depth int) (oruby.Value, error) {
 	if p.pos < len(p.s) && p.s[p.pos] == ']' {
 		p.pos++
 		return p.maybeFreeze(ary), nil
+	}
+	if depth >= p.opts.maxNesting { // an empty one does not count
+		return p.mrb.NilValue(), errNesting
 	}
 	idx := 0
 	for {
@@ -2783,7 +2832,7 @@ func (p *rdParser) parseArray(depth int) (oruby.Value, error) {
 			return p.mrb.NilValue(), err
 		}
 		if p.pos >= len(p.s) {
-			return p.mrb.NilValue(), errors.New("expected ',' or ']' after array value, got: EOF")
+			return p.mrb.NilValue(), errors.New("expected ',' or ']' after array value")
 		}
 		if p.s[p.pos] == ']' {
 			p.pathVals = p.pathVals[:len(p.pathVals)-1]
@@ -2791,7 +2840,7 @@ func (p *rdParser) parseArray(depth int) (oruby.Value, error) {
 			return p.maybeFreeze(ary), nil
 		}
 		if p.s[p.pos] != ',' {
-			return p.mrb.NilValue(), fmt.Errorf("expected ',' or ']' after array value, got: '%s'", errorSnippet(p.s, p.pos))
+			return p.mrb.NilValue(), errors.New("expected ',' or ']' after array value")
 		}
 		p.pathVals = p.pathVals[:len(p.pathVals)-1]
 		p.pos++
@@ -2806,9 +2855,6 @@ func (p *rdParser) parseArray(depth int) (oruby.Value, error) {
 }
 
 func (p *rdParser) parseObject(depth int) (oruby.Value, error) {
-	if depth >= p.opts.maxNesting {
-		return p.mrb.NilValue(), errNesting
-	}
 	objStart := p.pos
 	p.pos++ // skip '{'
 	var obj oruby.Value
@@ -2836,8 +2882,11 @@ func (p *rdParser) parseObject(depth int) (oruby.Value, error) {
 		p.pos++
 		return p.maybeFreeze(obj), nil
 	}
+	if depth >= p.opts.maxNesting { // an empty one does not count
+		return p.mrb.NilValue(), errNesting
+	}
 	var createClassName string
-	for {
+	for first := true; ; first = false {
 		if err := p.skipWS(); err != nil {
 			return p.mrb.NilValue(), err
 		}
@@ -2845,7 +2894,11 @@ func (p *rdParser) parseObject(depth int) (oruby.Value, error) {
 			return p.mrb.NilValue(), errors.New("expected object key, got EOF")
 		}
 		if p.s[p.pos] != '"' {
-			return p.mrb.NilValue(), fmt.Errorf("expected object key, got: '%s'", errorSnippet(p.s, p.pos))
+			format := "expected object key, got '%s'"
+			if !first {
+				format = "expected object key, got: '%s'"
+			}
+			return p.mrb.NilValue(), fmt.Errorf(format, errorSnippet(p.s, p.pos))
 		}
 		kstr, err := p.parseString()
 		if err != nil {
@@ -2943,7 +2996,12 @@ func mrbJSONParse(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			}
 			arg = sv
 		} else {
-			return mrb.Raise(mrb.ETypeError(), "JSON::parse - string argument expected")
+			name := mrb.ClassOf(arg).Name()
+			switch arg.Type() {
+			case oruby.MrbTTFalse, oruby.MrbTTTrue:
+				name = mrb.String(mrb.Inspect(arg)) // nil, true, false
+			}
+			return mrb.Raise(mrb.ETypeError(), "no implicit conversion of "+name+" into String")
 		}
 	}
 
@@ -3012,13 +3070,8 @@ func mrbJSONParse(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 				}
 				return res
 			}
-		} else if errors.Is(err, errNesting) {
-			if opts.maxNestingDisabled {
-				return mrb.Raisef(jsonErrorClass(mrb, "ParserError"), "nesting of %d is too deep", opts.maxNesting+1)
-			}
-			return mrb.Raisef(jsonErrorClass(mrb, "NestingError"), "nesting of %d is too deep", opts.maxNesting+1)
 		}
-		// Fall through to rdParser for BigInt, float overflow, and detailed error location/path
+		// Fall through to rdParser for nesting, BigInt, float overflow, and detailed error location/path
 	}
 
 	// Slow/full-options path (copy string so mutating source during callbacks is safe)
@@ -3071,7 +3124,11 @@ func mrbJSONParse(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return raiseParseErr(err.Error())
 	}
 	if p.pos < len(p.s) {
-		return raiseParseErr(fmt.Sprintf("unexpected token at end of stream '%s'", errorSnippet(p.s, p.pos)))
+		format := "unexpected token at end of stream '%s'"
+		if p.s[p.pos] == '/' {
+			format = unexpectedAt('/')
+		}
+		return raiseParseErr(fmt.Sprintf(format, errorSnippet(p.s, p.pos)))
 	}
 	return val
 }

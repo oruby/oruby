@@ -972,7 +972,11 @@ func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs [
 				r.addWrap(s[0], e[0], func(*rewriter) string { return "::Kernel.__oruby_debug_fstring(" },
 					func(*rewriter) string { return ", " + id + ")" })
 			} else {
-				r.addAfter(s[0], e[0], func(*rewriter) string { return ".-@" })
+				call := ".-@"
+				if n := int(e[0]); n < len(r.src) && r.src[n] == ':' && !bytes.HasPrefix(r.src[n:], []byte("::")) {
+					call = ".-@()" // cond ?"a":'b': not the label -@:
+				}
+				r.addAfter(s[0], e[0], func(*rewriter) string { return call })
 			}
 		case C.ORB_LITERAL_FREEZE:
 			r.addWrap(s[0], e[0], func(*rewriter) string { return "::Kernel.__oruby_literal_freeze(" },

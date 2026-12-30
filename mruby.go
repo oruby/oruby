@@ -28,6 +28,8 @@ import (
 	"time"
 	"unicode/utf8"
 	"unsafe"
+
+	"github.com/oruby/oruby/internal/oserr"
 )
 
 type (
@@ -2766,6 +2768,19 @@ func (mrb *MrbState) RaiseError(err error) Value {
 	// it, not Go's "write |1: broken pipe"
 	var errno syscall.Errno
 	if errors.As(err, &errno) && errno != 0 {
+		if fn, detail, ok := oserr.Describe(err, mrb.SymName(mrb.GetMID())); ok {
+			// "No such file or directory @ rb_sysopen - /x"
+			d := mrb.StrNew(detail)
+			if !utf8.ValidString(detail) { // a path of other bytes: a BINARY message
+				if _, e := mrb.Funcall(d, Sym_force_encoding, "BINARY"); e != nil {
+					mrb.ExcClear()
+				}
+			}
+			if exc, e := mrb.Funcall(mrb.ESystemCallError().Value(), Sym_new, d, RubyErrno(errno), fn); e == nil {
+				return mrb.RaiseObj(exc)
+			}
+			mrb.ExcClear()
+		}
 		var pe *os.PathError
 		if !errors.As(err, &pe) || pe.Op == "read" || pe.Op == "write" || pe.Op == "seek" || pe.Op == "close" {
 			if exc, e := mrb.Funcall(mrb.ESystemCallError().Value(), Sym_new, nil, RubyErrno(errno)); e == nil {

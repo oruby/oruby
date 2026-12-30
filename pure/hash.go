@@ -1553,14 +1553,41 @@ func (mrb *MrbState) hashDup(v Value) Value {
 // hasDefault reports a default value or block.
 func (h *RHash) hasDefault() bool { return h.defProcID != 0 || !h.ifnone.IsNil() }
 
-// splat is `**src` in a call or a Hash literal h (OP_HASHCAT). As in MRI, a
-// lone one copies src's default and compare_by_identity; with anything after
-// it (here, or an OP_HASHADD) the Hash has no default.
+// plain drops the default and compare_by_identity that a `**h` brought.
+func (h *RHash) plain(mrb *MrbState) {
+	h.ifnone, h.defProcID = nilValue, 0
+	if h.kind != hashIdent {
+		return
+	}
+	p := mrb.HashNew()
+	mrb.GCProtect(p)
+	t := p.hash()
+	h.each(func(k, v Value) bool { t.set(mrb, k, v); return mrb.exc == nil })
+	h.kind, t.kind = t.kind, h.kind
+	h.nlive, t.nlive = t.nlive, h.nlive
+	h.dead, t.dead = t.dead, h.dead
+	h.head, t.head = t.head, h.head
+	h.entsIdx, t.entsIdx = t.entsIdx, h.entsIdx
+	h.ixIdx, t.ixIdx = t.ixIdx, h.ixIdx
+	h.elen, t.elen = t.elen, h.elen
+	h.scans, t.scans = t.scans, h.scans
+	h.inlineEnts, t.inlineEnts = t.inlineEnts, h.inlineEnts
+	h.each(func(k, v Value) bool {
+		mrb.wb(&h.RBasic, k)
+		mrb.wb(&h.RBasic, v)
+		return true
+	})
+}
+
+// splat is `**src` in a call or a Hash literal h (OP_HASHCAT). As in MRI, the
+// lone one of a call copies src's default and compare_by_identity; a literal,
+// or a call with anything beside it, makes a plain Hash: what follows the
+// copy makes it one, at least the compiler's empty OP_HASHADD.
 func (h *RHash) splat(mrb *MrbState, src *RHash) {
 	switch {
-	case h.hasDefault():
-		h.ifnone, h.defProcID = nilValue, 0
-	case h.nlive == 0 && h.kind != hashIdent:
+	case h.notPlain():
+		h.plain(mrb)
+	case h.nlive == 0:
 		if src.kind == hashIdent {
 			h.kind = hashIdent
 		}
@@ -1572,8 +1599,19 @@ func (h *RHash) splat(mrb *MrbState, src *RHash) {
 			}
 		}
 	}
-	src.each(func(k, v Value) bool { h.set(mrb, k, v); return mrb.exc == nil })
+	if mrb.exc == nil {
+		src.each(func(k, v Value) bool { h.set(mrb, k, v); return mrb.exc == nil })
+	}
 }
+
+// kwPassed reports whether kw is keywords to pass on: an empty Hash is only
+// for the default or compare_by_identity it hands to a **rest.
+func kwPassed(kw Value) bool {
+	return kw.Type() == MrbTTHash && (kw.hash().size() > 0 || kw.hash().notPlain())
+}
+
+// notPlain reports a default or compare_by_identity.
+func (h *RHash) notPlain() bool { return h.kind == hashIdent || h.hasDefault() }
 
 // HashSet and HashGet are the Go API (mrb_hash_set / mrb_hash_get).
 func (mrb *MrbState) HashSet(h, k, v Value) { h.hash().set(mrb, k, v) }

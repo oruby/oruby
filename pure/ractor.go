@@ -25,6 +25,9 @@ func (mrb *MrbState) initRactor() {
 
 	cPort := mrb.DefineClassUnder(cRactor, "Port", mrb.objectClass)
 	MrbSetInstanceTT(cPort, MrbTTCData)
+	cPort.DefineMethodV("initialize_copy", func(mrb *MrbState, _ Value) Value {
+		return mrb.Raisef(mrb.typeError, "allocator undefined for Ractor::Port")
+	}, ArgsReq(1))
 
 	// Class methods
 	cRactor.DefineClassMethodV("new", pureRactorNew, ArgsAny()|ArgsBlock())
@@ -130,6 +133,15 @@ func (mrb *MrbState) initRactor() {
 		return mrb.StrNew(fmt.Sprintf("#<Ractor:#%d %s>", h.id, st))
 	}, ArgsNone())
 	cRactor.DefineAlias("to_s", "inspect")
+	cRactor.DefineMethodV("alive?", func(mrb *MrbState, self Value) Value {
+		h, _ := mrb.DataGetInterface(self).(*pureRactorHandle)
+		if h == nil {
+			return falseValue
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return BoolValue(h.status != "terminated")
+	}, ArgsNone())
 
 	// Ractor::Port
 	cPort.DefineMethodV("initialize", func(mrb *MrbState, self Value) Value {

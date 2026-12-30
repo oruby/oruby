@@ -3642,6 +3642,22 @@ IW8(0) IW8(1) IW8(2) IW8(3) IW8(4) IW8(5) IW8(6) IW8(7) IW8(8) IW8(9) IW8(10) IW
 static const mrb_func_t imp_fns[IMP_MAX] = {IR8(0), IR8(1), IR8(2), IR8(3), IR8(4), IR8(5), IR8(6), IR8(7),
                                             IR8(8), IR8(9), IR8(10), IR8(11)};
 
+/* String#__oruby_fold: the full case folding (downcase(:fold)) of a UTF-8 String */
+static mrb_value str_fold_m(mrb_state *mrb, mrb_value self) {
+  mrb_value res = mrb_str_new_capa(mrb, RSTRING_LEN(self));
+  const char *p = RSTRING_PTR(self), *e = RSTRING_END(self);
+  while (p < e) {
+    char buf[MRB_UNI_CASE_MAX_BYTES];
+    mrb_int len = mrb_utf8len(p, e), n = 0;
+    if (len > 1) n = mrb_uni_case_map(MRB_CASE_KIND_FOLD, mrb_utf8_decode(p, e, &len), buf);
+    else if (*p >= 'A' && *p <= 'Z') { buf[0] = *p + 32; n = 1; }
+    if (n > 0) mrb_str_cat(mrb, res, buf, n);
+    else mrb_str_cat(mrb, res, p, len);
+    p += len;
+  }
+  return res;
+}
+
 /* Proc#__oruby_symproc_sym: the Symbol of a Symbol#to_proc lambda, or nil */
 static mrb_value proc_symproc_sym_m(mrb_state *mrb, mrb_value self) {
   mrb_sym sym = blk_sym(self);
@@ -3744,6 +3760,7 @@ void _orb_fast_init(mrb_state *mrb) {
     mrb_define_class_method(mrb, mrb_class_get(mrb, "Struct"), "__oruby_fast_new", struct_fast_new_m, MRB_ARGS_REQ(2));
   }
   mrb_define_private_method(mrb, mrb->module_class, "__oruby_implicit_c", mod_implicit_c, MRB_ARGS_REQ(2));
+  mrb_define_private_method(mrb, mrb->string_class, "__oruby_fold", str_fold_m, MRB_ARGS_NONE());
   mrb_define_private_method(mrb, mrb->proc_class, "__oruby_symproc_sym", proc_symproc_sym_m, MRB_ARGS_NONE());
   mrb_define_private_method(mrb, mrb->hash_class, "__oruby_iter_lock", hash_iter_lock_m, MRB_ARGS_NONE());
   mrb_define_private_method(mrb, mrb->hash_class, "__oruby_iter_unlock", hash_iter_unlock_m, MRB_ARGS_NONE());

@@ -56,6 +56,7 @@ func (mrb *MrbState) initCore() {
 	mrb.scriptError = mrb.DefineClass("ScriptError", mrb.exceptionClass)
 	mrb.loadError = mrb.DefineClass("LoadError", mrb.scriptError)
 	mrb.notImpError = mrb.DefineClass("NotImplementedError", mrb.scriptError)
+	mrb.DefineClass("AbstractMethodError", mrb.scriptError)
 	mrb.syntaxError = mrb.DefineClass("SyntaxError", mrb.scriptError)
 	mrb.DefineClass("NoMemoryError", mrb.exceptionClass)
 	mrb.DefineClass("SystemExit", mrb.exceptionClass)

@@ -4,10 +4,9 @@
 package pure
 
 import (
-	"strings"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/oruby/oruby/internal/ucd"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 )
@@ -37,8 +36,8 @@ func (mrb *MrbState) strSwapcase(self Value, args []Value) ([]byte, error) {
 			asciiOnly = true
 		}
 	}
-	out := make([]byte, 0, len(b))
 	if asciiOnly || !utf8.Valid(b) {
+		out := make([]byte, 0, len(b))
 		for _, c := range b {
 			switch {
 			case 'a' <= c && c <= 'z':
@@ -50,21 +49,7 @@ func (mrb *MrbState) strSwapcase(self Value, args []Value) ([]byte, error) {
 		}
 		return out, nil
 	}
-	for _, r := range string(b) {
-		switch {
-		case r == 'ß':
-			out = append(out, "SS"...)
-			continue
-		case unicode.IsUpper(r):
-			r = unicode.ToLower(r)
-		case unicode.IsLower(r):
-			r = unicode.ToUpper(r)
-		case unicode.IsTitle(r):
-			r = unicode.ToLower(r)
-		}
-		out = utf8.AppendRune(out, r)
-	}
-	return out, nil
+	return ucd.Map(b, ucd.Swap), nil
 }
 
 func (mrb *MrbState) initStringSwapcase() {
@@ -140,15 +125,15 @@ func (mrb *MrbState) strCaseOpts(self Value, args []Value, upper bool) ([]byte, 
 	}
 	switch {
 	case fold:
-		return []byte(cases.Fold().String(string(b))), nil
+		return ucd.Map(b, ucd.Fold), nil
 	case turkic && upper:
 		return []byte(cases.Upper(language.Turkish).String(string(b))), nil
 	case turkic:
 		return []byte(cases.Lower(language.Turkish).String(string(b))), nil
 	case upper:
-		return []byte(strings.ToUpper(string(b))), nil
+		return ucd.Map(b, ucd.Upper), nil
 	}
-	return []byte(strings.ToLower(string(b))), nil
+	return ucd.Map(b, ucd.Lower), nil
 }
 
 // strCaseOptsBang is upcase! or downcase! with options: nil when nothing

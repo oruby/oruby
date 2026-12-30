@@ -136,7 +136,7 @@ func (mrb *MrbState) callFoundMethodKw(self Value, mid MrbSym, m Method, owner *
 	if argc >= callMaxArgs {
 		cc = callMaxArgs
 	}
-	hasKw := kw.Type() == MrbTTHash && kw.hash().size() > 0
+	hasKw := kwPassed(kw)
 	if hasKw {
 		cc |= callMaxArgs << 4
 	}
@@ -750,7 +750,7 @@ func (mrb *MrbState) CallProcKw(p *RProc, self Value, args []Value, kw Value, bl
 	if argc >= callMaxArgs {
 		cc = callMaxArgs
 	}
-	hasKw := kw.Type() == MrbTTHash && kw.hash().size() > 0
+	hasKw := kwPassed(kw)
 	if hasKw {
 		cc |= callMaxArgs << 4
 	}

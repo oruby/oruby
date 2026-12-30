@@ -9,14 +9,13 @@ Gem::Specification.new do |s|
   s.metadata = { "homepage_uri" => "https://github.com/ruby/prettyprint", "source_code_uri" => "https://github.com/ruby/prettyprint" } if s.respond_to? :metadata=
   s.require_paths = ["lib".freeze]
   s.authors = ["Tanaka Akira".freeze]
-  s.bindir = "exe".freeze
-  s.date = "2026-10-11"
+  s.date = "2026-12-28"
   s.description = "Implements a pretty printing algorithm for readable structure.".freeze
   s.email = ["akr@fsij.org".freeze]
   s.files = ["lib/prettyprint.rb".freeze]
   s.homepage = "https://github.com/ruby/prettyprint".freeze
   s.licenses = ["Ruby".freeze, "BSD-2-Clause".freeze]
   s.required_ruby_version = Gem::Requirement.new(">= 2.3.0".freeze)
-  s.rubygems_version = "4.1.0.beta2".freeze
+  s.rubygems_version = "4.1.4".freeze
   s.summary = "Implements a pretty printing algorithm for readable structure.".freeze
 end

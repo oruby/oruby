@@ -551,7 +551,10 @@ func (mrb *MrbState) AotCallFwd(self, recv Value, mid MrbSym, args []Value, kw, 
 func (mrb *MrbState) aotCallSplatBuf(self, recv Value, mid MrbSym, mark int, kw, blk Value, fcall, kwShared bool, ic *AotIC) (Value, error) {
 	st := mrb.aot
 	e := mrb.aotLookupIC(ic, mrb.ClassOf(recv), mid)
-	hasKw := kw.Type() == MrbTTHash && kw.hash().size() > 0
+	hasKw := kwPassed(kw)
+	if hasKw && e.m.aot != nil && !e.m.aot.acceptsKw {
+		hasKw = kw.hash().size() > 0
+	}
 	if callProfEnabled && hasKw {
 		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfKw)
 	}
@@ -1245,7 +1248,8 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 		opStatPaths[pathInvoke]++
 	}
 	if kw && len(args) > 0 {
-		if h := args[len(args)-1]; h.Type() == MrbTTHash && h.hash().size() == 0 {
+		if h := args[len(args)-1]; h.Type() == MrbTTHash && h.hash().size() == 0 &&
+			(m.aot != nil && !m.aot.acceptsKw || !h.hash().notPlain()) {
 			args, kw = args[:len(args)-1], false // **{} passes nothing
 		}
 	}

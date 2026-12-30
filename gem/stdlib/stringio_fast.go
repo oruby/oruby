@@ -7,50 +7,8 @@ import (
 	"unsafe"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/internal/ucd"
 )
-
-// utf8CharLen returns the byte length of the UTF-8 character starting at pos,
-// matching stringio.rb's __utf8_len (invalid/truncated bytes count as 1).
-func utf8CharLen(b []byte, pos int) int {
-	c := b[pos]
-	if c < 0x80 || c < 0xc2 || c > 0xf4 {
-		return 1
-	}
-	size := len(b)
-	if c < 0xe0 {
-		if pos+2 <= size && (b[pos+1]&0xc0) == 0x80 {
-			return 2
-		}
-		return 1
-	}
-	n := 4
-	if c < 0xf0 {
-		n = 3
-	}
-	if pos+n > size {
-		return 1
-	}
-	b1 := b[pos+1]
-	lo := byte(0x80)
-	hi := byte(0xbf)
-	switch c {
-	case 0xe0:
-		lo = 0xa0
-	case 0xf0:
-		lo = 0x90
-	case 0xed:
-		hi = 0x9f
-	case 0xf4:
-		hi = 0x8f
-	}
-	if b1 < lo || b1 > hi {
-		return 1
-	}
-	if (b[pos+2]&0xc0) != 0x80 || (n == 4 && (b[pos+3]&0xc0) != 0x80) {
-		return 1
-	}
-	return n
-}
 
 func strBytesView(mrb *oruby.MrbState, sv oruby.Value) []byte {
 	ptr, n := oruby.RStringMem(sv)
@@ -126,7 +84,7 @@ func defineStringIOFast(mrb *oruby.MrbState) {
 			} else {
 				cur := pos
 				for cur < end {
-					cur += utf8CharLen(b, cur)
+					cur += ucd.CharLen(b, cur)
 				}
 				if cur > size {
 					cur = size

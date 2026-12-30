@@ -635,11 +635,10 @@ func (p *jsonParser) unescapeString(raw []byte, start int) ([]byte, bool) {
 				r = utf16.DecodeRune(r, low)
 				i += 6
 			}
-			if utf16.IsSurrogate(r) { // a low one alone: its three bytes, as json's
-				out = append(out, 0xE0|byte(r>>12), 0x80|byte(r>>6)&0x3F, 0x80|byte(r)&0x3F)
-			} else {
-				out = utf8.AppendRune(out, r)
+			if utf16.IsSurrogate(r) {
+				return failAt(seg, "unpaired trailing surrogate at %s")
 			}
+			out = utf8.AppendRune(out, r)
 		default:
 			if raw[i] < 0x20 && !p.controlChars {
 				if raw[i] == '\n' {

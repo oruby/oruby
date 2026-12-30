@@ -1,3 +1,4 @@
 //go:build cgo && !oruby_pure
 
-#include "../../../mruby/mrbgems/mruby-regexp/src/re_utf8.c"
+/* with the tables of scripts/unicode (regexp_unicode) */
+#include "../../../mruby/build/host/oruby-core/regexp/re_utf8.c"

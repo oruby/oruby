@@ -710,17 +710,9 @@ class Array
     if sep.nil? && $,
       warn "warning: $, is set to non-nil value", uplevel: 1
     end
-    if empty?
-      res = ""
-      res.force_encoding(Encoding::US_ASCII)
-      return res
-    end
     sep = $, if sep.nil?
-    if sep.nil?
-      sep_str = ""
-    else
-      sep_str = Array.__coerce_to_str(sep)
-    end
+    sep_str = sep.nil? ? "" : Array.__coerce_to_str(sep)
+    return "".force_encoding(Encoding::US_ASCII) if empty?
 
     Thread.current[:__array_join_seen] ||= {}
     seen = Thread.current[:__array_join_seen]

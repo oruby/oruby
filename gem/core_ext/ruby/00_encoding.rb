@@ -216,7 +216,7 @@ class Encoding
     @name
   end
 
-  UNICODE_VERSION = "17.0.0"
+  UNICODE_VERSION = "18.0.0"
 
   @by_name = {}
   @list = table.map do |name, aliases, dummy, ascii|

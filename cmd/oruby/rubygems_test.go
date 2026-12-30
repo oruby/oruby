@@ -60,7 +60,7 @@ func TestRubyGemsAndBundlerFromInstallTree(t *testing.T) {
 	dir := t.TempDir()
 
 	got := runOruby(t, exe, dir, "-e", `puts Gem::VERSION, Gem::Specification.find_by_name("bundler").version, Gem.default_specifications_dir.start_with?(RbConfig::CONFIG["rubylibprefix"])`)
-	if want := "4.1.0.beta2\n4.1.0.beta2\ntrue"; got != want {
+	if want := "4.1.4\n4.1.4\ntrue"; got != want {
 		t.Fatalf("RubyGems at startup = %q, want %q", got, want)
 	}
 
@@ -72,7 +72,7 @@ func TestRubyGemsAndBundlerFromInstallTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = runOruby(t, exe, dir, "-e", `require "bundler/setup"; puts Bundler::VERSION, Bundler.load.specs.map(&:name).join(",")`)
-	if want := "4.1.0.beta2\nbundler"; got != want {
+	if want := "4.1.4\nbundler"; got != want {
 		t.Fatalf("bundler/setup = %q, want %q", got, want)
 	}
 
@@ -90,7 +90,7 @@ end
 end
 puts "ok:#{Gem.loaded_specs["oj"].version}:#{Gem.loaded_specs["bigdecimal"].version}:#{Gem.loaded_specs["ffi"].version}"
 `)
-	if want := "ok:3.17.8:4.1.3:1.17.4"; got != want {
+	if want := "ok:3.17.8:4.1.4:1.17.4"; got != want {
 		t.Fatalf("builtin gemspecs = %q, want %q", got, want)
 	}
 }
@@ -109,7 +109,7 @@ func TestBinStubs(t *testing.T) {
 	}
 	runOruby(t, exe, t.TempDir(), gen, bin)
 	dir := t.TempDir()
-	for stub, want := range map[string]string{"gem": "4.1.0.beta2", "bundle": "4.1.0.beta2", "irb": "irb 1.18.0", "rbs": "rbs 4.2.0"} {
+	for stub, want := range map[string]string{"gem": "4.1.4", "bundle": "4.1.4", "irb": "irb 1.19.0", "rbs": "rbs 4.4.0"} {
 		cmd := exec.Command(filepath.Join(bin, stub), "--version")
 		cmd.Dir = dir
 		cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}

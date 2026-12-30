@@ -59,6 +59,7 @@ class Random
 
     def choose(source, n)
       size = source.size
+      raise ArgumentError, "character list must have at least two characters" if size < 2
       (0...n).map { source[__random_int(size)].to_s }.join
     end
 

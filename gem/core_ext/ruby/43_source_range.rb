@@ -331,9 +331,8 @@ module Ruby
     # The node of callable's #source_range, the file parsed again: the one of
     # that span and of the type #source_range picked (several nodes can share
     # a span: a block and its implicit `it`, `*a` and its implicit Array).
-    # Prism's NodeFind takes the deepest instead. MRI finds the node by the
-    # iseq's node_id, which for a Proc's or a define_method's block is the
-    # call the block is passed to (a CallNode, not the BlockNode).
+    # Prism's NodeFind takes the deepest instead. A block is its BlockNode, not
+    # the call it is passed to.
     def self.__oruby_syntax_tree(callable)
       begin
         range, type = callable.__oruby_range_typed
@@ -349,17 +348,9 @@ module Ruby
       nodes = result.value.tunnel(range.start_line, range.start_column)
       name = "Ruby::Prism::#{type}"
       hit = ->(n) { n.start_offset == from && n.end_offset == to && n.class.name == name }
-      block = !callable.is_a?(Thread::Backtrace::Location)
-      if (i = nodes.index(&hit))
-        return i > 0 && block && nodes[i].type == :block_node ? nodes[i - 1] : nodes[i]
-      end
       # the tunnel follows the first child at the offset: `f(x:)` has the
       # implicit call x under the key x:, both starting there
-      node = result.value.breadth_first_search(&hit)
-      if node && block && node.type == :block_node
-        node = result.value.breadth_first_search { |n| n.respond_to?(:block) && n.block.equal?(node) } || node
-      end
-      node
+      nodes.find(&hit) || result.value.breadth_first_search(&hit)
     end
   end
 end

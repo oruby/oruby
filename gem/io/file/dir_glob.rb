@@ -55,4 +55,25 @@ class Dir
   def self.[](*patterns, base: nil, sort: true)
     __oruby_glob_run(patterns, 0, base, sort, patterns.size == 1)
   end
+
+  def self.mkdir(dirpath, permissions = 0777, perm: permissions, parents: false)
+    unless true.equal?(parents) || false.equal?(parents)
+      raise ArgumentError, "expected true or false as parents: #{parents.inspect}"
+    end
+    __oruby_mkdir(dirpath, perm, parents)
+  end
+
+  class << self
+    def rmdir(dirpath, parents: false, ignore_non_empty: false)
+      unless true.equal?(parents) || false.equal?(parents)
+        raise ArgumentError, "expected true or false as parents: #{parents.inspect}"
+      end
+      unless true.equal?(ignore_non_empty) || false.equal?(ignore_non_empty) || ignore_non_empty == :parents
+        raise ArgumentError, "expected true, false or :parents as ignore_non_empty: #{ignore_non_empty.inspect}"
+      end
+      __oruby_rmdir(dirpath, parents, ignore_non_empty)
+    end
+    alias delete rmdir
+    alias unlink rmdir
+  end
 end

@@ -10,7 +10,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "2bf56e7961c4d6c4"
+const presymTable = "2f18628c82dccf2e"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -602,6 +602,7 @@ const (
 	Sym_ASN1                                    MrbSym = C.MRB_SYM__ASN1                                    // "ASN1"
 	Sym_ASN1Error                               MrbSym = C.MRB_SYM__ASN1Error                               // "ASN1Error"
 	Sym_AbstractMemory                          MrbSym = C.MRB_SYM__AbstractMemory                          // "AbstractMemory"
+	Sym_AbstractMethodError                     MrbSym = C.MRB_SYM__AbstractMethodError                     // "AbstractMethodError"
 	Sym_ActionView                              MrbSym = C.MRB_SYM__ActionView                              // "ActionView"
 	Sym_ActiveRecord                            MrbSym = C.MRB_SYM__ActiveRecord                            // "ActiveRecord"
 	Sym_Addrinfo                                MrbSym = C.MRB_SYM__Addrinfo                                // "Addrinfo"
@@ -1401,6 +1402,7 @@ const (
 	Sym___oruby_fcntl                           MrbSym = C.MRB_SYM____oruby_fcntl                           // "__oruby_fcntl"
 	Sym___oruby_fd_flags                        MrbSym = C.MRB_SYM____oruby_fd_flags                        // "__oruby_fd_flags"
 	Sym___oruby_fire                            MrbSym = C.MRB_SYM____oruby_fire                            // "__oruby_fire"
+	Sym___oruby_fold                            MrbSym = C.MRB_SYM____oruby_fold                            // "__oruby_fold"
 	Sym___oruby_for                             MrbSym = C.MRB_SYM____oruby_for                             // "__oruby_for"
 	Sym___oruby_frozen_origin                   MrbSym = C.MRB_SYM____oruby_frozen_origin                   // "__oruby_frozen_origin"
 	Sym___oruby_frozen_string_copy              MrbSym = C.MRB_SYM____oruby_frozen_string_copy              // "__oruby_frozen_string_copy"
@@ -1464,6 +1466,7 @@ const (
 	Sym___oruby_md_slow_group                   MrbSym = C.MRB_SYM____oruby_md_slow_group                   // "__oruby_md_slow_group"
 	Sym___oruby_md_slow_post_match              MrbSym = C.MRB_SYM____oruby_md_slow_post_match              // "__oruby_md_slow_post_match"
 	Sym___oruby_md_slow_pre_match               MrbSym = C.MRB_SYM____oruby_md_slow_pre_match               // "__oruby_md_slow_pre_match"
+	Sym___oruby_mkdir                           MrbSym = C.MRB_SYM____oruby_mkdir                           // "__oruby_mkdir"
 	Sym___oruby_mklass                          MrbSym = C.MRB_SYM____oruby_mklass                          // "__oruby_mklass"
 	Sym___oruby_mx_held                         MrbSym = C.MRB_SYM____oruby_mx_held                         // "__oruby_mx_held"
 	Sym___oruby_mx_owner                        MrbSym = C.MRB_SYM____oruby_mx_owner                        // "__oruby_mx_owner"
@@ -1514,6 +1517,7 @@ const (
 	Sym___oruby_require_stats                   MrbSym = C.MRB_SYM____oruby_require_stats                   // "__oruby_require_stats"
 	Sym___oruby_rescue_splat                    MrbSym = C.MRB_SYM____oruby_rescue_splat                    // "__oruby_rescue_splat"
 	Sym___oruby_resume                          MrbSym = C.MRB_SYM____oruby_resume                          // "__oruby_resume"
+	Sym___oruby_rmdir                           MrbSym = C.MRB_SYM____oruby_rmdir                           // "__oruby_rmdir"
 	Sym___oruby_rpos                            MrbSym = C.MRB_SYM____oruby_rpos                            // "__oruby_rpos"
 	Sym___oruby_ruby2_keywords                  MrbSym = C.MRB_SYM____oruby_ruby2_keywords                  // "__oruby_ruby2_keywords"
 	Sym___oruby_rubygems_require                MrbSym = C.MRB_SYM____oruby_rubygems_require                // "__oruby_rubygems_require"
@@ -2384,7 +2388,6 @@ const (
 	Sym_minor_gc_count                          MrbSym = C.MRB_SYM__minor_gc_count                          // "minor_gc_count"
 	Sym_minus_operator                          MrbSym = C.MRB_SYM__minus_operator                          // "minus_operator"
 	Sym_misses                                  MrbSym = C.MRB_SYM__misses                                  // "misses"
-	Sym_mkdir                                   MrbSym = C.MRB_SYM__mkdir                                   // "mkdir"
 	Sym_mkfifo                                  MrbSym = C.MRB_SYM__mkfifo                                  // "mkfifo"
 	Sym_mod_exp                                 MrbSym = C.MRB_SYM__mod_exp                                 // "mod_exp"
 	Sym_mode                                    MrbSym = C.MRB_SYM__mode                                    // "mode"
@@ -2496,7 +2499,6 @@ const (
 	Sym_pbkdf2_hmac_sha1                        MrbSym = C.MRB_SYM__pbkdf2_hmac_sha1                        // "pbkdf2_hmac_sha1"
 	Sym_pc                                      MrbSym = C.MRB_SYM__pc                                      // "pc"
 	Sym_peek                                    MrbSym = C.MRB_SYM__peek                                    // "peek"
-	Sym_peep                                    MrbSym = C.MRB_SYM__peep                                    // "peep"
 	Sym_peer_cert                               MrbSym = C.MRB_SYM__peer_cert                               // "peer_cert"
 	Sym_peer_cert_chain                         MrbSym = C.MRB_SYM__peer_cert_chain                         // "peer_cert_chain"
 	Sym_peer_cert_subject                       MrbSym = C.MRB_SYM__peer_cert_subject                       // "peer_cert_subject"
@@ -2647,7 +2649,6 @@ const (
 	Sym_resolve_feature_path                    MrbSym = C.MRB_SYM__resolve_feature_path                    // "resolve_feature_path"
 	Sym_rest                                    MrbSym = C.MRB_SYM__rest                                    // "rest"
 	Sym_rest_size                               MrbSym = C.MRB_SYM__rest_size                               // "rest_size"
-	Sym_restsize                                MrbSym = C.MRB_SYM__restsize                                // "restsize"
 	Sym_result                                  MrbSym = C.MRB_SYM__result                                  // "result"
 	Sym_result_error_field                      MrbSym = C.MRB_SYM__result_error_field                      // "result_error_field"
 	Sym_result_error_message                    MrbSym = C.MRB_SYM__result_error_message                    // "result_error_message"
@@ -2662,7 +2663,6 @@ const (
 	Sym_rid                                     MrbSym = C.MRB_SYM__rid                                     // "rid"
 	Sym_right_shift_operator                    MrbSym = C.MRB_SYM__right_shift_operator                    // "right_shift_operator"
 	Sym_rjust                                   MrbSym = C.MRB_SYM__rjust                                   // "rjust"
-	Sym_rmdir                                   MrbSym = C.MRB_SYM__rmdir                                   // "rmdir"
 	Sym_root                                    MrbSym = C.MRB_SYM__root                                    // "root"
 	Sym_rot180                                  MrbSym = C.MRB_SYM__rot180                                  // "rot180"
 	Sym_rot270                                  MrbSym = C.MRB_SYM__rot270                                  // "rot270"

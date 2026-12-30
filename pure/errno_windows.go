@@ -163,3 +163,9 @@ var win32Errno = map[syscall.Errno]syscall.Errno{
 	10065: syscall.EHOSTUNREACH,    // WSAEHOSTUNREACH
 	10066: syscall.ENOTEMPTY,       // WSAENOTEMPTY
 }
+
+// errnoAliases are second names of a code.
+var errnoAliases = map[string]syscall.Errno{"EDEADLOCK": syscall.EDEADLK}
+
+// platformErrnos are the codes the system has besides those of every one.
+func platformErrnos() []errnoClass { return nil }

@@ -18,7 +18,7 @@ func TestParser(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	libs := []string{"../../lib/oruby/gems/4.1.0/gems/rbs-4.2.0/lib", "../../lib/oruby/4.1.0"}
+	libs := []string{"../../lib/oruby/gems/4.1.0/gems/rbs-4.4.0/lib", "../../lib/oruby/4.1.0"}
 	for _, l := range libs {
 		abs, _ := filepath.Abs(l)
 		mrb.SetGV("$__rbs_test_lib", abs)

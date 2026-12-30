@@ -656,8 +656,7 @@ func (mrb *MrbState) initKernel() {
 		if !ok {
 			return nilValue
 		}
-		mrb.SetAutoload(mrb.objectClass, k, file.String())
-		return nilValue
+		return mrb.autoloadArgs(mrb.objectClass, name, k, file)
 	}, ArgsReq(2))
 	mrb.DefineModuleFunctionV(k, "autoload?", func(mrb *MrbState, _ Value) Value {
 		if p, ok := mrb.GetAutoload(mrb.objectClass, mrb.symArg(mrb.GetArgsFirst())); ok {

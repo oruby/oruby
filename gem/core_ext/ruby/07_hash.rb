@@ -184,23 +184,11 @@ class Hash
   def initialize(*args, **kw, &block)
     raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
     unless kw.empty?
-      if args.empty? && !block && kw.key?(:capacity) && kw.size == 1
-        cap = kw[:capacity]
-        Kernel.__to_int(cap) unless cap.nil?
-        kw = {}
-      else
-        # If no positional args and kwargs isn't just capacity:, check if unknown keyword or positional hash
-        if kw.key?(:capacity)
-          other_keys = kw.keys - [:capacity]
-          raise ArgumentError, "unknown keyword: #{other_keys.first.inspect}" unless other_keys.empty?
-          cap = kw[:capacity]
-          Kernel.__to_int(cap) unless cap.nil?
-        elsif !args.empty?
-          args = args + [kw]
-        else
-          raise ArgumentError, "unknown keyword: #{kw.keys.first.inspect}"
-        end
+      other = kw.keys - [:capacity]
+      unless other.empty?
+        raise ArgumentError, "unknown keyword#{"s" if other.size > 1}: #{other.map(&:inspect).join(", ")}"
       end
+      Kernel.__to_int(kw[:capacity])
     end
     self.default = nil if args.empty? && !block
     __orig_initialize(*args, &block)

@@ -9,6 +9,20 @@ module ORubyVMCompat
     source[index, before.bytesize] = after
   end
 
+  # the tables of the reference Ruby's Unicode version (scripts/gen_unicode.rb)
+  # in place of mruby's. up: from the including file to ORuby's root, for one
+  # that cgo compiles.
+  def self.unicode_tables(source, *headers, up: "")
+    headers.each do |h|
+      replace(source, "#include \"#{h}\"", "#include \"#{up}scripts/unicode/#{h}\"")
+    end
+    source
+  end
+
+  def self.unicode_case(source) = unicode_tables(source, "unicase.h")
+
+  def self.regexp_unicode(source) = unicode_tables(source, "re_ctype.h", "re_cased.h", up: "../../../../../")
+
   def self.missing_dispatch(source)
     replace(source, "mrb_bool super)\n{\n  mrb_sym missing = MRB_SYM(method_missing);",
       "mrb_bool super, uint8_t visibility)\n{\n  mrb_sym missing = MRB_SYM(method_missing);")
@@ -1353,6 +1367,39 @@ module ORubyVMCompat
   # `s[i] = "x"` on ASCII text with ASCII leaves ASCII: known, so that the
   # next index into it need not read the whole String again
   def self.string_splice(source)
+    # MRI's wording
+    source.gsub!("illegal radix %i", "invalid radix %i") || raise("no radix error")
+    # String#inspect escapes characters that aren't printable
+    replace(source, "static mrb_value\nstr_escape(", <<~'C'.chomp)
+      #include "scripts/unicode/print.h"
+
+      mrb_bool
+      oruby_uni_printable(uint32_t cp)
+      {
+        size_t lo = 0, hi = sizeof(uni_print_runs) / sizeof(uni_print_runs[0]);
+        while (lo < hi) {
+          size_t mid = lo + (hi - lo) / 2;
+          if (uni_print_runs[mid] <= cp) lo = mid + 1;
+          else hi = mid;
+        }
+        return lo & 1;
+      }
+
+      static mrb_value
+      str_escape(
+    C
+    replace(source, "      if (clen > 1) {\n        mrb_str_cat(mrb, result, p, clen);\n", <<~'C'.gsub(/^/, "      "))
+      if (clen > 1) {
+        uint32_t cp = mrb_utf8_decode(p, pend, &clen);
+        if (!oruby_uni_printable(cp)) {
+          char esc[16];
+          int n = snprintf(esc, sizeof(esc), cp > 0xffff ? "\\u{%X}" : "\\u%04X", (unsigned)cp);
+          mrb_str_cat(mrb, result, esc, n);
+          p += clen-1;
+          continue;
+        }
+        mrb_str_cat(mrb, result, p, clen);
+    C
     replace(source, "  mrb_str_modify(mrb, str);\n\n  if (len < newlen) {\n", <<~'C')
         mrb_bool ascii = RSTR_CODERANGE(str) == MRB_STR_CODERANGE_7BIT &&
                          (mrb_nil_p(rep) || str_ascii_p(mrb_str_ptr(rep)));
@@ -1474,31 +1521,43 @@ module ORubyVMCompat
     hash_splat(source)
   end
 
-  # `**h` in a call or a Hash literal (OP_HASHCAT, OP_HASHADD). As in MRI, a
-  # lone `**h` is a copy with h's default and compare_by_identity (which is
-  # also cheaper than inserting its pairs); with anything after it the Hash
-  # has no default. Appended to hash.c.
+  # `**h` in a call or a Hash literal (OP_HASHCAT, OP_HASHADD). As in MRI, the
+  # lone `**h` of a call is a copy with h's default and compare_by_identity
+  # (which is also cheaper than inserting its pairs); a literal, or a call with
+  # anything beside it, makes a plain Hash: what follows the copy makes it one,
+  # at least the empty OP_HASHADD of literal_splat. Appended to hash.c.
   def self.hash_splat(source)
     source << <<~'C'
 
-      /* drops the default a `**h` before brought */
+      /* drops the default and compare_by_identity a `**h` before brought */
       void
-      oruby_hash_no_default(mrb_state *mrb, mrb_value hash)
+      oruby_hash_plain(mrb_state *mrb, mrb_value hash)
       {
+        struct RHash *h = mrb_hash_ptr(hash);
+        if (h_identity_p(h)) {
+          mrb_value plain = mrb_hash_new(mrb);
+          h->flags &= ~MRB_HASH_COMPARE_BY_IDENTITY; /* mrb_hash_merge asks for the same kind */
+          H_EACH(h, entry) {
+            mrb_value key = entry->key, val = entry->val;
+            H_CHECK_MODIFIED(mrb, h) { mrb_hash_set(mrb, plain, key, val); }
+          }
+          hash_replace(mrb, hash, plain);
+          return;
+        }
         mrb_iv_remove(mrb, hash, MRB_SYM(ifnone));
-        mrb_hash_ptr(hash)->flags &= ~(MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT);
+        h->flags &= ~(MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT);
       }
 
       void
       oruby_hash_splat(mrb_state *mrb, mrb_value hash, mrb_value src)
       {
         struct RHash *h = mrb_hash_ptr(hash);
-        if (h->flags & (MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT)) {
-          oruby_hash_no_default(mrb, hash);
+        if (h->flags & ORUBY_HASH_NOT_PLAIN) {
+          oruby_hash_plain(mrb, hash);
         }
-        else if (h_size(h) == 0 && !h_identity_p(h) && mrb_hash_p(src) && mrb_hash_ptr(src) != h) {
+        else if (h_size(h) == 0 && mrb_hash_p(src) && mrb_hash_ptr(src) != h) {
           struct RHash *s = mrb_hash_ptr(src);
-          uint32_t special = s->flags & (MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT | MRB_HASH_COMPARE_BY_IDENTITY);
+          uint32_t special = s->flags & ORUBY_HASH_NOT_PLAIN;
           if (h_size(s) == 0 && !special) return;
           if (h_ar_p(s) && !special) {
             /* a small one, with room for a key after it: {**h, k: 1} */
@@ -1530,8 +1589,9 @@ module ORubyVMCompat
       "        oruby_hash_splat(mrb, hash, regs[a+1]);\n        ci = mrb->c->ci;")
     replace(source, "      mrb_ensure_hash_type(mrb, hash);\n      for (int i=a+1; i<lim; i+=2) {", <<~'C'.chomp.gsub(/^/, "      "))
       mrb_ensure_hash_type(mrb, hash);
-      if (mrb_unlikely(mrb_hash_ptr(hash)->flags & (MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT))) {
-        oruby_hash_no_default(mrb, hash);
+      if (mrb_unlikely(mrb_hash_ptr(hash)->flags & ORUBY_HASH_NOT_PLAIN)) {
+        oruby_hash_plain(mrb, hash);
+        ci = mrb->c->ci;
       }
       for (int i=a+1; i<lim; i+=2) {
     C
@@ -3037,7 +3097,25 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     C
   end
 
+  # A Hash literal with `**`, or keywords with more than one `**h`, ends in an
+  # OP_HASHADD (of no pairs when a `**` is last): see hash_splat.
+  def self.literal_splat(source)
+    replace(source, <<~'C'.gsub(/^/, "  "), <<~'C'.gsub(/^/, "  "))
+      if (update) {
+        if (val && len > 0) {
+    C
+      if (update) {
+        if (val && len == 0 && (nint(tree) == PM_HASH_NODE || elements.size > 1)) {
+          pop();
+          genop_2(s, OP_HASHADD, cursp(), 0);
+          push();
+        }
+        if (val && len > 0) {
+    C
+  end
+
   def self.implicit_rest(source)
+    literal_splat(source)
     large_branches(source)
     regexp_encoding_arg(source)
     # `if x.nil?` calls #nil? as MRI does, not an OP_JMPNIL that skips it:
@@ -3183,7 +3261,11 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   end
 
   def self.chilled_uplus(source)
+    unicode_tables(source, "str_alnum.h")
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include \"oruby-vm-compat.h\"")
+    # MRI's words, in String#ord, #codepoints and #tr
+    source.gsub!('"invalid UTF-8 byte sequence"', '"invalid byte sequence in UTF-8"') or
+      raise "mruby: the invalid UTF-8 message is gone"
     # String#clear leaves the string NUL-terminated, as MRI's (a C extension
     # reads RSTRING_PTR as a C string)
     replace(source, "  mrb_str_modify(mrb, s);\n  RSTR_SET_LEN(s, 0);\n  return self;\n",
@@ -3470,6 +3552,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   def self.symbol_encodings(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <pthread.h>\n#include \"oruby-vm-compat.h\"")
     presym_hash_find(source)
+    replace(source, "      if (len > 1) return len;\n", "      if (len > 1 && oruby_uni_printable(mrb_utf8_decode(p, e, &len))) return len;\n")
     replace(source, "#define SYM_FL_MARK     0x02  /* marked during symbol GC */\n", <<~'C')
       #define SYM_FL_MARK     0x02  /* marked during symbol GC */
       #define ORUBY_SYM_ENC_SHIFT 2
@@ -4341,6 +4424,11 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   # (a lookahead keeps it on the backtracker) gave up on "org214/" after the
   # step limit, which is Rails routing a /:shortcode constraint.
   def self.regexp_compiler(source)
+    replace(source, '"other\\0control\\0format\\0privateuse\\0surrogate\\0unassigned\\0";',
+      '"other\\0control\\0format\\0privateuse\\0surrogate\\0unassigned\\0assigned\\0";')
+    replace(source, "prop_gc_long_masks[40]", "prop_gc_long_masks[41]")
+    replace(source, "(uint32_t)1 << 29, /* C, Cc..Cn */", "(uint32_t)1 << 29, /* C, Cc..Cn */\n  0x1FFFFFFFu, /* all but Cn */")
+    unicode_tables(source, "re_prop.h", "re_script.h", up: "../../../../../")
     replace(source, <<~'OLD'.chomp.gsub(/^/, " " * 8), <<~'NEW'.chomp.gsub(/^/, " " * 8))
               for (int i = lo; i < max; i++) {
                 uint32_t split_pos = emit(c, nongreedy ? RE_SPLITNG : RE_SPLIT, 0, 0);
@@ -4375,7 +4463,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       "vm" => :vm, "gc" => :gc, "state" => :state, "class" => :const_names, "refinement" => :refinement,
       "proc" => :proc_identity, "array" => :array_splat, "variable" => :variable,
       "error" => :chilled_mutation, "kernel" => :defined_queries, "object" => :kind_of_mt,
-      "symbol" => :symbol_encodings, "numeric" => :numeric, "string" => :string_splice
+      "symbol" => :symbol_encodings, "numeric" => :numeric, "string" => :string_splice,
+      "unicase" => :unicode_case
     }.each do |name, patch|
       original = File.join(inputs, "#{name}.c")
       generated = File.join(overrides, "#{name}.c")
@@ -4426,6 +4515,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       install_source(original, File.join(overrides, "regexp/re_exec.c"), :regexp_executor).invoke
       original = File.join(MRUBY_ROOT, "mrbgems/mruby-regexp/src/re_compile.c")
       install_source(original, File.join(overrides, "regexp/re_compile.c"), :regexp_compiler).invoke
+      original = File.join(MRUBY_ROOT, "mrbgems/mruby-regexp/src/re_utf8.c")
+      install_source(original, File.join(overrides, "regexp/re_utf8.c"), :regexp_unicode).invoke
     end
   end
 end

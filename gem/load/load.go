@@ -1427,6 +1427,9 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 	if feature == "" {
 		return raiseCannotLoad(mrb, feature)
 	}
+	if strings.IndexByte(feature, 0) >= 0 {
+		return mrb.EArgumentError().Raise("path name contains null byte")
+	}
 	// a Go gem that goes with another Go gem (Net::HTTP's TLS is the Go
 	// openssl) is used with it; else it is the library MRI has
 	goGem := true

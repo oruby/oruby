@@ -60,6 +60,44 @@ func (mrb *MrbState) initRefinements() {
 		}
 		return self
 	}, Aspec: ArgsReq(1), Vis: VisPrivate}
+	// a copy of the block with the modules' refinements active in it
+	mrb.DefineMethodV(mrb.procClass, "refined", func(mrb *MrbState, self Value) Value {
+		mods := mrb.GetArgs()
+		if len(mods) == 0 {
+			return self
+		}
+		for _, mod := range mods {
+			if mod.Type() != MrbTTModule {
+				return mrb.Raisef(mrb.typeError, "wrong argument type %s (expected Module)", mrb.typeNameForError(mod))
+			}
+		}
+		if p := self.proc(); p.irep == nil || p.symMid != 0 {
+			return mrb.Raise(mrb.argumentError, "can't apply refinements to a Proc without a Ruby block")
+		}
+		copied, err := mrb.Funcall(self, "dup")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		p := copied.proc()
+		scope := p.refinements
+		for _, mod := range mods {
+			var activated []*RClass
+			for ancestor := mod.class(); ancestor != nil; ancestor = ancestor.super {
+				for _, refinement := range realOwner(ancestor).refinements {
+					if !slices.Contains(scope, refinement) {
+						activated = append(activated, refinement)
+					}
+				}
+			}
+			scope = append(activated, scope...)
+		}
+		if len(scope) != len(p.refinements) {
+			p.refinements = scope
+			mrb.hasRefinements = true
+			mrb.bopOrRefined = true
+		}
+		return copied
+	}, ArgsAny())
 	mrb.DefineMethodRaw(mrb.kernelModule, mrb.Intern("using"), using)
 	mrb.DefineMethodRaw(mrb.moduleClass, mrb.Intern("using"), using)
 	klass.DefineMethodV("target", func(_ *MrbState, self Value) Value {

@@ -17,12 +17,6 @@
 # Ruby process to invoke methods on an object in another Ruby process on the
 # same or a different machine.
 #
-# The Ruby standard library contains the core classes of the dRuby package.
-# However, the full package also includes access control lists and the
-# Rinda tuple-space distributed task management system, as well as a
-# large number of samples.  The full dRuby package can be downloaded from
-# the dRuby home page (see *References*).
-#
 # For an introduction and examples of usage see the documentation to the
 # DRb module.
 #
@@ -47,7 +41,7 @@
 #   Translation of presentation on Ruby by Masatoshi Seki.
 
 require 'socket'
-require 'io/wait'
+require 'io/wait' if RUBY_VERSION < '3.2'
 require 'monitor'
 require_relative 'eq'
 require_relative 'version'
@@ -368,9 +362,7 @@ module DRb
 
     def to_obj(ref)
       synchronize do
-        obj = @map[ref]
-        raise RangeError.new("invalid reference") unless obj.__id__ == ref
-        obj
+        @map[ref] || raise(RangeError, "invalid reference")
       end
     end
   end
@@ -572,6 +564,27 @@ module DRb
     end
   end
 
+  # Class wrapping the keyword arguments of a remote method call.
+  #
+  # DRbObject sends the keywords of a call as its last argument, wrapped
+  # in a DRbKeywords, and DRbServer passes them on to the method as
+  # keywords.
+
+  class DRbKeywords
+
+    # Creates a new DRbKeywords carrying the keyword arguments +hash+.
+
+    def initialize(hash)
+      @hash = hash
+    end
+
+    # The keyword arguments as a Hash.
+
+    def to_h
+      @hash
+    end
+  end
+
   # Handler for sending and receiving drb messages.
   #
   # This takes care of the low-level marshalling and unmarshalling
@@ -599,7 +612,11 @@ module DRb
       begin
         str = Marshal::dump(obj)
       rescue
-        str = Marshal::dump(make_proxy(obj, error))
+        if obj.is_a?(DRbKeywords)
+          str = Marshal::dump(make_keywords_proxy(obj))
+        else
+          str = Marshal::dump(make_proxy(obj, error))
+        end
       end
       [str.size].pack('N') + str
     end
@@ -671,6 +688,18 @@ module DRb
     end
 
     private
+    # Proxies only the values that can't be marshalled so that they're
+    # still keyword arguments.
+    def make_keywords_proxy(keywords) # :nodoc:
+      hash = keywords.to_h.transform_values do |value|
+        Marshal.dump(value)
+        value
+      rescue
+        make_proxy(value)
+      end
+      DRbKeywords.new(hash)
+    end
+
     def make_proxy(obj, error=false) # :nodoc:
       if error
         DRbRemoteError.new(obj)
@@ -1145,7 +1174,6 @@ module DRb
     end
 
     undef :to_s
-    undef :to_a if respond_to?(:to_a)
 
     # Routes respond_to? to the referenced remote object.
     def respond_to?(msg_id, priv=false)
@@ -1160,13 +1188,14 @@ module DRb
     end
 
     # Routes method calls to the referenced remote object.
-    ruby2_keywords def method_missing(msg_id, *a, &b)
+    def method_missing(msg_id, *a, **kw, &b)
       if DRb.here?(@uri)
         obj = DRb.to_obj(@ref)
         DRb.current_server.check_insecure_method(obj, msg_id)
-        return obj.__send__(msg_id, *a, &b)
+        return obj.__send__(msg_id, *a, **kw, &b)
       end
 
+      a << DRbKeywords.new(kw) unless kw.empty?
       succ, result = self.class.with_friend(@uri) do
         DRbConn.open(@uri) do |conn|
           conn.send_message(self, msg_id, a, b)
@@ -1688,8 +1717,24 @@ module DRb
         obj, msg, argv, block = @client.recv_request
         @obj = obj
         @msg_id = msg.intern
+        @kw = keywords(argv)
         @argv = argv
         @block = block
+      end
+
+      # Takes the keyword arguments off the end of +argv+.
+      #
+      # A client of drb 2.3 or older sends them as a Hash flagged by
+      # ruby2_keywords.
+      def keywords(argv)
+        last = argv.last
+        if DRbKeywords === last
+          argv.pop.to_h
+        elsif Hash === last && Hash.respond_to?(:ruby2_keywords_hash?) && Hash.ruby2_keywords_hash?(last)
+          argv.pop
+        else
+          {}
+        end
       end
 
       def check_insecure_method
@@ -1709,7 +1754,7 @@ module DRb
       end
 
       def perform_with_block
-        @obj.__send__(@msg_id, *@argv) do |*x|
+        @obj.__send__(@msg_id, *@argv, **@kw) do |*x|
           jump_error = nil
           begin
             block_value = block_yield(x)
@@ -1737,7 +1782,7 @@ module DRb
           end
           ary.collect(&@obj)[0]
         else
-          @obj.__send__(@msg_id, *@argv)
+          @obj.__send__(@msg_id, *@argv, **@kw)
         end
       end
 
@@ -1783,6 +1828,7 @@ module DRb
               client.send_reply(succ, result)
             end
           rescue Exception => e
+            succ = false
             error_print(e) if verbose
           ensure
             _last_invoke_method = invoke_method

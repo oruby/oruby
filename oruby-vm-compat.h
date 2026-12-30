@@ -28,7 +28,8 @@
 /* `**h` into a new Hash, and what follows it (hash.c, ORubyVMCompat.hash_splat) */
 void oruby_hash_splat(mrb_state *, mrb_value hash, mrb_value src);
 mrb_bool oruby_hash_first(mrb_state *, mrb_value hash, mrb_value *key, mrb_value *val);
-void oruby_hash_no_default(mrb_state *, mrb_value hash);
+void oruby_hash_plain(mrb_state *, mrb_value hash);
+#define ORUBY_HASH_NOT_PLAIN (MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT | MRB_HASH_COMPARE_BY_IDENTITY)
 void oruby_chilled_warning_refresh(mrb_state *, mrb_value);
 void oruby_chilled_warn(mrb_state *, struct RBasic *);
 
@@ -183,5 +184,8 @@ mrb_bool oruby_vm_iter_run(mrb_state *mrb, mrb_value blk, struct oruby_vm_iter *
 /* Struct accessor function pointers captured by go-fast.c for inline OP_SEND dispatch */
 extern mrb_func_t oruby_struct_ref_fn;
 extern mrb_func_t oruby_struct_set_fn;
+
+/* whether String#inspect writes a character above ASCII as it is */
+mrb_bool oruby_uni_printable(uint32_t cp);
 
 #endif

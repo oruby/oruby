@@ -60,7 +60,7 @@ class SystemCallError
       else
         eno = Kernel.__to_int(eno_arg)
       end
-      loc = args.size == 3 && !args[2].nil? ? args[2].to_s : nil
+      loc = args.size == 3 && !msg.nil? && !args[2].nil? ? args[2].to_s : nil
       if loc
         base = eno ? SystemCallError.new(nil, eno).message : "unknown error"
         full = msg ? "#{base} @ #{loc} - #{msg}" : "#{base} @ #{loc}"
@@ -78,11 +78,24 @@ class SystemCallError
     end
     m = args[0]
     m = Kernel.__implicit(m, String) unless m.nil?
-    loc = args.size == 2 && !args[1].nil? ? args[1].to_s : nil
+    loc = args.size == 2 && !m.nil? && !args[1].nil? ? args[1].to_s : nil
     str = SystemCallError.new(nil, eno).message
     str = "#{str} @ #{loc}" if loc
     str = "#{str} - #{m}" unless m.nil?
     Exception.instance_method(:initialize).bind_call(self, str)
   end
   private :initialize
+end
+
+module Errno
+  EHWPOISON = NOERROR unless const_defined?(:EHWPOISON, false)
+  ELAST = ENOTCAPABLE if RUBY_PLATFORM.include?("darwin")
+
+  class << self
+    alias __oruby_constants constants
+    private :__oruby_constants
+    # mruby's takes no argument. The classes are made as they are asked for,
+    # so all of them are own constants.
+    def constants(_inherit = true) = __oruby_constants
+  end
 end

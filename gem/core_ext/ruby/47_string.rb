@@ -250,7 +250,9 @@ module Kernel
   def self.__oruby_inspect_symbol_quote?(name)
     enc = Encoding.default_internal || Encoding.default_external
     return true if name.encoding != enc || !enc.ascii_compatible? || !name.valid_encoding?
-    !name.encode(Encoding::UTF_8).match?(/\A(?:[a-zA-Z_]|[^\x00-\x7F])(?:[a-zA-Z0-9_]|[^\x00-\x7F])*[!?]?\z/)
+    name = name.encode(Encoding::UTF_8)
+    !name.match?(/\A(?:[a-zA-Z_]|[^\x00-\x7F])(?:[a-zA-Z0-9_]|[^\x00-\x7F])*[!?]?\z/) ||
+      name.match?(/[\p{Cc}\p{Cn}\p{Zl}\p{Zp}]/)
   end
 
   # Make an inspection fragment readable in the selected encoding while

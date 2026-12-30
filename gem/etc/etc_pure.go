@@ -118,6 +118,9 @@ func init() {
 			mrb.HashSet(h, pure.SymbolValue(mrb.Intern("sysname")), mrb.StringValue(runtime.GOOS))
 			mrb.HashSet(h, pure.SymbolValue(mrb.Intern("nodename")), mrb.StringValue(host))
 			mrb.HashSet(h, pure.SymbolValue(mrb.Intern("machine")), mrb.StringValue(runtime.GOARCH))
+			for _, kv := range platformUname() {
+				mrb.HashSet(h, pure.SymbolValue(mrb.Intern(kv[0])), mrb.StringValue(kv[1]))
+			}
 			return h
 		})
 		return rb.LoadRubyE(mrb, "etc.rb", etcRb)

@@ -3,6 +3,8 @@ require_relative '../parseexception'
 require_relative '../undefinednamespaceexception'
 require_relative '../security'
 require_relative '../source'
+require_relative '../text'
+require_relative '../xmltokens'
 require 'set'
 require "strscan"
 
@@ -58,8 +60,10 @@ module REXML
       LETTER = '[:alpha:]'
       DIGIT = '[:digit:]'
 
-      COMBININGCHAR = '' # TODO
-      EXTENDER = ''      # TODO
+      # Only the ones that aren't [:alpha:], to avoid duplicated ranges in
+      # the NCNAME_STR character class
+      COMBININGCHAR = '[\p{M}&&[^[:alpha:]]]'
+      EXTENDER = '\u00B7\u0387'
 
       NCNAME_STR= "[#{LETTER}_][-[:alnum:]._#{COMBININGCHAR}#{EXTENDER}]*"
       QNAME_STR= "(?:(#{NCNAME_STR}):)?(#{NCNAME_STR})"
@@ -69,8 +73,8 @@ module REXML
       # It's not used in REXML.
       UNAME_STR= "(?:#{NCNAME_STR}:)?#{NCNAME_STR}"
 
-      NAMECHAR = '[\-\w\.:]'
-      NAME = "([\\w:]#{NAMECHAR}*)"
+      NAMECHAR = XMLTokens::NAME_CHAR
+      NAME = XMLTokens::NAME
       NMTOKEN = "(?:#{NAMECHAR})+"
       NMTOKENS = "#{NMTOKEN}(\\s+#{NMTOKEN})*"
       REFERENCE = "&(?:#{NAME};|#\\d+;|#x[0-9a-fA-F]+;)"
@@ -134,11 +138,11 @@ module REXML
       EREFERENCE = /&(?!#{NAME};)/
 
       DEFAULT_ENTITIES = {
-        'gt' => [/&gt;/, '&gt;', '>', />/],
-        'lt' => [/&lt;/, '&lt;', '<', /</],
-        'quot' => [/&quot;/, '&quot;', '"', /"/],
-        "apos" => [/&apos;/, "&apos;", "'", /'/]
-      }
+        'gt' => [/&gt;/, '&gt;', '>', />/].freeze,
+        'lt' => [/&lt;/, '&lt;', '<', /</].freeze,
+        'quot' => [/&quot;/, '&quot;', '"', /"/].freeze,
+        "apos" => [/&apos;/, "&apos;", "'", /'/].freeze
+      }.freeze
 
       module Private
         PEREFERENCE_PATTERN = /#{PEREFERENCE}/um
@@ -152,12 +156,10 @@ module REXML
         ENTITYDECL_PATTERN = /(?:#{GEDECL_PATTERN})|(?:#{PEDECL_PATTERN})/um
         CARRIAGE_RETURN_NEWLINE_PATTERN = /\r\n?/
         CHARACTER_REFERENCES = /&#((?:\d+)|(?:x[a-fA-F0-9]+));/
-        DEFAULT_ENTITIES_PATTERNS = {}
-        default_entities = ['gt', 'lt', 'quot', 'apos', 'amp']
-        default_entities.each do |term|
-          DEFAULT_ENTITIES_PATTERNS[term] = /&#{term};/
-        end
         XML_PREFIXED_NAMESPACE = "http://www.w3.org/XML/1998/namespace"
+        EXTERNAL_ID_PUBLIC_PATTERN = /\s+#{PUBIDLITERAL}\s+#{SYSTEMLITERAL}/um
+        EXTERNAL_ID_SYSTEM_PATTERN  = /\s+#{SYSTEMLITERAL}/um
+        PUBLIC_ID_PATTERN = /\s+#{PUBIDLITERAL}/um
       end
       private_constant :Private
 
@@ -307,7 +309,6 @@ module REXML
                 @source.ensure_buffer
               else
                 id = parse_id(base_error_message,
-                              accept_external_id: true,
                               accept_public_id: false)
                 if id[0] == "SYSTEM"
                   # For backward compatibility
@@ -409,7 +410,6 @@ module REXML
               end
               name = parse_name(base_error_message)
               id = parse_id(base_error_message,
-                            accept_external_id: true,
                             accept_public_id: true)
               @source.skip_spaces
               unless @source.match?(">", true)
@@ -422,6 +422,8 @@ module REXML
             else
               raise REXML::ParseException.new("Malformed node: Started with '<!' but not a comment nor ELEMENT,ENTITY,ATTLIST,NOTATION", @source)
             end
+          elsif @source.match?("<?", true)
+            return process_instruction
           elsif match = @source.match(/(%.*?;)\s*/um, true)
             return [ :externalentity, match[1] ]
           elsif @source.match?(/\]\s*>/um, true)
@@ -519,6 +521,9 @@ module REXML
               end
               return pull_event if @have_root
             end
+            if text.include?("]]>")
+              raise ParseException.new("Malformed XML: Unescaped ']]>' in text content", @source)
+            end
             return [ :text, text ]
           end
         rescue REXML::UndefinedNamespaceException
@@ -534,14 +539,20 @@ module REXML
       end
       private :pull_event
 
-      def entity( reference, entities )
+      def entity( reference, entities, expanding: nil )
         return unless entities
 
         value = entities[ reference ]
         return if value.nil?
 
+        expanding ||= Set.new
+        raise REXML::ParseException.new("Detected an entity reference loop: #{reference}", @source) if expanding.include?(reference)
+
         record_entity_expansion
-        unnormalize( value, entities )
+        expanding.add(reference)
+        result = unnormalize( value, entities, nil, expanding: expanding )
+        expanding.delete(reference)
+        result
       end
 
       # Escapes all possible entities
@@ -561,7 +572,7 @@ module REXML
       end
 
       # Unescapes all possible entities
-      def unnormalize( string, entities=nil, filter=nil )
+      def unnormalize( string, entities=nil, filter=nil, expanding: nil )
         if string.include?("\r")
           rv = string.gsub( Private::CARRIAGE_RETURN_NEWLINE_PATTERN, "\n" )
         else
@@ -576,7 +587,7 @@ module REXML
           else
             code_point = Integer(m, 10)
           end
-          [code_point].pack('U*')
+          Text.expand_character_reference(code_point, "&##{m};")
         }
         matches.collect!{|x|x[0]}.compact!
         if filter
@@ -587,15 +598,24 @@ module REXML
         if matches.size > 0
           matches.tally.each do |entity_reference, n|
             entity_expansion_count_before = @entity_expansion_count
-            entity_value = entity( entity_reference, entities )
+            entity_value = entity( entity_reference, entities, expanding: expanding )
             if entity_value
+              entity_expansion_count_delta =
+                @entity_expansion_count - entity_expansion_count_before
               if n > 1
-                entity_expansion_count_delta =
-                  @entity_expansion_count - entity_expansion_count_before
                 record_entity_expansion(entity_expansion_count_delta * (n - 1))
               end
-              re = Private::DEFAULT_ENTITIES_PATTERNS[entity_reference] || /&#{entity_reference};/
-              rv.gsub!( re, entity_value )
+              pattern = "&#{entity_reference};"
+              expanded_size = rv.bytesize
+              delta = entity_value.bytesize - pattern.bytesize
+              rv.gsub!( pattern ) do
+                record_entity_expansion(entity_expansion_count_delta) if (n -= 1) < 0
+                expanded_size += delta
+                if delta > 0 && expanded_size > @entity_expansion_text_limit
+                  raise "entity expansion has grown too large"
+                end
+                entity_value
+              end
               if rv.bytesize > @entity_expansion_text_limit
                 raise "entity expansion has grown too large"
               end
@@ -604,7 +624,7 @@ module REXML
               rv.gsub!( er[0], er[2] ) if er
             end
           end
-          rv.gsub!( Private::DEFAULT_ENTITIES_PATTERNS['amp'], '&' )
+          rv.gsub!( '&amp;', '&' )
         end
         rv
       end
@@ -667,68 +687,41 @@ module REXML
       end
 
       def parse_id(base_error_message,
-                   accept_external_id:,
                    accept_public_id:)
-        if accept_external_id and (md = @source.match(EXTERNAL_ID_PUBLIC, true))
-          pubid = system = nil
-          pubid_literal = md[1]
-          pubid = pubid_literal[1..-2] if pubid_literal # Remove quote
-          system_literal = md[2]
-          system = system_literal[1..-2] if system_literal # Remove quote
-          ["PUBLIC", pubid, system]
-        elsif accept_public_id and (md = @source.match(PUBLIC_ID, true))
-          pubid = system = nil
-          pubid_literal = md[1]
-          pubid = pubid_literal[1..-2] if pubid_literal # Remove quote
-          ["PUBLIC", pubid, nil]
-        elsif accept_external_id and (md = @source.match(EXTERNAL_ID_SYSTEM, true))
-          system = nil
-          system_literal = md[1]
-          system = system_literal[1..-2] if system_literal # Remove quote
-          ["SYSTEM", nil, system]
-        else
-          details = parse_id_invalid_details(accept_external_id: accept_external_id,
-                                             accept_public_id: accept_public_id)
-          message = "#{base_error_message}: #{details}"
-          raise REXML::ParseException.new(message, @source)
-        end
-      end
-
-      def parse_id_invalid_details(accept_external_id:,
-                                   accept_public_id:)
-        public = /\A\s*PUBLIC/um
-        system = /\A\s*SYSTEM/um
-        if (accept_external_id or accept_public_id) and @source.match?(/#{public}/um)
-          if @source.match?(/#{public}(?:\s+[^'"]|\s*[\[>])/um)
-            return "public ID literal is missing"
-          end
-          unless @source.match?(/#{public}\s+#{PUBIDLITERAL}/um)
-            return "invalid public ID literal"
-          end
-          if accept_public_id
-            if @source.match?(/#{public}\s+#{PUBIDLITERAL}\s+[^'"]/um)
-              return "system ID literal is missing"
-            end
-            unless @source.match?(/#{public}\s+#{PUBIDLITERAL}\s+#{SYSTEMLITERAL}/um)
-              return "invalid system literal"
-            end
-            "garbage after system literal"
+        @source.skip_spaces
+        if @source.match?("PUBLIC", true)
+          if (md = @source.match(Private::EXTERNAL_ID_PUBLIC_PATTERN, true))
+            pubid = system = nil
+            pubid_literal = md[1]
+            pubid = pubid_literal[1..-2] if pubid_literal # Remove quote
+            system_literal = md[2]
+            system = system_literal[1..-2] if system_literal # Remove quote
+            ["PUBLIC", pubid, system]
+          elsif accept_public_id and (md = @source.match(Private::PUBLIC_ID_PATTERN, true))
+            pubid = system = nil
+            pubid_literal = md[1]
+            pubid = pubid_literal[1..-2] if pubid_literal # Remove quote
+            ["PUBLIC", pubid, nil]
+          elsif @source.match?(/(?:\s+[^'"]|\s*[\[>])/um)
+            raise REXML::ParseException.new("#{base_error_message}: public ID literal is missing", @source)
+          elsif !@source.match?(Private::PUBLIC_ID_PATTERN)
+            raise REXML::ParseException.new("#{base_error_message}: invalid public ID literal", @source)
           else
-            "garbage after public ID literal"
+            raise REXML::ParseException.new("#{base_error_message}: garbage after public ID literal", @source)
           end
-        elsif accept_external_id and @source.match?(/#{system}/um)
-          if @source.match?(/#{system}(?:\s+[^'"]|\s*[\[>])/um)
-            return "system literal is missing"
+        elsif @source.match?("SYSTEM", true)
+          if (md = @source.match(Private::EXTERNAL_ID_SYSTEM_PATTERN, true))
+            system = nil
+            system_literal = md[1]
+            system = system_literal[1..-2] if system_literal # Remove quote
+            ["SYSTEM", nil, system]
+          elsif @source.match?(/(?:\s+[^'"]|\s*[\[>])/um)
+            raise REXML::ParseException.new("#{base_error_message}: system literal is missing", @source)
+          else
+            raise REXML::ParseException.new("#{base_error_message}: invalid system literal", @source)
           end
-          unless @source.match?(/#{system}\s+#{SYSTEMLITERAL}/um)
-            return "invalid system literal"
-          end
-          "garbage after system literal"
         else
-          unless @source.match?(/\A\s*(?:PUBLIC|SYSTEM)\s/um)
-            return "invalid ID type"
-          end
-          "ID type is missing"
+          raise REXML::ParseException.new("#{base_error_message}: invalid ID type", @source)
         end
       end
 
@@ -869,6 +862,7 @@ module REXML
         attributes = {}
         expanded_names = {}
         closed = false
+        need_whitespace = false
         while true
           if @source.match?(">", true)
             return attributes, closed
@@ -877,10 +871,15 @@ module REXML
             return attributes, closed
           elsif match = @source.match(QNAME, true)
             name = match[1]
+            if need_whitespace
+              @source.position -= name.bytesize
+              message = "Missing whitespace before attribute: <#{name}>"
+              raise REXML::ParseException.new(message, @source)
+            end
             prefix = match[2]
             local_part = match[3]
             value = parse_attribute_value_with_equal(name)
-            @source.skip_spaces
+            need_whitespace = !@source.skip_spaces
             if prefix == "xmlns"
               if local_part == "xml"
                 if value != Private::XML_PREFIXED_NAMESPACE

@@ -67,7 +67,7 @@ module Bundler
     alias_method :eql?, :==
 
     def same_source?(other)
-      sources.include?(other.sources.first)
+      sources == other.sources
     end
 
     def match?(other)
@@ -184,7 +184,8 @@ module Bundler
       # "darwin20" and "darwin-20", both of which resolve to darwin-20.
       # In the Index, the later gem replaces the former, so we do that here.
       #
-      # However, if the new checksum is from a different source, we register like normal.
+      # However, if the checksums do not come from exactly the same sources, we
+      # register like normal.
       # This ensures a mismatch error where there are multiple top level sources
       # that contain the same gem with different checksums.
       # The store is keyed by full name rather than lock name because a
@@ -205,14 +206,25 @@ module Bundler
         end
       end
 
+      # A content-addressed row without a digest is an empty entry, like a
+      # CHECKSUMS line without one, so it is filled only when a remote fetch
+      # can do so (see Definition#empty_checksums_actionable?).
       def missing?(spec)
-        @store[spec.full_name].nil?
+        return false unless @store[spec.full_name].nil?
+
+        content_addressed_full_names(spec).empty?
+      end
+
+      def locked?(spec)
+        @store[spec.full_name]&.each_value&.any? {|checksum| checksum.sources.any? {|source| source.type == :lock } } || false
       end
 
       def empty?(spec)
         return false unless spec.source.is_a?(Bundler::Source::Rubygems)
 
-        @store[spec.full_name].empty?
+        return true if @store[spec.full_name]&.empty?
+
+        content_addressed_full_names(spec).any? {|full_name| @store[full_name].nil? }
       end
 
       def register(spec, checksum)
@@ -245,6 +257,10 @@ module Bundler
       end
 
       private
+
+      def content_addressed_full_names(spec)
+        spec.is_a?(LazySpecification) ? spec.content_addressed_full_names : []
+      end
 
       def platform_full_name(spec)
         Gem::NameTuple.new(spec.name, spec.version, spec.platform).full_name

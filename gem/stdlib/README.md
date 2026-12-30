@@ -8,13 +8,13 @@ Opt-in Go replacements for third-party RubyGems (`pg`, `mysql2`, `sqlite3`, `nok
 
 This is a provider collection, not a complete MRI standard library. Some names have useful Go-backed or Ruby-source implementations, some are provided by the configured mruby build, and some registrations are compatibility placeholders. Availability through `require` does not mean complete MRI behavior or passing the corresponding `ruby/spec` suite; consult individual gem sources and tests for the current implementation level.
 
-RubyGems and Bundler are their authentic Ruby implementations from the targeted MRI version, not Go reimplementations: RubyGems and Bundler 4.1.0.beta2, as shipped with MRI 4.1.0-preview1, are vendored unmodified in `lib/oruby/4.1.0`, with MRI's default gem specifications in `lib/oruby/gems/4.1.0/specifications/default` (see `lib/oruby/README.md`). ORuby finds that tree from its executable (`<prefix>/bin/oruby`), the way MRI does, and `oruby` and `orbi` load RubyGems at startup unless given `--disable-gems`.
+RubyGems and Bundler are their authentic Ruby implementations from the targeted MRI version, not Go reimplementations: RubyGems and Bundler 4.1.4, as shipped with MRI 4.1.0, are vendored unmodified in `lib/oruby/4.1.0`, with MRI's default gem specifications in `lib/oruby/gems/4.1.0/specifications/default` (see `lib/oruby/README.md`). ORuby finds that tree from its executable (`<prefix>/bin/oruby`), the way MRI does, and `oruby` and `orbi` load RubyGems at startup unless given `--disable-gems`.
 
 Status as of 2026-11-16, with no MRI installation involved except a gem directory holding an installed `rake`:
 
 - RubyGems is loaded at startup. `Gem::Version`, `Gem::Requirement`, `Gem::Specification.new`, installed-spec discovery (`Gem::Specification.all`, `find_by_name`) and `gem "rake"` activation work, and the installed pure-Ruby `rake` 13.4.2 loads. Gems with native extensions are skipped by RubyGems itself ("extensions are not built").
-- `require "bundler"` loads Bundler 4.1.0.beta2, and the Gemfile DSL (`source`, `gem`) evaluates.
-- `require "bundler/setup"` with a Gemfile and lockfile (`gem "rake"`) resolves, activates and loads the gem, with the same result as MRI (`Bundler.load.specs` = `rake-13.4.2`, `bundler-4.1.0.beta2`); with a Gemfile naming no gems it also writes the lockfile. `cmd/oruby/rubygems_test.go` checks this offline.
+- `require "bundler"` loads Bundler 4.1.4, and the Gemfile DSL (`source`, `gem`) evaluates.
+- `require "bundler/setup"` with a Gemfile and lockfile (`gem "rake"`) resolves, activates and loads the gem, with the same result as MRI (`Bundler.load.specs` = `rake-13.4.2`, `bundler-4.1.4`); with a Gemfile naming no gems it also writes the lockfile. `cmd/oruby/rubygems_test.go` checks this offline.
 
 The runtime changes that got this far: Ruby-compatible regexps (`gem/regexp/full`), an MRI-style `RbConfig` install layout, `RUBY_PATCHLEVEL` and related constants, `Module#const_get(name, inherit)` and `method_defined?(name, inherit)`, `LoadError#path`, a complete `ENV`, eager `Pathname` (core in Ruby 4), `Thread::Queue` aliases and thread variables, an unlimited dynamic-symbol table (`MRB_SYMBOL_MAX=0`, which requires rebuilding libmruby), `Range#bsearch`, the FileUtils option tables, and `to_ary` conversion that ignores visibility in `Array#flatten`.
 

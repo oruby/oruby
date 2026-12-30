@@ -1,4 +1,5 @@
-class Monitor
+# Thread::Monitor is Ruby 4.1's name for Monitor (gem/stdlib autoloads it).
+class Thread::Monitor
   def initialize
     @mon_mutex = ::Mutex.new
     @mon_owner = nil
@@ -74,7 +75,7 @@ class Monitor
   alias mon_synchronize synchronize
 
   def new_cond
-    MonitorMixin::ConditionVariable.new(self)
+    ConditionVariable.new(self)
   end
 
   def wait_for_cond(cond, timeout)
@@ -89,9 +90,7 @@ class Monitor
     end
     true
   end
-end
 
-module MonitorMixin
   class ConditionVariable
     def initialize(monitor)
       @monitor = monitor
@@ -144,6 +143,12 @@ module MonitorMixin
       end
     end
   end
+end
+
+Monitor = Thread::Monitor
+
+module MonitorMixin
+  ConditionVariable = ::Thread::Monitor::ConditionVariable
 
   def self.extend_object(obj)
     super

@@ -92,7 +92,7 @@ func fileMkfifio(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		mode = int(modeV.Int())
 	}
 	if err := syscall.Mkfifo(name, uint32(mode)); err != nil {
-		return mrb.SysFail(err)
+		return mrb.SysFail(&os.PathError{Op: "mkfifo", Path: name, Err: err})
 	}
 	return rt.Int(0)
 }
@@ -129,7 +129,11 @@ func osOpenFile(name string, flags int, perm os.FileMode) (*os.File, error) {
 }
 
 func platformOpenFile(name string, mode int, perm os.FileMode) (int, error) {
-	return syscall.Open(name, mode|syscall.O_CLOEXEC, uint32(perm))
+	fd, err := syscall.Open(name, mode|syscall.O_CLOEXEC, uint32(perm))
+	if err != nil {
+		return fd, &os.PathError{Op: "open", Path: name, Err: err}
+	}
+	return fd, nil
 }
 
 // setTimes is utimensat(2) with the seconds and nanoseconds of the times: not
@@ -143,7 +147,10 @@ func setTimes(name string, atime, mtime time.Time, nofollow bool) error {
 	if nofollow {
 		flags = unix.AT_SYMLINK_NOFOLLOW
 	}
-	return unix.UtimesNanoAt(unix.AT_FDCWD, name, ts, flags)
+	if err := unix.UtimesNanoAt(unix.AT_FDCWD, name, ts, flags); err != nil {
+		return &os.PathError{Op: "chtimes", Path: name, Err: err}
+	}
+	return nil
 }
 
 func fileLutime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -187,7 +194,7 @@ func fileLchmod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			return raisePathError(mrb, err)
 		}
 		if err := unix.Fchmodat(unix.AT_FDCWD, resolveOrbPath(mrb, p), uint32(modeInt), unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return mrb.SysFail(err)
+			return mrb.SysFail(&os.PathError{Op: "lchmod", Path: p, Err: err})
 		}
 	}
 	return rt.Integer(len(args) - 1)

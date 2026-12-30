@@ -80,9 +80,9 @@ func init() {
 	specs := []oruby.GemSpec{
 		// Bundled / stdlib-extracted gems (not in MRI 4.1 default specs)
 		{Name: "base64", Version: "0.3.0", Feature: "base64", Summary: "ORuby built-in Base64", Files: []string{"lib/base64.rb"}},
-		{Name: "bigdecimal", Version: "4.1.3", Feature: "bigdecimal", Summary: "ORuby built-in BigDecimal", Files: []string{"lib/bigdecimal.rb"}},
-		{Name: "csv", Version: "3.3.2", Feature: "csv", Summary: "ORuby built-in CSV", Files: []string{"lib/csv.rb"}},
-		{Name: "drb", Version: "2.2.3", Feature: "drb", Summary: "ORuby built-in dRuby", Files: []string{"lib/drb.rb"}},
+		{Name: "bigdecimal", Version: "4.1.4", Feature: "bigdecimal", Summary: "ORuby built-in BigDecimal", Files: []string{"lib/bigdecimal.rb"}},
+		{Name: "csv", Version: "3.4.0", Feature: "csv", Summary: "ORuby built-in CSV", Files: []string{"lib/csv.rb"}},
+		{Name: "drb", Version: "2.3.2", Feature: "drb", Summary: "ORuby built-in dRuby", Files: []string{"lib/drb.rb"}},
 		{Name: "logger", Version: "1.7.0", Summary: "ORuby built-in Logger (lib/oruby/4.1.0)", Files: []string{"lib/logger.rb"}},
 		{Name: "matrix", Version: "0.4.3", Feature: "matrix", Summary: "ORuby built-in Matrix", Files: []string{"lib/matrix.rb"}},
 		{Name: "observer", Version: "0.1.2", Feature: "observer", Summary: "ORuby built-in Observer", Files: []string{"lib/observer.rb"}},

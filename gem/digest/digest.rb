@@ -141,8 +141,10 @@ module Digest
   class Class
     include Instance
 
-    def self.digest(str, *args)
-      raise ArgumentError, "no data given" if str.nil?
+    def self.digest(*args)
+      raise ArgumentError, "no data given" if args.empty?
+      str = args.shift
+      raise TypeError, "no implicit conversion of nil into String" if str.nil?
       new(*args).digest(str)
     end
 

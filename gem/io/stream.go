@@ -779,12 +779,12 @@ func ioPread(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	outbuf := args.Item(2)
 	if !outbuf.IsNil() {
-		if outbuf, err = strArg(mrb, outbuf); err != nil {
+		if outbuf, err = bufArg(mrb, outbuf); err != nil {
 			return mrb.RaiseError(err)
 		}
 	}
 	if maxlen < 0 {
-		return mrb.Raise(mrb.EArgumentError(), "negative string size (or size too big)")
+		return mrb.RaiseError(rt.EArgumentError("negative length %d given", maxlen))
 	}
 	if err := closedCheck(mrb, self); err != nil {
 		return mrb.RaiseError(err)
@@ -794,6 +794,7 @@ func ioPread(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	if maxlen == 0 {
 		if outbuf.IsString() {
+			mrb.StrResize(outbuf, 0)
 			return outbuf
 		}
 		return binaryStringValue(mrb, nil)
@@ -1140,6 +1141,7 @@ func ioSysread(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	if length == 0 {
 		if outbuf.IsString() {
+			mrb.StrResize(outbuf, 0)
 			return outbuf
 		}
 		return binaryStringValue(mrb, nil)

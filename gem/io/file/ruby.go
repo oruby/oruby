@@ -2,8 +2,8 @@ package file
 
 import _ "embed"
 
-// The Ruby halves of IO, File and Dir. cgo builds load them through
-// gem/rb (bytecode from precompiled.orb), pure builds their .mrb copies.
+// The Ruby halves of IO, File and Dir, loaded through gem/rb (bytecode from
+// precompiled.orb).
 
 //go:embed io_rw.rb
 var ioRwRb string

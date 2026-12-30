@@ -95,7 +95,7 @@ func TestJSONNestingAndAllowNaN(t *testing.T) {
 		# Deep JSON parse nesting
 		raised3 = false
 		begin
-			JSON.parse("[[[]]]", max_nesting: 2)
+			JSON.parse("[[[1]]]", max_nesting: 2)
 		rescue JSON::NestingError
 			raised3 = true
 		end

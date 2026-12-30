@@ -15,7 +15,7 @@ class Date
   ABBR_MONTHNAMES = [nil, "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map { |s| s&.freeze }.freeze
   DAYNAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map(&:freeze).freeze
   ABBR_DAYNAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(&:freeze).freeze
-  VERSION = "3.4.1"
+  VERSION = "3.7.1"
 
   # -- helpers ---------------------------------------------------------------
 
@@ -181,12 +181,41 @@ class Date
     __strptime(__str(str), fmt)
   end
 
-  def self._iso8601(str, limit: 128) = str.nil? ? {} : __iso8601(__str(str))
-  def self._rfc3339(str, limit: 128) = str.nil? ? {} : __rfc3339(__str(str))
-  def self._xmlschema(str, limit: 128) = str.nil? ? {} : __xmlschema(__str(str))
-  def self._rfc2822(str, limit: 128) = str.nil? ? {} : __rfc2822(__str(str))
-  def self._httpdate(str, limit: 128) = str.nil? ? {} : __httpdate(__str(str))
-  def self._jisx0301(str, limit: 128) = _iso8601(str)
+  def self.__limited(str, limit)
+    str = __str(str)
+    raise ArgumentError, "string length (#{str.size}) exceeds the limit #{limit}" if limit && str.size > limit
+    str
+  end
+  private_class_method :__limited
+
+  def self._iso8601(str, limit: 128) = str.nil? ? {} : __iso8601(__limited(str, limit))
+  def self._rfc3339(str, limit: 128) = str.nil? ? {} : __rfc3339(__limited(str, limit))
+  def self._xmlschema(str, limit: 128) = str.nil? ? {} : __xmlschema(__limited(str, limit))
+  def self._rfc2822(str, limit: 128) = str.nil? ? {} : __rfc2822(__limited(str, limit))
+  def self._httpdate(str, limit: 128) = str.nil? ? {} : __httpdate(__limited(str, limit))
+
+  # the first year of each era, less one
+  JISX0301_ERAS = { "M" => 1867, "T" => 1911, "S" => 1925, "H" => 1988, "R" => 2018 }.freeze
+  private_constant :JISX0301_ERAS
+
+  def self._jisx0301(str, limit: 128)
+    return {} if str.nil?
+    str = __limited(str, limit)
+    m = /\A\s*([mtshr])?(\d{2})\.(\d{2})\.(\d{2})(?:T(?:(\d{2}):(\d{2})(?::(\d{2})(?:[,.](\d*))?)?(Z|[-+]\d{2}(?::?\d{2})?)?)?)?\s*\z/i.match(str)
+    return _iso8601(str, limit: limit) unless m
+    h = { year: m[2].to_i + JISX0301_ERAS[(m[1] || "H").upcase], mon: m[3].to_i, mday: m[4].to_i }
+    if m[5]
+      h[:hour] = m[5].to_i
+      h[:min] = m[6].to_i
+      h[:sec] = m[7].to_i if m[7]
+    end
+    h[:sec_fraction] = Rational(m[8].to_i, 10**m[8].size) if m[8]
+    if m[9]
+      h[:zone] = m[9]
+      h[:offset] = _parse("00:00#{m[9]}")[:offset]
+    end
+    h
+  end
   class << self
     alias _rfc822 _rfc2822
   end
@@ -291,7 +320,7 @@ class Date
 
   %i[iso8601 rfc3339 xmlschema rfc2822 httpdate jisx0301].each do |name|
     define_singleton_method(name) do |str = nil, sg = ITALY, limit: 128|
-      h = __send__("_#{name}", str)
+      h = __send__("_#{name}", str, limit: limit)
       __from_hash(h, __sg(sg))
     end
   end
@@ -723,7 +752,7 @@ class DateTime < Date
 
   %i[iso8601 rfc3339 xmlschema rfc2822 httpdate jisx0301].each do |name|
     define_singleton_method(name) do |str = nil, sg = ITALY, limit: 128|
-      Date.__from_hash(__send__("_#{name}", str), __sg(sg), self)
+      Date.__from_hash(__send__("_#{name}", str, limit: limit), __sg(sg), self)
     end
   end
 

@@ -1,6 +1,9 @@
 package mrbre
 
-import "sort"
+import (
+	"sort"
+	"unicode/utf8"
+)
 
 func graphemeProperties(cp uint32) uint8 {
 	if cp < 128 {
@@ -96,4 +99,22 @@ func graphemeEnd(s string, start int, p *Pattern, poll *matchPoll) (int, error) 
 		end += width
 	}
 	return end, nil
+}
+
+// GraphemeLen is the size of the extended grapheme cluster UTF-8 text b, which
+// isn't empty, starts with.
+func GraphemeLen(b []byte) int {
+	r, end := utf8.DecodeRune(b)
+	var state graphemeState
+	state.accept(graphemeProperties(uint32(r)))
+	for end < len(b) {
+		r, width := utf8.DecodeRune(b[end:])
+		props := graphemeProperties(uint32(r))
+		if !state.joins(props) {
+			break
+		}
+		state.accept(props)
+		end += width
+	}
+	return end
 }

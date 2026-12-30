@@ -502,12 +502,12 @@ ArgumentError: wrong number of arguments (given 1, expected 2)
 [nil, true, false]
 [nil, true, false]
 [5, true, false]
-[5, true, false]
-[nil, true, true]
 [nil, true, false]
-[{"a" => 1, "a" => 2, c: 3}, 3]
-[2, {"a" => 1, "a" => 2, b: 1}]
-[true, false, false]
+[nil, true, false]
+[nil, true, false]
+[{"a" => 2, c: 3}, 2]
+[1, {"a" => 2, b: 1}]
+[false, false, false]
 [5, true, false]
 [5, true, false]
 {a: 1}
@@ -6861,12 +6861,19 @@ func TestExpectationsMatchMRI(t *testing.T) {
 	ruby := os.Getenv("RUBY")
 	if ruby == "" {
 		home, _ := os.UserHomeDir()
-		ruby = filepath.Join(home, ".local/share/mise/installs/ruby/4.1.0-preview1/bin/ruby")
+		ruby = filepath.Join(home, ".local/share/mise/installs/ruby/4.1/bin/ruby")
 	}
 	if _, err := os.Stat(ruby); err != nil {
 		t.Skipf("MRI 4.1 not found at %s (set RUBY)", ruby)
 	}
+	ours := map[string]bool{
+		"interpolated-string-source-encoding": true, // calls a function of oruby's own
+		"vcall-and-super-self":                true, // MRI names a module's super by the class after it
+	}
 	for _, tc := range runTests {
+		if ours[tc.name] {
+			continue
+		}
 		out, err := exec.Command(ruby, "-e", tc.src).CombinedOutput()
 		if err != nil || string(out) != tc.want {
 			t.Errorf("%s: MRI says (%v):\n%s\nwant:\n%s", tc.name, err, out, tc.want)

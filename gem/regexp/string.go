@@ -129,11 +129,23 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	// self's encoding, for the pieces (UTF-8 strings need nothing)
 	var enc rt.MrbValue
 	isUTF8 := true
-	if rt.StrBinary(self) {
+	if rt.StrEncoded(self) {
 		if e, err := rt.Funcall(mrb, self, "encoding"); err == nil {
 			enc, isUTF8 = e, false
 		}
 	}
+	charEnc := ""
+	if !isUTF8 {
+		charEnc = regexpSubjectEncoding(mrb, self)
+	}
+	unit := 0 // the least a character takes in UTF-16 and UTF-32
+	switch {
+	case strings.HasPrefix(charEnc, "UTF-16"):
+		unit = 2
+	case strings.HasPrefix(charEnc, "UTF-32"):
+		unit = 4
+	}
+	legacy := unit > 0 || legacyRegexpEncoding(charEnc) // characters of more than a byte
 	s := rstr(self)
 	withBlock := !block.IsNil()
 	result := mrb.AryNew()
@@ -196,7 +208,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	brokenErr := func() rt.MrbValue {
 		name := "UTF-8"
 		if !isUTF8 {
-			name = mrb.String(enc.Value())
+			name = encName(mrb, enc.Value())
 		}
 		return mrb.EArgumentError().Raise("invalid byte sequence in " + name)
 	}
@@ -208,6 +220,16 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return err != nil || v.Bool()
 	}
 	charLen := func(i int) int {
+		if unit > 0 {
+			n := unit
+			if lead := i + strings.IndexByte("BL", charEnc[len(charEnc)-2]); unit == 2 && lead < len(s) && s[lead]&0xfc == 0xd8 {
+				n = 4 // a surrogate pair
+			}
+			return min(n, len(s)-i)
+		}
+		if legacy {
+			return encodedWidth(s[i:], charEnc)
+		}
 		if !isUTF8 {
 			return 1
 		}
@@ -316,13 +338,22 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if pv := pattern; !valid(pv, isUTF8) || (isUTF8 && !utf8.ValidString(spat)) {
 			return brokenErr()
 		}
-		p := 0
+		p, char := 0, 0
 		for p < len(s) {
 			k := strings.Index(s[p:], spat)
 			if k < 0 {
 				break
 			}
 			at := p + k
+			if legacy {
+				for char < at {
+					char += charLen(char)
+				}
+				if char > at {
+					p = char
+					continue
+				}
+			}
 			// a match inside a character does not count
 			if isUTF8 && at < len(s) && !utf8.RuneStart(s[at]) {
 				p = at + 1
@@ -367,11 +398,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 					if start == len(s) {
 						start++
 					} else {
-						if legacyRegexpEncoding(enc) {
-							start += encodedWidth(s[start:], enc)
-						} else {
-							start += charLen(start)
-						}
+						start += charLen(start)
 					}
 					lastNull = true
 					continue

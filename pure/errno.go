@@ -16,10 +16,7 @@ import (
 
 // errnoClasses are the Errno classes pure defines, by code. EWOULDBLOCK is
 // EAGAIN, as in MRI where the two codes are equal.
-var errnoClasses = []struct {
-	name string
-	code syscall.Errno
-}{
+var errnoClasses = append([]errnoClass{
 	{"EPERM", syscall.EPERM}, {"ENOENT", syscall.ENOENT}, {"ESRCH", syscall.ESRCH},
 	{"EINTR", syscall.EINTR}, {"EIO", syscall.EIO}, {"ENXIO", syscall.ENXIO},
 	{"E2BIG", syscall.E2BIG}, {"ENOEXEC", syscall.ENOEXEC}, {"EBADF", syscall.EBADF},
@@ -44,7 +41,23 @@ var errnoClasses = []struct {
 	{"ETIMEDOUT", syscall.ETIMEDOUT}, {"ECONNREFUSED", syscall.ECONNREFUSED},
 	{"EHOSTDOWN", syscall.EHOSTDOWN}, {"EHOSTUNREACH", syscall.EHOSTUNREACH},
 	{"ECANCELED", syscall.ECANCELED},
+}, platformErrnos()...)
+
+type errnoClass struct {
+	name string
+	code syscall.Errno
 }
+
+// errnoForeign are the names of error.c's known_errors.def a platform can
+// lack. MRI makes them Errno::NOERROR there, or the class of the same code.
+const errnoForeign = "EADV EAUTH EBADARCH EBADE EBADEXEC EBADFD EBADMACHO EBADMSG EBADR EBADRPC EBADRQC EBADSLT " +
+	"EBFONT ECAPMODE ECHRNG ECOMM EDEADLOCK EDEVERR EDOOFUS EDOTDOT EDQUOT EFTYPE EHWPOISON EIDRM EILSEQ " +
+	"EIPSEC EISNAM EKEYEXPIRED EKEYREJECTED EKEYREVOKED EL2HLT EL2NSYNC EL3HLT EL3RST ELAST ELIBACC ELIBBAD " +
+	"ELIBEXEC ELIBMAX ELIBSCN ELNRNG EMEDIUMTYPE EMULTIHOP ENAVAIL ENEEDAUTH ENOANO ENOATTR ENOCSI ENODATA " +
+	"ENOKEY ENOLINK ENOMEDIUM ENOMSG ENONET ENOPKG ENOPOLICY ENOSR ENOSTR ENOTBLK ENOTCAPABLE ENOTNAM " +
+	"ENOTRECOVERABLE ENOTSUP ENOTUNIQ EOVERFLOW EOWNERDEAD EPFNOSUPPORT EPROCLIM EPROCUNAVAIL EPROGMISMATCH " +
+	"EPROGUNAVAIL EPROTO EPWROFF EQFULL EREMCHG EREMOTE EREMOTEIO ERESTART ERFKILL ERPCMISMATCH ESHLIBVERS " +
+	"ESHUTDOWN ESOCKTNOSUPPORT ESRMNT ESTALE ESTRPIPE ETIME ETOOMANYREFS ETXTBSY EUCLEAN EUNATCH EUSERS EXFULL"
 
 // errnoNames are the Errno class names by code (SysFail).
 var errnoNames = func() map[syscall.Errno]string {
@@ -61,6 +74,9 @@ var errnoNames = func() map[syscall.Errno]string {
 func strerror(code int64) string {
 	if s, ok := osStrerror(code); ok {
 		return s
+	}
+	if code == 107 && runtime.GOOS == "darwin" {
+		return "Capabilities insufficient" // newer than Go's list
 	}
 	if code > 0 && code < 1<<16 {
 		if s := syscall.Errno(code).Error(); !strings.HasPrefix(s, "errno ") {
@@ -85,7 +101,17 @@ func (mrb *MrbState) initErrno() {
 		byCode[int64(e.code)] = c
 	}
 	mrb.ConstSet(errnoMod, mrb.Intern("EWOULDBLOCK"), byCode[int64(syscall.EAGAIN)].Value())
-	mrb.ConstSet(mrb.DefineClassUnder(errnoMod, "NOERROR", sce), errnoSym, IntValue(0))
+	noError := mrb.DefineClassUnder(errnoMod, "NOERROR", sce)
+	mrb.ConstSet(noError, errnoSym, IntValue(0))
+	for name := range strings.FieldsSeq(errnoForeign) {
+		if id := mrb.Intern(name); mrb.constGetOpt(errnoMod, id).IsUndef() {
+			c := noError
+			if known := byCode[int64(errnoAliases[name])]; known != nil {
+				c = known
+			}
+			mrb.ConstSet(errnoMod, id, c.Value())
+		}
+	}
 
 	toErrno := func(v Value) (int64, error) {
 		switch {
@@ -157,7 +183,7 @@ func (mrb *MrbState) initErrno() {
 		} else {
 			b.WriteString("unknown error")
 		}
-		if !fn.IsNil() {
+		if !fn.IsNil() && !m.IsNil() {
 			s, err := mrb.Funcall(fn, "to_s")
 			if err != nil {
 				return mrb.RaiseError(err)

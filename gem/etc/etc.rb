@@ -1,5 +1,5 @@
 module Etc
-  VERSION = "1.4.5"
+  VERSION = "1.5.1"
 
   Passwd = Struct.new(:name, :passwd, :uid, :gid, :gecos, :dir, :shell, :change, :uclass, :expire)
   Group = Struct.new(:name, :passwd, :gid, :mem)

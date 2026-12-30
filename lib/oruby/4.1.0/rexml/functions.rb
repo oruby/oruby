@@ -1,4 +1,7 @@
 # frozen_string_literal: false
+
+require 'set'
+
 module REXML
   # If you add a method, keep in mind two things:
   # (1) the first argument will always be a list of nodes from which to
@@ -7,97 +10,92 @@ module REXML
   # (2) all method calls from XML will have "-" replaced with "_".
   # Therefore, in XML, "local-name()" is identical (and actually becomes)
   # "local_name()"
-  module Functions
-    @@available_functions = {}
-    @@context = nil
-    @@namespace_context = {}
-    @@variables = {}
-
-    INTERNAL_METHODS = [
-      :namespace_context,
-      :namespace_context=,
-      :variables,
-      :variables=,
-      :context=,
-      :get_namespace,
-      :send,
-    ]
-    class << self
-      def singleton_method_added(name)
-        unless INTERNAL_METHODS.include?(name)
-          @@available_functions[name] = true
-        end
-      end
+  class FunctionsClass # :nodoc:
+    def initialize
+      @context = nil
+      @node_indexes = nil
     end
 
-    def Functions::namespace_context=(x) ; @@namespace_context=x ; end
-    def Functions::variables=(x) ; @@variables=x ; end
-    def Functions::namespace_context ; @@namespace_context ; end
-    def Functions::variables ; @@variables ; end
+    AVAILABLE_FUNCTIONS = %w[
+      boolean
+      ceiling
+      concat
+      contains
+      count
+      false
+      floor
+      id
+      lang
+      last
+      local-name
+      name
+      namespace-uri
+      normalize-space
+      not
+      number
+      position
+      round
+      starts-with
+      string
+      string-length
+      substring
+      substring-after
+      substring-before
+      sum
+      translate
+      true
+    ].to_set.freeze
 
-    def Functions::context=(value); @@context = value; end
+    def context=(value); @context = value; end
 
-    def Functions::text( )
-      if @@context[:node].node_type == :element
-        @@context[:node].find_all{|n| n.node_type == :text}.collect{|n| n.value}
-      elsif @@context[:node].node_type == :text
-        @@context[:node].value
-      else
-        false
-      end
-    end
+    # The evaluation's shared index cache, set by XPathParser so that sorting
+    # here does not re-index the same children for every call.  It is
+    # nil for the shared Functions instance, which is reachable without going
+    # through XPathParser; sort then caches for one call only.
+    def node_indexes=(value); @node_indexes = value; end
 
     # Returns the last node of the given list of nodes.
-    def Functions::last( )
-      @@context[:size]
+    def last( )
+      @context[:size]
     end
 
-    def Functions::position( )
-      @@context[:index]
+    def position( )
+      @context[:position]
     end
 
     # Returns the size of the given list of nodes.
-    def Functions::count( node_set )
+    def count( node_set )
       node_set.size
     end
 
     # Since REXML is non-validating, this method is not implemented as it
     # requires a DTD
-    def Functions::id( object )
+    def id( object )
+      []
     end
 
-    def Functions::local_name(node_set=nil)
-      get_namespace(node_set) do |node|
-        return node.local_name
-      end
-      ""
+    def local_name(node_set=nil)
+      target_named_node(node_set)&.local_name || ""
     end
 
-    def Functions::namespace_uri( node_set=nil )
-      get_namespace( node_set ) {|node| node.namespace}
+    def namespace_uri( node_set=nil )
+      target_named_node(node_set)&.namespace || ""
     end
 
-    def Functions::name( node_set=nil )
-      get_namespace( node_set ) do |node|
-        node.expanded_name
-      end
+    def name( node_set=nil )
+      target_named_node(node_set)&.expanded_name || ""
     end
 
     # Helper method.
-    def Functions::get_namespace( node_set = nil )
-      if node_set == nil
-        yield @@context[:node] if @@context[:node].respond_to?(:namespace)
-      else
-        if node_set.respond_to? :each
-          result = []
-          node_set.each do |node|
-            result << yield(node) if node.respond_to?(:namespace)
-          end
-          result
-        elsif node_set.respond_to? :namespace
-          yield node_set
+    def target_named_node(node_set = nil)
+      node =
+        case node_set
+        when nil
+          @context[:node]
+        when Array
+          XPathParser.sort(node_set, @node_indexes).first
         end
-      end
+      node if node.respond_to?(:namespace)
     end
 
     # A node-set is converted to a string by returning the string-value of the
@@ -135,10 +133,10 @@ module REXML
     #
     # An object of a type other than the four basic types is converted to a
     # string in a way that is dependent on that type.
-    def Functions::string( object=@@context[:node] )
+    def string( object=@context[:node] )
       if object.respond_to?(:node_type)
         case object.node_type
-        when :attribute
+        when :attribute, :text
           object.value
         when :element
           string_value(object)
@@ -152,16 +150,26 @@ module REXML
       else
         case object
         when Array
-          string(object[0])
+          string(XPathParser.sort(object, @node_indexes).first)
         when Float
           if object.nan?
             "NaN"
+          elsif object.infinite?
+            object > 0 ? "Infinity" : "-Infinity"
           else
             integer = object.to_i
             if object == integer
               "%d" % integer
             else
-              object.to_s
+              str = object.to_s
+              if str.include?("e-")
+                sign = str.start_with?("-") ? "-" : ""
+                mantissa, exp = str.delete_prefix("-").split("e-", 2)
+                digits = mantissa.delete(".").sub(/0+\z/, "")
+                "#{sign}0.#{'0' * (exp.to_i - 1)}#{digits}"
+              else
+                str
+              end
             end
           end
         else
@@ -175,11 +183,11 @@ module REXML
     # of each of the children of the node in the
     # node-set that is first in document order.
     # If the node-set is empty, an empty string is returned.
-    def Functions::string_value( o )
+    def string_value( o )
       rv = ""
       o.children.each { |e|
         if e.node_type == :text
-          rv << e.to_s
+          rv << e.value
         elsif e.node_type == :element
           rv << string_value( e )
         end
@@ -187,7 +195,7 @@ module REXML
       rv
     end
 
-    def Functions::concat( *objects )
+    def concat( *objects )
       concatenated = ""
       objects.each do |object|
         concatenated << string(object)
@@ -196,17 +204,17 @@ module REXML
     end
 
     # Fixed by Mike Stok
-    def Functions::starts_with( string, test )
+    def starts_with( string, test )
       string(string).index(string(test)) == 0
     end
 
     # Fixed by Mike Stok
-    def Functions::contains( string, test )
+    def contains( string, test )
       string(string).include?(string(test))
     end
 
     # Kouhei fixed this
-    def Functions::substring_before( string, test )
+    def substring_before( string, test )
       ruby_string = string(string)
       ruby_index = ruby_string.index(string(test))
       if ruby_index.nil?
@@ -217,62 +225,52 @@ module REXML
     end
 
     # Kouhei fixed this too
-    def Functions::substring_after( string, test )
+    def substring_after( string, test )
       ruby_string = string(string)
-      return $1 if ruby_string =~ /#{test}(.*)/
-      ""
+      ruby_test = string(test)
+      ruby_index = ruby_string.index(ruby_test)
+      if ruby_index.nil?
+        ""
+      else
+        ruby_string[(ruby_index + ruby_test.length)..-1]
+      end
     end
 
     # Take equal portions of Mike Stok and Sean Russell; mix
     # vigorously, and pour into a tall, chilled glass.  Serves 10,000.
-    def Functions::substring( string, start, length=nil )
+    def substring( string, start, length=nil )
       ruby_string = string(string)
-      ruby_length = if length.nil?
-                      ruby_string.length.to_f
-                    else
-                      number(length)
-                    end
-      ruby_start = number(start)
+      # The returned substring contains each character whose position p
+      # satisfies: round(start) <= p < round(start) + round(length)
+      first = round(start)
+      last = if length.nil?
+               Float::INFINITY
+             else
+               first + round(length)
+             end
+      # This is also false when first or last is NaN.
+      return '' unless first < last
 
-      # Handle the special cases
-      return '' if (
-        ruby_length.nan? or
-        ruby_start.nan? or
-        ruby_start.infinite?
-      )
-
-      infinite_length = ruby_length.infinite? == 1
-      ruby_length = ruby_string.length if infinite_length
-
-      # Now, get the bounds.  The XPath bounds are 1..length; the ruby bounds
-      # are 0..length.  Therefore, we have to offset the bounds by one.
-      ruby_start = round(ruby_start) - 1
-      ruby_length = round(ruby_length)
-
-      if ruby_start < 0
-       ruby_length += ruby_start unless infinite_length
-       ruby_start = 0
-      end
-      return '' if ruby_length <= 0
-      ruby_string[ruby_start,ruby_length]
-    end
-
-    # UNTESTED
-    def Functions::string_length( string )
-      string(string).length
-    end
-
-    def Functions::normalize_space( string=nil )
-      string = string(@@context[:node]) if string.nil?
-      if string.kind_of? Array
-        string.collect{|x| x.to_s.strip.gsub(/\s+/um, ' ') if x}
+      ruby_start = first < 1 ? 0 : first - 1
+      if last > ruby_string.length
+        ruby_string[ruby_start..-1] || ''
+      elsif last - 1 > ruby_start
+        ruby_string[ruby_start...(last - 1)]
       else
-        string.to_s.strip.gsub(/\s+/um, ' ')
+        ''
       end
+    end
+
+    def string_length( object=@context[:node] )
+      string(object).length
+    end
+
+    def normalize_space( object=@context[:node] )
+      string(object).strip.gsub(/\s+/um, ' ')
     end
 
     # This is entirely Mike Stok's beast
-    def Functions::translate( string, tr1, tr2 )
+    def translate( string, tr1, tr2 )
       from = string(tr1)
       to = string(tr2)
 
@@ -314,7 +312,7 @@ module REXML
       end
     end
 
-    def Functions::boolean(object=@@context[:node])
+    def boolean(object=@context[:node])
       case object
       when true, false
         object
@@ -334,24 +332,25 @@ module REXML
     end
 
     # UNTESTED
-    def Functions::not( object )
+    def not( object )
       not boolean( object )
     end
 
     # UNTESTED
-    def Functions::true( )
+    def true( )
       true
     end
 
     # UNTESTED
-    def Functions::false(  )
+    def false(  )
       false
     end
 
     # UNTESTED
-    def Functions::lang( language )
+    def lang( language )
       lang = false
-      node = @@context[:node]
+      node = @context[:node]
+      node = node.element if node&.node_type == :attribute
       attr = nil
       until node.nil?
         if node.node_type == :element
@@ -367,8 +366,10 @@ module REXML
       lang
     end
 
-    def Functions::compare_language lang1, lang2
-      lang2.downcase.index(lang1.downcase) == 0
+    def compare_language lang1, lang2
+      lang1 = lang1.downcase
+      lang2 = lang2.downcase
+      lang2 == lang1 or lang2.start_with?("#{lang1}-")
     end
 
     # a string that consists of optional whitespace followed by an optional
@@ -384,7 +385,7 @@ module REXML
     #
     # an object of a type other than the four basic types is converted to a
     # number in a way that is dependent on that type
-    def Functions::number(object=@@context[:node])
+    def number(object=@context[:node])
       case object
       when true
         Float(1)
@@ -405,42 +406,59 @@ module REXML
       end
     end
 
-    def Functions::sum( nodes )
+    def sum( nodes )
       nodes = [nodes] unless nodes.kind_of? Array
       nodes.inject(0) { |r,n| r + number(string(n)) }
     end
 
-    def Functions::floor( number )
-      number(number).floor
-    end
-
-    def Functions::ceiling( number )
-      number(number).ceil
-    end
-
-    def Functions::round( number )
+    def floor( number )
       number = number(number)
       begin
-        neg = number.negative?
-        number = number.abs.round
-        neg ? -number : number
+        number.floor
       rescue FloatDomainError
         number
       end
     end
 
-    def Functions::processing_instruction( node )
-      node.node_type == :processing_instruction
-    end
-
-    def Functions::send(name, *args)
-      if @@available_functions[name.to_sym]
-        super
-      else
-        # TODO: Maybe, this is not XPath spec behavior.
-        # This behavior must be reconsidered.
-        XPath.match(@@context[:node], name.to_s)
+    def ceiling( number )
+      number = number(number)
+      begin
+        number.ceil
+      rescue FloatDomainError
+        number
       end
     end
+
+    def round( number )
+      number = number(number)
+      return number if number.nan? or number.infinite?
+      # If there are two integers closest to the number, the one that is
+      # closest to positive infinity is returned. If the number is less than
+      # zero but greater than or equal to -0.5, negative zero is returned.
+      return -0.0 if number < 0 and number >= -0.5
+      rounded = number.floor
+      rounded += 1 if number - rounded >= 0.5
+      rounded
+    end
+
+    def call(name, args:, fallback: nil)
+      name = name.to_s
+      if AVAILABLE_FUNCTIONS.include?(name)
+        __send__(name.tr('-', '_'), *args)
+      elsif fallback.nil?
+        raise ArgumentError, "Unknown XPath function: #{name}"
+      else
+        fallback
+      end
+    end
+
+    # For compatibility. Use `call` instead.
+    def send(name, *args)
+      call(name.to_s.tr('_', '-'), args: args, fallback: [])
+    end
   end
+
+  # Using this singleton instance may cause thread-safety issues.
+  # Consider instantiating your own FunctionsClass object.
+  Functions = FunctionsClass.new # :nodoc:
 end

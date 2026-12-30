@@ -2,7 +2,7 @@
 # Go's math/big: what ext/bigdecimal/bigdecimal.c defines. The library's
 # Ruby (lib/, upstream's unchanged) adds power, sqrt, BigMath and to_d.
 class BigDecimal
-  VERSION = "4.1.3"
+  VERSION = "4.1.4"
   BASE = 1_000_000_000
 
   EXCEPTION_ALL = 0xff
@@ -425,7 +425,7 @@ class BigDecimal
         end
     to_int = mode.nil? && half.nil? && (n.nil? || n.to_int <= 0)
     if to_int
-      raise FloatDomainError, "Computation results to 'NaN'(Not a Number)" if nan?
+      raise FloatDomainError, "Computation results in 'NaN' (Not a Number)" if nan?
       raise FloatDomainError, "Computation results to 'Infinity'" if infinite?
       return __round(n.nil? ? 0 : n.to_int, m).to_i
     end
@@ -544,13 +544,13 @@ class BigDecimal
   end
 
   def to_i
-    raise FloatDomainError, nan? ? "NaN" : (infinite? > 0 ? "Infinity" : "-Infinity") unless finite?
+    raise FloatDomainError, nan? ? "Computation results in 'NaN' (Not a Number)" : "Computation results in '#{infinite? > 0 ? "" : "-"}Infinity'" unless finite?
     __int_str.to_i
   end
   alias to_int to_i
 
   def to_r
-    raise FloatDomainError, nan? ? "NaN" : (infinite? > 0 ? "Infinity" : "-Infinity") unless finite?
+    raise FloatDomainError, nan? ? "Computation results in 'NaN' (Not a Number)" : "Computation results in '#{infinite? > 0 ? "" : "-"}Infinity'" unless finite?
     n, d = __rational
     Rational(n.to_i, d.to_i)
   end

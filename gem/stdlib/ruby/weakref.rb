@@ -1,7 +1,7 @@
 require "delegate"
 
 class WeakRef < Delegator
-  VERSION = "0.1.3"
+  VERSION = "0.1.4"
   REFERENTS = ::ObjectSpace::WeakMap.new
   private_constant :REFERENTS
 

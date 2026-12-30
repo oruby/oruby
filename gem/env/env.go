@@ -2,7 +2,9 @@ package env
 
 import (
 	_ "embed"
+	"errors"
 	"strings"
+	"syscall"
 
 	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/rt"
@@ -86,17 +88,42 @@ func envClear(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return self
 }
 
+// envString is a name or value as MRI's get_env_ptr takes it: ASCII
+// compatible, without a null byte
+func envString(mrb *rt.MrbState, v rt.Value, what string) (string, error) {
+	if rt.StrEncoded(v) {
+		enc := mrb.Call(v, "encoding")
+		if c := mrb.Call(enc, "ascii_compatible?"); !c.IsNil() && !c.Bool() {
+			return "", rt.EArgumentError("bad environment variable %s: ASCII incompatible encoding: %s", what, mrb.String(mrb.Call(enc, "to_s")))
+		}
+	}
+	s := mrb.String(v)
+	if strings.IndexByte(s, 0) >= 0 {
+		return "", rt.EArgumentError("bad environment variable %s: contains null byte", what)
+	}
+	return s, nil
+}
+
 func envSetKey(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	k, v := mrb.GetArgs2()
 
+	name, err := envString(mrb, k, "name")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
 	if v.IsNil() {
-		envDelete(mrb, self)
+		_ = sysUnsetenv(name)
 		return v
 	}
-
-	name := mrb.String(k)
-
-	err := sysSetenv(name, mrb.String(v))
+	value, err := envString(mrb, v, "value")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	err = sysSetenv(name, value)
+	if errors.Is(err, syscall.EINVAL) {
+		exc := mrb.Call(mrb.ModuleGet("Errno"), "const_get", mrb.Intern("EINVAL"))
+		_, err = rt.Funcall(mrb, self, "raise", exc, mrb.StrNew("setenv("+name+")"))
+	}
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -104,8 +131,11 @@ func envSetKey(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func envGetKey(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	k := mrb.GetArgsFirst()
-	v, exists := sysLookupEnv(mrb.String(k))
+	k, err := envString(mrb, mrb.GetArgsFirst(), "name")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	v, exists := sysLookupEnv(k)
 	if !exists {
 		return mrb.NilValue()
 	}
@@ -113,13 +143,15 @@ func envGetKey(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func envDelete(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	k := mrb.GetArgsFirst()
-	key := mrb.String(k)
+	key, err := envString(mrb, mrb.GetArgsFirst(), "name")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
 	v, exists := sysLookupEnv(key)
 	if !exists {
 		return mrb.NilValue()
 	}
-	err := sysUnsetenv(key)
+	err = sysUnsetenv(key)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

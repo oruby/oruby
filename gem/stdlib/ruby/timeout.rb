@@ -4,7 +4,7 @@
 # it passes, Timeout.__oruby_expire raises in the block at its next
 # instruction, a sleep included, as MRI's timer thread does with Thread#raise.
 module Timeout
-  VERSION = "0.4.3"
+  VERSION = "0.6.1"
 
   # raised in the block when no exception class was given; never rescued by
   # the block's own `rescue => e`, turned into Timeout::Error outside it

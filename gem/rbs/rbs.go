@@ -1,7 +1,7 @@
 // Package rbs compiles the C extension of the rbs gem (rbs_extension: its
 // parser, which is plain C, and the bridge to Ruby objects) into oruby
 // through the Ruby C API layer, gem/capi. The sources are those of the
-// vendored gem, lib/oruby/gems/4.1.0/gems/rbs-4.2.0, unchanged; this
+// vendored gem, lib/oruby/gems/4.1.0/gems/rbs-4.4.0, unchanged; this
 // package's .c files include them. `require "rbs_extension"`, which the
 // gem's lib/rbs.rb does, runs Init_rbs_extension.
 //
@@ -11,8 +11,8 @@ package rbs
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/../capi/include -DORUBY_CAPI_STATIC
-#cgo CFLAGS: -I${SRCDIR}/../../lib/oruby/gems/4.1.0/gems/rbs-4.2.0/include
-#cgo CFLAGS: -I${SRCDIR}/../../lib/oruby/gems/4.1.0/gems/rbs-4.2.0/ext/rbs_extension
+#cgo CFLAGS: -I${SRCDIR}/../../lib/oruby/gems/4.1.0/gems/rbs-4.4.0/include
+#cgo CFLAGS: -I${SRCDIR}/../../lib/oruby/gems/4.1.0/gems/rbs-4.4.0/ext/rbs_extension
 #cgo CFLAGS: -std=gnu99 -DNDEBUG -Wno-unused-parameter
 void Init_rbs_extension(void);
 */

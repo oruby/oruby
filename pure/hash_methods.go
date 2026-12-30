@@ -207,7 +207,31 @@ func (mrb *MrbState) initHash() {
 	}, ArgsAny())
 	mrb.DefineMethodV(hc, "initialize", func(mrb *MrbState, self Value) Value {
 		h := self.hash()
-		a, b := mrb.GetArgs(), mrb.GetArgsBlock()
+		a, b := mrb.positionalArgs(), mrb.GetArgsBlock()
+		if kw := mrb.KeywordArgsValue(); !kw.IsNil() {
+			var unknown []Value
+			for _, k := range hashKeysOf(kw) {
+				if !k.IsSym() || mrb.Name(k.Sym()) != "capacity" {
+					unknown = append(unknown, k)
+					continue
+				}
+				// only checked: a Hash grows as it fills
+				v, _ := kw.hash().get(mrb, k)
+				if _, err := mrb.convertType(v, MrbTTInteger, "Integer", "to_int"); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			if len(unknown) > 0 {
+				names := make([]string, len(unknown))
+				for i, k := range unknown {
+					names[i] = mrb.inspectString(k)
+				}
+				return mrb.Raisef(mrb.argumentError, "%s", keywordsMessage("unknown", names))
+			}
+		}
+		if len(a) > 1 {
+			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 0..1)", len(a))
+		}
 		if len(a) > 0 {
 			if b.Type() == MrbTTProc {
 				return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 0)", len(a))
@@ -219,7 +243,7 @@ func (mrb *MrbState) initHash() {
 			mrb.setHashDefProc(h, b.proc())
 		}
 		return self
-	}, ArgsOpt(1))
+	}, ArgsAny())
 	mrb.DefineMethodV(hc, "default", func(mrb *MrbState, self Value) Value {
 		h := self.hash()
 		if args := mrb.GetArgs(); len(args) > 0 && h.defProcID != 0 {

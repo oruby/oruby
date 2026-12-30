@@ -26,6 +26,11 @@ class Gem::Uninstaller
   include Gem::InstallerUninstallerUtils
 
   ##
+  # Raised when the user does not select a valid option at the version prompt.
+
+  class InvalidSelectionError < Gem::InstallError; end
+
+  ##
   # The directory a gem's executables will be installed into
 
   attr_reader :bin_dir
@@ -144,7 +149,7 @@ class Gem::Uninstaller
       elsif index && index >= 0 && index < list.size
         uninstall_gem list[index]
       else
-        say "Error: must enter a number [1-#{list.size + 1}]"
+        raise InvalidSelectionError, "Error: must enter a number [1-#{list.size + 1}]"
       end
     else
       uninstall_gem list.first
@@ -208,11 +213,14 @@ class Gem::Uninstaller
 
     return if executables.empty?
 
+    bin_dir = @bin_dir || Gem.bindir(spec.base_dir)
+    return if bin_dir_missing?(bin_dir)
+
     executables = executables.map {|exec| formatted_program_filename exec }
 
     remove = if @force_executables.nil?
       ask_yes_no("Remove executables:\n" \
-                 "\t#{executables.join ", "}\n\n" \
+                 "\t#{executables.map {|exe_name| printable_executable_name(exe_name) }.join ", "}\n\n" \
                  "in addition to the gem?",
                  true)
     else
@@ -220,12 +228,10 @@ class Gem::Uninstaller
     end
 
     if remove
-      bin_dir = @bin_dir || Gem.bindir(spec.base_dir)
-
       raise Gem::FilePermissionError, bin_dir unless File.writable? bin_dir
 
       executables.each do |exe_name|
-        say "Removing #{exe_name}"
+        say "Removing #{printable_executable_name(exe_name)}"
 
         exe_file = File.join bin_dir, exe_name
 
@@ -399,6 +405,24 @@ class Gem::Uninstaller
   end
 
   private
+
+  # Names installed before Gem::Installer#verify_spec checked them can hold
+  # invalid bytes or line breaks, which clean_text raises on or keeps.
+  def printable_executable_name(name)
+    name = name.dup.force_encoding(Encoding::UTF_8).scrub unless name.valid_encoding?
+    clean_text(name).tr("\r\n", "..")
+  end
+
+  # Only a directory that does not exist is skipped. Any other error, such as
+  # EACCES on a parent directory, is left to the writable check.
+  def bin_dir_missing?(bin_dir)
+    File.stat(bin_dir)
+    false
+  rescue Errno::ENOENT
+    true
+  rescue SystemCallError
+    false
+  end
 
   def rm_r(path, exclusions:)
     FileUtils::Entry_.new(path).postorder_traverse do |ent|

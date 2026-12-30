@@ -395,7 +395,7 @@ func objSendVis(mrb *MrbState, self Value, public bool) Value {
 		usedScratch = true
 		if ci.kw {
 			k := mrb.c.stack[ci.base+mrb.kwIndex(ci)]
-			if k.Type() == MrbTTHash && k.hash().size() > 0 {
+			if kwPassed(k) {
 				kw = k
 			}
 		}

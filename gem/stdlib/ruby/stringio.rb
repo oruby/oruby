@@ -2,7 +2,7 @@
 class StringIO
   include Enumerable
 
-  VERSION = "3.1.2"
+  VERSION = "3.2.3"
   MAX_LENGTH = 0x7fffffffffffffff
 
   module GenericReadable; end
@@ -544,8 +544,11 @@ class StringIO
       while (line = __next_line(chomp, nil))
         yield line
       end
-      return self if line.nil?
-      while (s = @string) && @encoding.nil?
+      if line.nil?
+        __check_readable # closed by the block
+        return self
+      end
+      while @readable && (s = @string) && @encoding.nil?
         pos = @pos
         size = s.bytesize
         break if pos >= size
@@ -567,6 +570,7 @@ class StringIO
         @lineno += 1
         yield s.byteslice(pos, len)
       end
+      __check_readable
       return self if !(s = @string) || @pos >= s.bytesize
     end
     __check_readable
@@ -576,6 +580,7 @@ class StringIO
     while (line = __getline(sep, limit, chomp))
       @lineno += 1
       yield line
+      __check_readable
     end
     self
   end
@@ -836,7 +841,8 @@ class StringIO
   end
 
   # The bytes of the character at pos, whose first is b; 1 when it is not
-  # valid (too long a form, a surrogate, past U+10FFFF, cut off).
+  # valid (too long a form, a surrogate, past U+10FFFF). One the String's end
+  # cuts off is the bytes there are.
   def __utf8_len(s, pos, b, size)
     if b < 0xc2 || b > 0xf4
       1
@@ -844,11 +850,14 @@ class StringIO
       pos + 2 <= size && (s.getbyte(pos + 1) & 0xc0) == 0x80 ? 2 : 1
     else
       n = b < 0xf0 ? 3 : 4
-      return 1 if pos + n > size
+      left = size - pos
+      return 1 if left == 1
       b1 = s.getbyte(pos + 1)
       return 1 if b1 < (b == 0xe0 ? 0xa0 : b == 0xf0 ? 0x90 : 0x80) || b1 > (b == 0xed ? 0x9f : b == 0xf4 ? 0x8f : 0xbf)
-      return 1 if (s.getbyte(pos + 2) & 0xc0) != 0x80 || n == 4 && (s.getbyte(pos + 3) & 0xc0) != 0x80
-      n
+      return 2 if left == 2
+      return 1 if (s.getbyte(pos + 2) & 0xc0) != 0x80
+      return left < n ? 3 : n if n == 3 || left == 3
+      (s.getbyte(pos + 3) & 0xc0) == 0x80 ? 4 : 1
     end
   end
 
@@ -1017,6 +1026,14 @@ class StringIO
             else
               s.b.byteindex(sep.b, start)
             end
+      if idx && n > 1 && !enc.ascii_compatible?
+        # UTF-16 and UTF-32: a separator is whole characters from start
+        bytes = s.b
+        while idx && (idx - start) % n != 0
+          idx = bytes.byteindex(sep.b, idx + 1)
+          idx = nil if idx && idx + n > stop
+        end
+      end
       if idx
         stop = idx + n
         if chomp
@@ -1043,36 +1060,27 @@ class StringIO
     start > size ? size : start
   end
 
-  # gets(""): the limit counts the newlines skipped before the paragraph, an
-  # empty line may be "\r\n", and a last paragraph without an empty line after
-  # it keeps its newline (chomp). Port of: stringio.c (strio_getline).
+  # gets(""): newlines before the paragraph are skipped, all of those after it
+  # too, and only the text counts for the limit. Port of: stringio.c
+  # (strio_getline).
   def __getparagraph(limit, chomp)
     str = @string
-    stop = limit ? __limit_end(@pos, limit) : str.bytesize
+    size = str.bytesize
     start = @pos
-    start += 1 while start < stop && str.getbyte(start) == 10
-    return nil if start >= stop
-    last = nil # where the text of the paragraph ends
-    bytes = str.b
-    pos = start
-    while (nl = bytes.index("\n", pos)) && nl < stop
-      pos = nl + 1
-      while pos < stop
-        if str.getbyte(pos) == 10
-          pos += 1
-        elsif str.getbyte(pos) == 13 && pos + 1 < stop && str.getbyte(pos + 1) == 10
-          pos += 2
-        else
-          break
-        end
-        last ||= nl > start && str.getbyte(nl - 1) == 13 ? nl - 1 : nl
-      end
-      if last
-        stop = pos
-        break
-      end
+    start += 1 while start < size && str.getbyte(start) == 10
+    if start >= size
+      @pos = start
+      return nil
     end
-    line = str.byteslice(start, (chomp && last || stop) - start)
+    stop = limit ? __limit_end(start, limit) : size
+    cut = 0
+    idx = (limit ? str.byteslice(start, stop - start) : str).b.byteindex("\n\n", limit ? 0 : start)
+    if idx
+      stop = (limit ? start + idx : idx) + 2
+      cut = 2 if chomp
+    end
+    line = str.byteslice(start, stop - start - cut)
+    stop += 1 while stop < size && str.getbyte(stop) == 10
     @pos = stop
     line.force_encoding(external_encoding) if external_encoding
     line

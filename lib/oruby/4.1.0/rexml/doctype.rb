@@ -1,4 +1,4 @@
-# frozen_string_literal: false
+# frozen_string_literal: true
 require_relative "parent"
 require_relative "parseexception"
 require_relative "namespace"
@@ -27,6 +27,8 @@ module REXML
       if @public_id_literal
         if @public_id_literal.include?("'")
           quote = "\""
+        elsif @public_id_literal.include?("\"")
+          quote = "'"
         else
           quote = @default_quote
         end
@@ -59,7 +61,7 @@ module REXML
       'lt'=>EntityConst::LT,
       'quot'=>EntityConst::QUOT,
       "apos"=>EntityConst::APOS
-    }
+    }.freeze
 
     # name is the name of the doctype
     # external_id is the referenced DTD, if given
@@ -113,23 +115,26 @@ module REXML
     end
 
     def attributes_of element
-      rv = []
-      each do |child|
-        child.each do |key,val|
-          rv << Attribute.new(key,val)
-        end if child.kind_of? AttlistDecl and child.element_name == element
+      raw_attributes = _attlist_mappings[element] || {}
+      raw_attributes.map do |key, value|
+        Attribute.new(key, value)
       end
-      rv
     end
 
     def attribute_of element, attribute
-      att_decl = find do |child|
-        child.kind_of? AttlistDecl and
-        child.element_name == element and
-        child.include? attribute
+      _attlist_mappings[element]&.[](attribute)
+    end
+
+    def _attlist_mappings # :nodoc:
+      mapping = {}
+      grep(AttlistDecl).each do |child|
+        raw_attributes = mapping[child.element_name] ||= {}
+        child.each do |key, val|
+          # First declaration wins
+          raw_attributes[key] = val unless raw_attributes.key? key
+        end
       end
-      return nil unless att_decl
-      att_decl[attribute]
+      mapping
     end
 
     def clone
@@ -153,9 +158,16 @@ module REXML
       output << ' '
       output << @name
       if @external_id
+        if @external_id == "SYSTEM"
+          public_id = nil
+          system_id = @long_name || @uri
+        else
+          public_id = @long_name
+          system_id = @uri
+        end
         reference_writer = ReferenceWriter.new(@external_id,
-                                               @long_name,
-                                               @uri,
+                                               public_id,
+                                               system_id,
                                                context)
         reference_writer.write(output)
       end
@@ -174,13 +186,13 @@ module REXML
       @parent&.context
     end
 
-    def entity( name )
-      @entities[name]&.unnormalized
+    def entity( name, expanding: nil )
+      @entities[name]&.unnormalized(expanding: expanding)
     end
 
     def add child
       super(child)
-      @entities = DEFAULT_ENTITIES.clone if @entities == DEFAULT_ENTITIES
+      @entities = DEFAULT_ENTITIES.dup if @entities == DEFAULT_ENTITIES
       @entities[ child.name ] = child if child.kind_of? Entity
     end
 
@@ -285,7 +297,7 @@ module REXML
 
     def to_s
       context = parent&.context
-      notation = "<!NOTATION #{@name}"
+      notation = +"<!NOTATION #{@name}"
       reference_writer = ReferenceWriter.new(@middle, @public, @system, context)
       reference_writer.write(notation)
       notation << ">"

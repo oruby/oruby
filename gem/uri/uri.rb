@@ -1,5 +1,5 @@
 module URI
-  VERSION = "1.0.3"
+  VERSION = "1.1.4"
 
   class Error < StandardError; end
   class InvalidURIError < Error; end
@@ -25,6 +25,7 @@ module URI
     rescue NoMethodError
       raise InvalidURIError, "bad URI (is not URI?): #{uri.inspect}"
     end
+    raise InvalidURIError, "URI must be ascii only #{uri.dump}" unless uri.ascii_only?
     ary = __split(uri)
     raise InvalidURIError, "bad URI (is not URI?): #{uri.inspect}" unless ary
     ary
@@ -70,7 +71,8 @@ module URI
         encode_www_form_component(k)
       elsif v.respond_to?(:to_ary)
         v.to_ary.map do |w|
-          w.nil? ? encode_www_form_component(k) : "#{encode_www_form_component(k)}=#{encode_www_form_component(w)}"
+          # nothing for nil, as MRI's: "a=1&"
+          "#{encode_www_form_component(k)}=#{encode_www_form_component(w)}" unless w.nil?
         end.join("&")
       else
         "#{encode_www_form_component(k)}=#{encode_www_form_component(v)}"
@@ -200,9 +202,9 @@ module URI
       @parser = parser == DEFAULT_PARSER ? nil : parser
       if arg_check
         self.scheme = scheme
-        self.userinfo = userinfo
         self.hostname = host
         self.port = port
+        self.userinfo = userinfo # host= and port= drop it
         self.path = path
         self.query = query
         self.opaque = opaque
@@ -339,13 +341,13 @@ module URI
         user, password = split_userinfo(user)
       end
       @user = user
-      @password = password if password
+      @password = password
       [@user, @password]
     end
     protected :set_userinfo
 
     def set_user(v)
-      set_userinfo(v, @password)
+      set_userinfo(v, nil)
       v
     end
     protected :set_user
@@ -359,6 +361,7 @@ module URI
     def host=(v)
       check_host(v)
       set_host(v)
+      set_userinfo(nil)
       v
     end
 
@@ -398,6 +401,7 @@ module URI
     def port=(v)
       check_port(v)
       set_port(v)
+      set_userinfo(nil)
       v
     end
 
@@ -588,7 +592,7 @@ module URI
     end
 
     def normalize!
-      set_path("/") if path&.empty? && host
+      set_path("/") if path&.empty?
       set_scheme(scheme.downcase) if scheme && scheme != scheme.downcase
       set_host(host.downcase) if host && host != host.downcase
       self

@@ -111,9 +111,6 @@ func uriSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		if am[6] >= 0 {
 			port, hasPort = authority[am[6]:am[7]], true
-			if port == "" {
-				hasPort = false
-			}
 		}
 	}
 	ary := mrb.AryNew()

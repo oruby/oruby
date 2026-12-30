@@ -30,6 +30,8 @@ class IO
     class InvalidatedError < RuntimeError; end
     class MaskError < ArgumentError; end
 
+    VERSION = 4
+
     TYPES = {
       U8: ["C", 1], S8: ["c", 1],
       u16: ["S<", 2], U16: ["S>", 2], s16: ["s<", 2], S16: ["s>", 2],
@@ -86,6 +88,10 @@ class IO
       raise InvalidatedError, "Buffer has been invalidated!" unless v
       v
     end
+
+    # both kinds of buffer have their own
+    def advance(amount) = raise(NotImplementedError)
+    def source = raise(NotImplementedError)
 
     def valid?
       !__oruby_resolve.nil?
@@ -462,15 +468,18 @@ class IO
                                                source: string, advance: true)
           locked = !string.frozen?
           if locked
-            if string.__send__(:__oruby_string_temp_lock, true)
+            if string.respond_to?(:__oruby_string_temp_lock, true) && string.__send__(:__oruby_string_temp_lock, true)
               raise RuntimeError, "can't modify string; temporarily locked"
             end
             b.__oruby_st[:locked_source] = true
           end
+          locks = b.__oruby_st[:locks]
+          locks[0] += 1 if locked
           begin
             return yield(b)
           ensure
-            string.__send__(:__oruby_string_temp_lock, false) if locked
+            locks[0] -= 1 if locked
+            string.__send__(:__oruby_string_temp_lock, false) if locked && string.respond_to?(:__oruby_string_temp_lock, true)
             b.__oruby_free!
           end
         end
@@ -487,9 +496,12 @@ class IO
         string = "\0".b * size
         b = allocate
         b.__oruby_st = Storage.__oruby_state(string, nil, external: true, source: string, advance: true)
+        locks = b.__oruby_st[:locks]
+        locks[0] += 1
         begin
           yield b
         ensure
+          locks[0] -= 1
           b.__oruby_free!
         end
         string
@@ -532,6 +544,7 @@ class IO
         b = allocate
         b.__oruby_st = Storage.__oruby_state(data, :mapped, readonly: readonly, shared: !priv, private: priv,
                                              external: !priv, file: priv ? nil : path, file_offset: offset)
+        b.__oruby_st[:mapped_file] = true
         b
       end
 
@@ -588,11 +601,13 @@ class IO
         f << "EXTERNAL" if external?
         f << "INTERNAL" if internal?
         f << "MAPPED" if mapped?
+        f << "FILE" if @st[:mapped_file]
         f << "SHARED" if shared?
         f << "LOCKED" if locked?
         f << "PRIVATE" if private?
         f << "READONLY" if readonly?
         f << "NULL" if null?
+        f << "SLICE" if @st[:advance] # memory of a String
         f
       end
 
@@ -646,12 +661,12 @@ class IO
 
       def resize(new_size)
         __oruby_frozen_error if frozen?
-        raise LockedError, "Cannot resize locked buffer!" if locked?
         new_size = Buffer.__oruby_int(new_size)
         raise ArgumentError, "Size can't be negative!" if new_size < 0
         if !null? && (@st[:external] || @st[:advance])
           raise AccessError, "Cannot resize external buffer!"
         end
+        raise LockedError, "Cannot resize locked buffer!" if locked?
         readonly = @st[:readonly]
         if new_size == 0
           __oruby_free!
@@ -765,10 +780,12 @@ class IO
       end
 
       def __oruby_flag_names
-        f = ["SLICE"]
+        f = []
         f << "LOCKED" if locked?
         f << "READONLY" if readonly?
         f << "NULL" if null?
+        f << "SLICE"
+        f << "INVALID" unless valid?
         f
       end
 

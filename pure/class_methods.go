@@ -618,8 +618,7 @@ func (mrb *MrbState) initModuleAndClass() {
 		if !ok {
 			return nilValue
 		}
-		mrb.SetAutoload(self.class(), k, file.String())
-		return nilValue
+		return mrb.autoloadArgs(self.class(), name, k, file)
 	}, ArgsReq(2))
 	mrb.DefineMethodV(mc, "autoload?", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
@@ -711,6 +710,25 @@ func (mrb *MrbState) initModuleAndClass() {
 			return nilValue
 		}
 		return s.Value()
+	}, ArgsNone())
+	// each before its own descendants, the oldest first
+	mrb.DefineMethodV(mc, "descendants", func(mrb *MrbState, self Value) Value {
+		var out []Value
+		seen := map[*RClass]bool{self.class(): true}
+		var visit func(c *RClass)
+		visit = func(c *RClass) {
+			for _, wp := range c.dependents {
+				d := realOwner(wp.Value())
+				if d == nil || d.tt == MrbTTSClass || d.refinedTarget != nil || seen[d] {
+					continue
+				}
+				seen[d] = true
+				out = append(out, d.Value())
+				visit(d)
+			}
+		}
+		visit(self.class())
+		return mrb.aryValue(out)
 	}, ArgsNone())
 	mrb.DefineMethodV(cc, "subclasses", func(mrb *MrbState, self Value) Value {
 		c := self.class()
@@ -858,6 +876,22 @@ func modAttrs(mrb *MrbState, self Value, reader, writer bool) Value {
 		}
 	}
 	return mrb.aryValue(names)
+}
+
+// autoloadArgs is autoload(name, file) for the class c.
+func (mrb *MrbState) autoloadArgs(c *RClass, name Value, k MrbSym, file Value) Value {
+	if mrb.checkConstName(name, mrb.Name(k)) != nil {
+		return mrb.Raise(mrb.nameError, "autoload must be constant name: "+mrb.Name(k))
+	}
+	path, err := mrb.pathValue(file)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if path.str().slen == 0 {
+		return mrb.Raise(mrb.argumentError, "empty feature name")
+	}
+	mrb.SetAutoload(c, k, path.String())
+	return nilValue
 }
 
 // checkConstName is the error of a name (or a segment of the path name) that

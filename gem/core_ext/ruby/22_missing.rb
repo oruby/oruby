@@ -230,13 +230,15 @@ class String
       # an ASCII-incompatible encoding (UTF-16/32) maps as UTF-8
       return encode(Encoding::UTF_8).__send__(m, *opts).encode(enc) unless enc.ascii_compatible? || enc.dummy?
       if opts.include?(:fold)
-        String.__fold(um.bind_call(self))
+        encoding == Encoding::UTF_8 ? __oruby_fold : um.bind_call(self)
       elsif opts.include?(:ascii)
         String.__ascii_case(self, m)
       elsif opts.include?(:turkic)
         String.__turkic_case(self, m, um)
-      else
+      elsif ascii_only? || !enc.name.match?(/\A(?:ISO-8859-|Windows-125[0-47]\z)/)
         um.bind_call(self)
+      else
+        String.__legacy_case(self, m, enc)
       end
     end
     bm = :"#{m}!"
@@ -247,25 +249,13 @@ class String
         r = __send__(m, *opts)
         return nil if r == self
         replace(r)
+      elsif !ascii_only? && encoding.name.match?(/\A(?:ISO-8859-|Windows-125[0-47]\z)/)
+        r = __send__(m)
+        r == self ? nil : replace(r)
       else
         bum.bind_call(self)
       end
     end
-  end
-
-  # full case folding beyond downcase (Unicode CaseFolding.txt, status F)
-  FOLD_FULL = {
-    "\u00DF" => "ss", "\u1E9E" => "ss", "\u0149" => "\u02BCn", "\u01F0" => "j\u030C",
-    "\u0390" => "\u03B9\u0308\u0301", "\u03B0" => "\u03C5\u0308\u0301", "\u0587" => "\u0565\u0582",
-    "\u1E96" => "h\u0331", "\u1E97" => "t\u0308", "\u1E98" => "w\u030A", "\u1E99" => "y\u030A",
-    "\u1E9A" => "a\u02BE", "\uFB00" => "ff", "\uFB01" => "fi", "\uFB02" => "fl", "\uFB03" => "ffi",
-    "\uFB04" => "ffl", "\uFB05" => "st", "\uFB06" => "st",
-  }.freeze
-  private_constant :FOLD_FULL
-
-  def self.__fold(s)
-    return s if s.ascii_only?
-    s.gsub(/[\u00DF\u1E9E\u0149\u01F0\u0390\u03B0\u0587\u1E96-\u1E9A\uFB00-\uFB06]/) { |c| FOLD_FULL[c] || c }
   end
 
   def self.__case_opts(opts, m)
@@ -292,6 +282,25 @@ class String
     else
       s.empty? ? s.dup : s[0].tr("a-z", "A-Z") + s[1..].tr("A-Z", "a-z")
     end
+  end
+
+  # The ISO-8859 and Windows encodings of Latin, Greek and Cyrillic map by
+  # their characters. One whose mapping the encoding lacks stays.
+  def self.__legacy_case(s, m, enc)
+    first = true
+    s.each_char.map do |c|
+      how = m == :capitalize && !first ? :downcase : m
+      first = false
+      u = c.encode(Encoding::UTF_8).__send__(how)
+      begin
+        u.encode(enc)
+      rescue EncodingError
+        # "İ" is "i" and a combining dot in lower case
+        u.size > 1 ? u[0].encode(enc) : c
+      end
+    rescue EncodingError
+      c
+    end.join.force_encoding(enc)
   end
 
   def self.__turkic_case(s, m, um)

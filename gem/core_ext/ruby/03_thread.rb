@@ -529,3 +529,6 @@ class ThreadGroup
 
   def enclosed? = @__oruby_enclosed ? true : false
 end
+
+# Ruby 4.1 has Monitor in the core, as Thread::Monitor (gem/stdlib/ruby/monitor.rb)
+Thread.autoload(:Monitor, "monitor") unless Thread.const_defined?(:Monitor, false)

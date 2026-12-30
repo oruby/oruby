@@ -1695,8 +1695,8 @@ func (mrb *MrbState) AotHashAdd(hash Value, kv []Value) {
 		return
 	}
 	h := hash.hash()
-	if h.hasDefault() {
-		h.ifnone, h.defProcID = nilValue, 0 // of a `**h` before
+	if h.notPlain() {
+		h.plain(mrb) // after a `**h`
 	}
 	for i := 0; i+1 < len(kv) && mrb.exc == nil; i += 2 {
 		h.set(mrb, kv[i], kv[i+1])

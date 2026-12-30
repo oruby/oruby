@@ -460,6 +460,25 @@ func streamSyncPoint(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(s.codec.SyncPoint())
 }
 
+// deflateFooter is no valid footer, and no end of compressed data either.
+var deflateFooter = bytes.Repeat([]byte{0xff}, 8)
+
+// deflateEnds reports whether the compressed data of a member cut short is all
+// there: with a footer's eight bytes added, the member ends.
+func deflateEnds(data []byte) bool {
+	codec, status := native.NewInflate(31)
+	if status != native.OK {
+		return true
+	}
+	defer codec.Close()
+	s := stream{codec: codec}
+	if s.run(append(bytes.Clone(data), deflateFooter...), native.NoFlush) == native.StreamEnd {
+		return true
+	}
+	message := codec.Message()
+	return message == "incorrect data check" || message == "incorrect length check"
+}
+
 // gunzipMember decodes one gzip member. zlib validates the entire header and
 // trailer. Read metadata from the validated header to preserve its raw bytes.
 func gunzipMember(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
@@ -467,7 +486,10 @@ func gunzipMember(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return rb.TypeError(mrb, err)
 	}
-	if len(data) < 10 || data[0] != 0x1f || data[1] != 0x8b {
+	if len(data) < 10 {
+		return rb.Raise(mrb, "Zlib::GzipFile::Error", "unexpected end of string")
+	}
+	if data[0] != 0x1f || data[1] != 0x8b {
 		return rb.Raise(mrb, "Zlib::GzipFile::Error", "not in gzip format")
 	}
 	codec, status := native.NewInflate(31)
@@ -480,6 +502,9 @@ func gunzipMember(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	switch status = s.run(data, native.NoFlush); status {
 	case native.StreamEnd:
 	case native.OK, native.BufError:
+		if !deflateEnds(data) {
+			return rb.Raise(mrb, "Zlib::GzipFile::Error", "unexpected end of file")
+		}
 		return rb.Raise(mrb, "Zlib::GzipFile::NoFooter", "footer is not found")
 	default:
 		switch message := codec.Message(); message {

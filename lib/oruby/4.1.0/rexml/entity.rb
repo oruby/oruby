@@ -1,5 +1,7 @@
-# frozen_string_literal: false
+# frozen_string_literal: true
+require 'set'
 require_relative 'child'
+require_relative 'parseexception'
 require_relative 'source'
 require_relative 'xmltokens'
 
@@ -70,13 +72,20 @@ module REXML
 
     # Evaluates to the unnormalized value of this entity; that is, replacing
     # &ent; entities.
-    def unnormalized
+    def unnormalized(expanding: nil)
       document&.record_entity_expansion
 
       return nil if @value.nil?
 
-      @unnormalized = Text::unnormalize(@value, parent,
-                                        entity_expansion_text_limit: document&.entity_expansion_text_limit)
+      expanding ||= Set.new
+      raise REXML::ParseException.new("Detected an entity reference loop: #{@name}") if expanding.include?(@name)
+
+      expanding.add(@name)
+      result = Text::unnormalize(@value, parent,
+                                 entity_expansion_text_limit: document&.entity_expansion_text_limit,
+                                 expanding: expanding)
+      expanding.delete(@name)
+      result
     end
 
     #once :unnormalized
@@ -118,7 +127,7 @@ module REXML
 
     # Returns this entity as a string.  See write().
     def to_s
-      rv = ''
+      rv = +''
       write rv
       rv
     end
@@ -129,14 +138,14 @@ module REXML
   # CAUTION: these entities does not have parent and document
   module EntityConst
     # +>+
-    GT = Entity.new( 'gt', '>' )
+    GT = Entity.new( 'gt', '>' ).freeze
     # +<+
-    LT = Entity.new( 'lt', '<' )
+    LT = Entity.new( 'lt', '<' ).freeze
     # +&+
-    AMP = Entity.new( 'amp', '&' )
+    AMP = Entity.new( 'amp', '&' ).freeze
     # +"+
-    QUOT = Entity.new( 'quot', '"' )
+    QUOT = Entity.new( 'quot', '"' ).freeze
     # +'+
-    APOS = Entity.new( 'apos', "'" )
+    APOS = Entity.new( 'apos', "'" ).freeze
   end
 end

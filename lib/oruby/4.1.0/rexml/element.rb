@@ -1,4 +1,4 @@
-# frozen_string_literal: false
+# frozen_string_literal: true
 require_relative "parent"
 require_relative "namespace"
 require_relative "attribute"
@@ -24,9 +24,9 @@ module REXML
   # If you're somewhat familiar with XML
   # and have a particular task in mind,
   # you may want to see the
-  # {tasks pages}[../doc/rexml/tasks/tocs/master_toc_rdoc.html],
+  # {tasks pages}[../doc/rexml/tasks/rdoc/toc_rdoc.html],
   # and in particular, the
-  # {tasks page for elements}[../doc/rexml/tasks/tocs/element_toc_rdoc.html].
+  # {tasks for elements}[../doc/rexml/tasks/rdoc/toc_rdoc.html#label-Element].
   #
   # === Name
   #
@@ -356,7 +356,7 @@ module REXML
     #   e.inspect # => "<foo bar='0' baz='1'> ... </>"
     #
     def inspect
-      rv = "<#@expanded_name"
+      rv = +"<#@expanded_name"
 
       @attributes.each_attribute do |attr|
         rv << " "
@@ -588,12 +588,7 @@ module REXML
     #   d.elements['//c'].namespaces # => {"x"=>"1", "y"=>"2", "z"=>"3"}
     #
     def namespaces
-      namespaces_cache = document&.__send__(:namespaces_cache)
-      if namespaces_cache
-        namespaces_cache[self] ||= calculate_namespaces
-      else
-        calculate_namespaces
-      end
+      _calculate_namespaces
     end
 
     # :call-seq:
@@ -618,13 +613,10 @@ module REXML
     #
     def namespace(prefix=nil)
       if prefix.nil?
-        prefix = prefix()
+        _namespace_internal
+      else
+        _namespace_lookup_internal(prefix)
       end
-      prefix = (prefix == '') ? 'xmlns' : prefix.delete_prefix("xmlns:")
-      ns = namespaces[prefix]
-
-      ns = '' if ns.nil? and prefix == 'xmlns'
-      ns
     end
 
     # :call-seq:
@@ -1125,6 +1117,20 @@ module REXML
     #   a.add_text('baz')
     #   a.to_a # => ["foo", <b/>, "barbazbaz"]
     #
+    # Note that when the last child of the element is a \REXML::Text node,
+    # the string is appended as is, in that text node's +raw+ mode
+    # (which is +true+ for text nodes created by parsing \XML).
+    # To control whether the added text is escaped, pass a \REXML::Text
+    # object instead:
+    #
+    #   d = REXML::Document.new('<a>foo</a>')
+    #   d.root.add_text(' &amp; bar')
+    #   d.root.to_s # => "<a>foo &amp; bar</a>"
+    #
+    #   d = REXML::Document.new('<a>foo</a>')
+    #   d.root.add_text(REXML::Text.new(' & bar'))
+    #   d.root.to_s # => "<a>foo &amp; bar</a>"
+    #
     # When text node argument +text_node+ is given,
     # appends the node as the last text node in the element;
     # returns +self+:
@@ -1276,21 +1282,41 @@ module REXML
     #   document.root.attribute("x")      # => x='x'
     #   document.root.attribute("x", "a") # => a:x='a:x'
     #
+    # This method matches +namespace+ as the XML Namespaces specification says
+    # first, then falls back to a looser match kept for compatibility: an
+    # unprefixed attribute is taken to be in the default namespace, and a
+    # +namespace+ that no prefix is bound to falls back to the unprefixed
+    # attribute:
+    #
+    #   xml_string = "<root xmlns='ns0' a='a'/>"
+    #   document = REXML::Document.new(xml_string)
+    #   document.root.attribute("a", "ns0")    # => a='a'
+    #   document.root.attribute("a", "nosuch") # => a='a'
+    #
+    # The XML Namespaces specification says that an unprefixed attribute has
+    # no namespace, so neither of those should match; the fallback answers
+    # them.  The fallback only answers when nothing matches strictly, so an
+    # attribute that does is returned instead of the unprefixed one:
+    #
+    #   xml_string = "<root xmlns='ns0' xmlns:p='ns0' a='A' p:a='PA'/>"
+    #   document = REXML::Document.new(xml_string)
+    #   document.root.attribute("a", "ns0") # => p:a='PA'
+    #
+    # REXML::Attributes#get_attribute_ns matches strictly and only strictly,
+    # returning +nil+ where the fallback would answer.
+    #
     def attribute( name, namespace=nil )
-      prefix = namespaces.key(namespace) if namespace
-      prefix = nil if prefix == 'xmlns'
+      return attributes.get_attribute( name ) if namespace.nil?
 
-      ret_val =
-        attributes.get_attribute( prefix ? "#{prefix}:#{name}" : name )
-
+      ret_val = attributes.get_attribute_ns( namespace, name )
       return ret_val unless ret_val.nil?
-      return nil if prefix.nil?
 
-      # now check that prefix'es namespace is not the same as the
-      # default namespace
-      return nil unless ( namespaces[ prefix ] == namespaces[ 'xmlns' ] )
-
-      attributes.get_attribute( name )
+      # Kept for compatibility: an unprefixed attribute also matches when the
+      # requested URI is the default namespace or is not declared on this
+      # element, even though such an attribute is not in that namespace.
+      if namespace == namespaces[ 'xmlns' ] or !namespaces.has_value?( namespace )
+        attributes.get_attribute( name )
+      end
     end
 
     # :call-seq:
@@ -1507,14 +1533,49 @@ module REXML
       formatter.write( self, output )
     end
 
-    private
-    def calculate_namespaces
-      if parent
-        parent.namespaces.merge(attributes.namespaces)
-      else
-        attributes.namespaces
-      end
+    # Returns namespace of the element
+    def _namespace_internal # :nodoc:
+      _namespace_lookup_internal(prefix)
     end
+
+    # Lookup namespace for the given prefix in the context of the element
+    def _namespace_lookup_internal(prefix, cache_by_prefix = nil, attlist_mappings = nil, default_empty: true) # :nodoc:
+      prefix = (prefix == '') ? 'xmlns' : prefix.delete_prefix("xmlns:")
+      return Namespace.resolve_prefix(prefix, nil) if prefix == 'xml'
+
+      ns = _lookup_namespace(prefix, cache_by_prefix, attlist_mappings)
+      ns = +'' if ns.nil? && default_empty && prefix == 'xmlns'
+      ns
+    end
+
+    def _lookup_namespace(prefix, cache_by_prefix, attlist_mappings) # :nodoc:
+      attr_key = (prefix == 'xmlns') ? 'xmlns' : "xmlns:#{prefix}"
+      cache = cache_by_prefix && (cache_by_prefix[attr_key] ||= {}.compare_by_identity)
+      return cache[self] if cache&.key?(self)
+
+      attlist_mappings ||= document&.doctype&._attlist_mappings || {}
+      attr = attributes._get_attribute(attr_key, attlist_mappings)
+      ns = if attr
+             attr.value
+           elsif parent
+             parent._lookup_namespace(prefix, cache_by_prefix, attlist_mappings)
+           end
+      cache[self] = ns if cache
+      ns
+    end
+
+    def _calculate_namespaces(cache_hash = nil, attlist_mappings = nil) # :nodoc:
+      return cache_hash[self] if cache_hash && cache_hash.key?(self)
+
+      attlist_mappings ||= document&.doctype&._attlist_mappings || {}
+      inherited_namespaces = parent ? parent._calculate_namespaces(cache_hash, attlist_mappings) : {}
+      attr_namespaces = attributes._calculate_namespaces(attlist_mappings)
+      namespaces = attr_namespaces.any? ? inherited_namespaces.merge(attr_namespaces) : inherited_namespaces
+      cache_hash[self] = namespaces if cache_hash
+      namespaces
+    end
+
+    private
 
     def __to_xpath_helper node
       rv = node.expanded_name.clone
@@ -1955,7 +2016,11 @@ module REXML
     #   <book category='web' cover='paperback'> ... </>
     #
     def each( xpath=nil )
-      XPath::each( @element, xpath ) {|e| yield e if e.kind_of? Element }
+      if xpath
+        XPath::each( @element, xpath ) {|e| yield e if e.kind_of? Element }
+      else
+        @element.each {|e| yield e if e.kind_of?(Element) }
+      end
     end
 
     # :call-seq:
@@ -2240,15 +2305,10 @@ module REXML
     #   [REXML::Attribute, bar:att='2']
     #   [REXML::Attribute, att='&lt;']
     #
-    def each_attribute # :yields: attribute
-      return to_enum(__method__) unless block_given?
-      each_value do |val|
-        if val.kind_of? Attribute
-          yield val
-        else
-          val.each_value { |atr| yield atr }
-        end
-      end
+    # This method doesn't iterate attributes in the DTD. This may be a bug.
+    #
+    def each_attribute(&block) # :yields: attribute
+      each_own_attribute(&block)
     end
 
     # :call-seq:
@@ -2272,6 +2332,8 @@ module REXML
     #   ["foo:att", "1"]
     #   ["bar:att", "2"]
     #   ["att", "<"]
+    #
+    # This method doesn't iterate attributes in the DTD. This may be a bug.
     #
     def each
       return to_enum(__method__) unless block_given?
@@ -2300,36 +2362,11 @@ module REXML
     #   attrs.get_attribute('nosuch')        # => nil
     #
     def get_attribute( name )
-      attr = fetch( name, nil )
-      if attr.nil?
-        return nil if name.nil?
-        # Look for prefix
-        name =~ Namespace::NAMESPLIT
-        prefix, n = $1, $2
-        if prefix
-          attr = fetch( n, nil )
-          # check prefix
-          if attr == nil
-          elsif attr.kind_of? Attribute
-            return attr if prefix == attr.prefix
-          else
-            attr = attr[ prefix ]
-            return attr
-          end
-        end
-        doctype = @element.document&.doctype
-        if doctype
-          expn = @element.expanded_name
-          expn = doctype.name if expn.size == 0
-          attr_val = doctype.attribute_of(expn, name)
-          return Attribute.new( name, attr_val ) if attr_val
-        end
-        return nil
-      end
-      if attr.kind_of? Hash
-        attr = attr[ @element.prefix ]
-      end
-      attr
+      _get_attribute(name)
+    end
+
+    def _get_attribute(name, attlist_mappings = nil) # :nodoc:
+      fetch(name, nil) || attlist_attribute(name, attlist_mappings)
     end
 
     # :call-seq:
@@ -2357,12 +2394,15 @@ module REXML
     #
     def []=( name, value )
       if value.nil?             # Delete the named attribute
-        attr = get_attribute(name)
-        delete attr
+        delete name
         return
       end
 
-      unless value.kind_of? Attribute
+      if value.kind_of? Attribute
+        # Use attribute's expanded name to avoid inconsistency.
+        # TODO: Explicitly document that inconsistent names are allowed, or raise/warn about inconsistency.
+        name = value.expanded_name
+      else
         doctype = @element.document&.doctype
         if doctype
           value = Text::normalize( value, doctype )
@@ -2372,17 +2412,7 @@ module REXML
         value = Attribute.new(name, value)
       end
       value.element = @element
-      old_attr = fetch(value.name, nil)
-      if old_attr.nil?
-        store(value.name, value)
-      elsif old_attr.kind_of? Hash
-        old_attr[value.prefix] = value
-      elsif old_attr.prefix != value.prefix
-        store value.name, {old_attr.prefix => old_attr,
-                           value.prefix    => value}
-      else
-        store value.name, value
-      end
+      store name, value
       @element
     end
 
@@ -2398,20 +2428,7 @@ module REXML
     #   d.root.attributes.prefixes # => ["x", "y"]
     #
     def prefixes
-      ns = []
-      each_attribute do |attribute|
-        ns << attribute.name if attribute.prefix == 'xmlns'
-      end
-      doctype = @element.document&.doctype
-      if doctype
-        expn = @element.expanded_name
-        expn = doctype.name if expn.size == 0
-        doctype.attributes_of(expn).each {
-          |attribute|
-          ns << attribute.name if attribute.prefix == 'xmlns'
-        }
-      end
-      ns
+      namespaces.keys - ['xmlns']
     end
 
     # :call-seq:
@@ -2424,20 +2441,7 @@ module REXML
     #   d.root.attributes.namespaces # => {"xmlns"=>"foo", "x"=>"bar", "y"=>"twee"}
     #
     def namespaces
-      namespaces = {}
-      each_attribute do |attribute|
-        namespaces[attribute.name] = attribute.value if attribute.prefix == 'xmlns' or attribute.name == 'xmlns'
-      end
-      doctype = @element.document&.doctype
-      if doctype
-        expn = @element.expanded_name
-        expn = doctype.name if expn.size == 0
-        doctype.attributes_of(expn).each {
-          |attribute|
-          namespaces[attribute.name] = attribute.value if attribute.prefix == 'xmlns' or attribute.name == 'xmlns'
-        }
-      end
-      namespaces
+      _calculate_namespaces
     end
 
     # :call-seq:
@@ -2468,28 +2472,11 @@ module REXML
     #   attrs.delete(attr) # => <ele att='&lt;'/> # => <ele att='&lt;'/>
     #   attrs.delete(attr) # => <ele att='&lt;'/> # => <ele/>
     #
-    def delete( attribute )
-      name = nil
-      prefix = nil
-      if attribute.kind_of? Attribute
-        name = attribute.name
-        prefix = attribute.prefix
-      else
-        attribute =~ Namespace::NAMESPLIT
-        prefix, name = $1, $2
-        prefix = '' unless prefix
-      end
-      old = fetch(name, nil)
-      if old.kind_of? Hash # the supplied attribute is one of many
-        old.delete(prefix)
-        if old.size == 1
-          repl = nil
-          old.each_value{|v| repl = v}
-          store name, repl
-        end
-      elsif old # the supplied attribute is a top-level one
-        super(name)
-      end
+    def delete(attribute_or_name)
+      key = attribute_or_name
+      key = attribute_or_name.expanded_name if attribute_or_name.kind_of? Attribute
+      super(key)
+
       @element
     end
 
@@ -2508,13 +2495,13 @@ module REXML
     #   d = REXML::Document.new(xml_string)
     #   ele = d.root.elements['//ele'] # => <a foo:att='1' bar:att='2' att='&lt;'/>
     #   attrs = ele.attributes
-    #   attrs # => {"att"=>{"foo"=>foo:att='1', "bar"=>bar:att='2', ""=>att='&lt;'}}
+    #   attrs # => {"foo:att" => foo:att='1', "bar:att" => bar:att='2', "att" => att='&lt;'}
     #   attrs.add(REXML::Attribute.new('foo:att', '2')) # => foo:att='2'
     #   attrs.add(REXML::Attribute.new('baz', '3')) # => baz='3'
     #   attrs.include?('baz') # => true
     #
     def add( attribute )
-      self[attribute.name] = attribute
+      self[attribute.expanded_name] = attribute
     end
 
     alias :<< :add
@@ -2527,21 +2514,26 @@ module REXML
     #
     #   xml_string = <<-EOT
     #     <root xmlns:foo="http://foo" xmlns:bar="http://bar">
-    #        <ele foo:att='1' bar:att='2' att='&lt;'/>
+    #        <ele foo:att='1' att='&lt;' foo:other='2' other='3'/>
     #     </root>
     #   EOT
     #   d = REXML::Document.new(xml_string)
-    #   ele = d.root.elements['//ele'] # => <a foo:att='1' bar:att='2' att='&lt;'/>
+    #   ele = d.root.elements['//ele'] # => <a foo:att='1' att='&lt;' foo:other='2' other='3'/>
     #   attrs = ele.attributes
-    #   attrs.delete_all('att') # => [att='&lt;']
+    #   attrs.delete_all('att') # => [foo:att='1', att='&lt;']
+    #   attrs.each_attribute.map(&:expanded_name) #=> ['foo:other', 'other']
     #
     def delete_all( name )
-      rv = []
-      each_attribute { |attribute|
-        rv << attribute if attribute.expanded_name == name
-      }
-      rv.each{ |attr| attr.remove }
-      rv
+      attributes = each_attribute.select do |attribute|
+        # For <element xmlns:foo="url" ns:foo="value"/>
+        # delete_all('foo') should not delete xmlns:foo="url"
+        # because it is a namespace declaration, not a normal attribute.
+        (!attribute.namespace_declaration? && attribute.name == name) || attribute.expanded_name == name
+      end
+      attributes.each do |attribute|
+        delete attribute.expanded_name
+      end
+      attributes
     end
 
     # :call-seq:
@@ -2561,18 +2553,84 @@ module REXML
     #   attrs.get_attribute_ns('http://foo', 'att')    # => foo:att='1'
     #   attrs.get_attribute_ns('http://foo', 'nosuch') # => nil
     #
+    # +namespace+ is matched as the XML Namespaces specification defines it,
+    # where an unprefixed attribute has no namespace of its own and does not
+    # take the default one:
+    #
+    #   xml_string = "<root xmlns='ns0' a='a'/>"
+    #   attrs = REXML::Document.new(xml_string).root.attributes
+    #   attrs.get_attribute_ns('ns0', 'a') # => nil
+    #   attrs.get_attribute_ns('', 'a')    # => a='a'
+    #
+    # REXML::Element#attribute matches more loosely and returns the attribute
+    # for both of those.
+    #
     def get_attribute_ns(namespace, name)
-      result = nil
-      each_attribute() { |attribute|
-        if name == attribute.name &&
-          namespace == attribute.namespace() &&
-          ( !namespace.empty? || !attribute.fully_expanded_name.index(':') )
-          # foo will match xmlns:foo, but only if foo isn't also an attribute
-          result = attribute if !result or !namespace.empty? or
-                                !attribute.fully_expanded_name.index(':')
+      each_effective_attribute.find do |attribute|
+        if attribute.namespace_declaration?
+          # namespace declarations are not considered as attributes in this method.
+          # For example: <elem1 xmlns="" xmlns:foo="url" /><elem2 xmlns="bar" xmlns:foo="url" />
+          # Both elem1.get_attribute_ns('', 'foo') and elem2.get_attribute_ns('bar', 'foo')
+          # should not match.
+          false
+        elsif namespace.empty? && !attribute.prefix.empty?
+          # If prefix is present, namespace url shouldn't be empty, so it never matches.
+          # For example, <elem foo:att="value" />, even if attribute.namespace returns '',
+          # it just means that namespace lookup failed, it shouldn't match.
+          false
+        else
+          name == attribute.name && namespace == attribute.namespace()
         end
-      }
-      result
+      end
+    end
+
+    def _calculate_namespaces(attlist_mappings = nil) # :nodoc:
+      namespaces = {}
+      each_effective_attribute(attlist_mappings) do |attribute|
+        namespaces[attribute.name] = attribute.value if attribute.namespace_declaration?
+      end
+      namespaces
+    end
+
+    private
+
+    # Iterates over the attributes of the element and those in the DTD.
+    # If the element has an attribute with the same name as one in the DTD,
+    # the element's attribute takes precedence.
+    def each_effective_attribute(attlist_mappings = nil)
+      return to_enum(__method__, attlist_mappings) unless block_given?
+      each_own_attribute do |attribute|
+        yield attribute
+      end
+      raw_attlist = raw_attlist_attributes(attlist_mappings)
+      return unless raw_attlist
+
+      raw_attlist.each do |key, value|
+        next if value.nil? || key?(key)
+        attr = Attribute.new(key, value)
+        attr.element = @element
+        yield attr
+      end
+    end
+
+    alias each_own_attribute each_value
+    private :each_own_attribute
+
+    def raw_attlist_attributes(attlist_mappings = nil)
+      attlist_mappings ||= @element.document&.doctype&._attlist_mappings
+      return nil if attlist_mappings.nil? || attlist_mappings.empty?
+
+      expn = @element.is_a?(Document) ? @element.doctype&.name : @element.expanded_name
+      attlist_mappings[expn]
+    end
+
+    def attlist_attribute(name, attlist_mappings = nil)
+      value = raw_attlist_attributes(attlist_mappings)&.[](name)
+      return nil if value.nil?
+
+      attr = Attribute.new(name, value)
+      attr.element = @element
+      attr
     end
   end
 end

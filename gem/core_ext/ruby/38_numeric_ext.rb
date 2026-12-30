@@ -399,11 +399,6 @@ class Integer
     self == 0
   end
 
-  def bit_count
-    raise ArgumentError, "negative number" if self < 0
-    to_s(2).count("1")
-  end
-
   def rationalize(eps = (no_eps = true; nil))
     Rational(self, 1)
   end

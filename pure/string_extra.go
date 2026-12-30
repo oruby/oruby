@@ -10,9 +10,9 @@ package pure
 import (
 	"math/big"
 	"strconv"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/oruby/oruby/gem/regexp/mrbre"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -384,124 +384,20 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 	}, ArgsOpt(1))
 }
 
-// graphemeClusters splits s into extended grapheme clusters (UAX #29's main
-// rules: CR LF, Hangul syllables, Extend/SpacingMark/ZWJ, emoji ZWJ
-// sequences, regional indicator pairs). A binary string is one per byte.
+// graphemeClusters splits s into extended grapheme clusters. A binary string
+// is one per byte.
 func graphemeClusters(s Value) [][]byte {
 	b := s.str().bytes()
 	var out [][]byte
-	if StrBinary(s) {
-		for i := range b {
-			out = append(out, b[i:i+1])
+	for len(b) > 0 {
+		n := 1
+		if !StrBinary(s) {
+			n = mrbre.GraphemeLen(b)
 		}
-		return out
-	}
-	start := 0
-	var prev rune = -1
-	riCount := 0
-	prevZWJAfterPict := false
-	pictInCluster := false
-	for i := 0; i < len(b); {
-		r, size := utf8.DecodeRune(b[i:])
-		if prev >= 0 && graphemeBreak(prev, r, riCount, prevZWJAfterPict) {
-			out = append(out, b[start:i])
-			start = i
-			riCount = 0
-			pictInCluster = false
-		}
-		if isRegionalIndicator(r) {
-			riCount++
-		} else {
-			riCount = 0
-		}
-		prevZWJAfterPict = r == 0x200D && pictInCluster
-		if isExtendedPictographic(r) {
-			pictInCluster = true
-		}
-		prev = r
-		i += size
-	}
-	if start < len(b) {
-		out = append(out, b[start:])
+		out = append(out, b[:n:n])
+		b = b[n:]
 	}
 	return out
-}
-
-func graphemeBreak(prev, r rune, riCount int, zwjAfterPict bool) bool {
-	switch {
-	case prev == '\r' && r == '\n':
-		return false
-	case isGraphemeControl(prev) || isGraphemeControl(r):
-		return true
-	case hangulNoBreak(prev, r):
-		return false
-	case isGraphemeExtend(r) || r == 0x200D || unicode.Is(unicode.Mc, r):
-		return false
-	case isGraphemePrepend(prev):
-		return false
-	case zwjAfterPict && isExtendedPictographic(r):
-		return false
-	case isRegionalIndicator(prev) && isRegionalIndicator(r):
-		return riCount%2 == 0
-	}
-	return true
-}
-
-func isGraphemeControl(r rune) bool {
-	return r == '\r' || r == '\n' || (unicode.Is(unicode.Cc, r)) ||
-		r == 0x2028 || r == 0x2029 || (unicode.Is(unicode.Cf, r) && r != 0x200D && r != 0x200C && !isGraphemePrepend(r))
-}
-
-func isGraphemeExtend(r rune) bool {
-	return unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || r == 0x200C ||
-		(r >= 0x1F3FB && r <= 0x1F3FF) || (r >= 0xFE00 && r <= 0xFE0F) || (r >= 0xE0020 && r <= 0xE007F)
-}
-
-func isGraphemePrepend(r rune) bool {
-	return r == 0x0600 || r == 0x0601 || r == 0x0602 || r == 0x0603 || r == 0x0604 || r == 0x0605 ||
-		r == 0x06DD || r == 0x070F || r == 0x0890 || r == 0x0891 || r == 0x08E2 || r == 0x110BD || r == 0x110CD
-}
-
-func isRegionalIndicator(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
-
-func isExtendedPictographic(r rune) bool {
-	return r == 0x00A9 || r == 0x00AE || r == 0x203C || r == 0x2049 || r == 0x2122 || r == 0x2139 ||
-		(r >= 0x2194 && r <= 0x21AA) || (r >= 0x231A && r <= 0x23FF) || (r >= 0x24C2 && r <= 0x24C2) ||
-		(r >= 0x25AA && r <= 0x27BF) || (r >= 0x2934 && r <= 0x2935) || (r >= 0x2B05 && r <= 0x2B55) ||
-		r == 0x3030 || r == 0x303D || r == 0x3297 || r == 0x3299 ||
-		(r >= 0x1F000 && r <= 0x1F1E5) || (r >= 0x1F200 && r <= 0x1F3FA) || (r >= 0x1F400 && r <= 0x1FAFF) ||
-		(r >= 0x1FC00 && r <= 0x1FFFD)
-}
-
-// Hangul syllable types: L, V, T, LV, LVT (UAX #29 GB6-GB8).
-func hangulType(r rune) byte {
-	switch {
-	case r >= 0x1100 && r <= 0x115F, r >= 0xA960 && r <= 0xA97C:
-		return 'L'
-	case r >= 0x1160 && r <= 0x11A7, r >= 0xD7B0 && r <= 0xD7C6:
-		return 'V'
-	case r >= 0x11A8 && r <= 0x11FF, r >= 0xD7CB && r <= 0xD7FB:
-		return 'T'
-	case r >= 0xAC00 && r <= 0xD7A3:
-		if (r-0xAC00)%28 == 0 {
-			return 'v' // LV
-		}
-		return 't' // LVT
-	}
-	return 0
-}
-
-func hangulNoBreak(prev, r rune) bool {
-	p, c := hangulType(prev), hangulType(r)
-	switch p {
-	case 'L':
-		return c == 'L' || c == 'V' || c == 'v' || c == 't'
-	case 'V', 'v':
-		return c == 'V' || c == 'T'
-	case 'T', 't':
-		return c == 'T'
-	}
-	return false
 }
 
 // strToInum parses an Integer as String#to_i(base) does, without raising on

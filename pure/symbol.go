@@ -6,6 +6,9 @@ package pure
 import (
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
+
+	"github.com/oruby/oruby/internal/ucd"
 )
 
 // MrbSym is an interned symbol (mrb_sym). 0 is the null symbol. Symbol ids
@@ -196,6 +199,11 @@ func symbolSimple(s string) bool {
 	}
 	if s == "" {
 		return false
+	}
+	for i, r := range s {
+		if r >= utf8.RuneSelf && !ucd.Printable(r) || r == utf8.RuneError && s[i] != 0xef {
+			return false
+		}
 	}
 	i := 0
 	if s[0] == '@' {

@@ -539,7 +539,7 @@ func pathString(mrb *rt.MrbState, v rt.Value) (string, error) {
 		}
 	}
 	if strings.Contains(s, "\x00") {
-		return "", &argumentError{msg: "string contains null byte"}
+		return "", &argumentError{msg: "path name contains null byte"}
 	}
 	if rt.MrbStringP(orig) {
 		var fserr error
@@ -612,10 +612,10 @@ func flattenFileJoin(mrb *rt.MrbState, args []rt.Value, seen map[int]bool) ([]st
 		} else {
 			s, err := pathString(mrb, arg)
 			if err != nil {
+				if e, ok := err.(*argumentError); ok && e.msg == "path name contains null byte" {
+					e.msg = "string contains null byte"
+				}
 				return nil, err
-			}
-			if strings.Contains(s, "\x00") {
-				return nil, &argumentError{msg: "string contains null byte"}
 			}
 			elements = append(elements, s)
 		}

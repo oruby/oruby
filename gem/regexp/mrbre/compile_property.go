@@ -46,6 +46,7 @@ var propGCLongNames = map[string]string{
 	"privateuse":           "Co",
 	"surrogate":            "Cs",
 	"unassigned":           "Cn",
+	"assigned":             "L M N P S Z Cc Cf Co Cs", // ORuby's
 }
 
 func normalizeProperty(name string) string {

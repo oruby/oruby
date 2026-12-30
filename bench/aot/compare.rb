@@ -6,7 +6,7 @@
 #   ruby bench/aot/compare.rb --mri /path/to/ruby --out tmp/bench.md
 #
 # Runtimes (columns):
-#   MRI          --mri (default: $ORUBY_MRI, else mise's 4.1.0-preview1, else `ruby`)
+#   MRI          --mri (default: $ORUBY_MRI, else mise's 4.1, else `ruby`)
 #   MRI+YJIT     the same Ruby with --yjit, only when it was built with YJIT
 #   ORuby        bin/oruby, the cgo interpreter (run `make bin` first)
 #   Ibis interp  the pure Go runtime interpreting the suite's mrbc bytecode
@@ -29,7 +29,7 @@ DIR = File.join(ROOT, "bench", "aot")
 runs = 3
 out = nil
 mri = ENV["ORUBY_MRI"]
-mri ||= [File.expand_path("~/.local/share/mise/installs/ruby/4.1.0-preview1/bin/ruby")].find { |p| File.executable?(p) }
+mri ||= [File.expand_path("~/.local/share/mise/installs/ruby/4.1/bin/ruby")].find { |p| File.executable?(p) }
 mri ||= "ruby"
 work = File.join(ROOT, "tmp", "bench-compare")
 OptionParser.new do |o|

@@ -322,13 +322,7 @@ func init() {
 	pure.GemAlias("cgi", "cgi/escape")
 	pure.LazyGem("zlib", func(mrb *pure.MrbState) any {
 		_, err := mrb.Require("zlibgo")
-		if err != nil {
-			return err
-		}
-		if zg := mrb.ClassGet("ZlibGo"); zg != nil && !mrb.ClassDefined("Zlib") {
-			mrb.DefineGlobalConst("Zlib", zg.Value())
-		}
-		return nil
+		return err
 	})
 	// Pathname is a core class in Ruby 4 (defined without require): an
 	// autoload, so a program that does not use it does not load it
@@ -369,7 +363,10 @@ func init() {
 			"MINOR":             "1",
 			"TEENY":             "0",
 			"PATCHLEVEL":        "-1",
-			"arch":              runtime.GOARCH + "-" + runtime.GOOS,
+
+			"UNICODE_VERSION":       "18.0.0",
+			"UNICODE_EMOJI_VERSION": "18.0",
+			"arch":                  runtime.GOARCH + "-" + runtime.GOOS,
 		} {
 			mrb.HashSet(cfg, mrb.StringValue(k), mrb.StringValue(v))
 		}

@@ -4,34 +4,16 @@ package file
 
 import (
 	"context"
-	_ "embed"
 	"time"
 
+	"github.com/oruby/oruby/gem/rb"
 	rt "github.com/oruby/oruby/rt"
 )
 
-//go:embed dir_glob.mrb
-var dirGlobMrb []byte
-
-//go:embed file_open.mrb
-var fileOpenMrb []byte
-
-//go:embed io_rw.mrb
-var ioRwMrb []byte
-
-func evalFileHelper(mrb *rt.MrbState, name string, _ string) error {
-	switch name {
-	case "dir_glob":
-		_, err := mrb.LoadIrepBytes(dirGlobMrb)
-		return err
-	case "file_open":
-		_, err := mrb.LoadIrepBytes(fileOpenMrb)
-		return err
-	case "io_rw":
-		_, err := mrb.LoadIrepBytes(ioRwMrb)
-		return err
-	}
-	return nil
+// evalFileHelper loads one of ruby.go's sources (gem/rb's precompiled.orb has
+// their bytecode)
+func evalFileHelper(mrb *rt.MrbState, name string, code string) error {
+	return rb.LoadRubyE(mrb, "<internal:file/"+name+">", []byte(code))
 }
 
 // waitFlock waits d, while other threads run (Windows' flock)

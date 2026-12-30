@@ -28,9 +28,9 @@ module REXML
   # If you're somewhat familiar with XML
   # and have a particular task in mind,
   # you may want to see the
-  # {tasks pages}[../doc/rexml/tasks/tocs/master_toc_rdoc.html],
+  # {tasks pages}[../doc/rexml/tasks/rdoc/toc_rdoc.html],
   # and in particular, the
-  # {tasks page for documents}[../doc/rexml/tasks/tocs/document_toc_rdoc.html].
+  # {tasks for documents}[../doc/rexml/tasks/rdoc/toc_rdoc.html#label-Document].
   #
   class Document < Element
     # A convenient default XML declaration. Use:
@@ -197,9 +197,8 @@ module REXML
         end
         child.parent = self
       else
-        rv = super
-        raise "attempted adding second root element to document" if @elements.size > 1
-        rv
+        raise "attempted adding second root element to document" if child.kind_of?(Element) && root
+        super
       end
     end
     alias :<< :add
@@ -211,9 +210,8 @@ module REXML
     #
     #   REXML::Element.add_element(name_or_element, attributes)
     def add_element(arg=nil, arg2=nil)
-      rv = super
-      raise "attempted adding second root element to document" if @elements.size > 1
-      rv
+      raise "attempted adding second root element to document" if root
+      super
     end
 
     # :call-seq:
@@ -450,19 +448,6 @@ module REXML
     end
 
     private
-
-    attr_accessor :namespaces_cache
-
-    # New document level cache is created and available in this block.
-    # This API is thread unsafe. Users can't change this document in this block.
-    def enable_cache
-      @namespaces_cache = {}
-      begin
-        yield
-      ensure
-        @namespaces_cache = nil
-      end
-    end
 
     def build( source )
       Parsers::TreeParser.new( source, self ).parse

@@ -360,8 +360,8 @@ _aot_hash_pairs_body(mrb_state *mrb, void *ud)
   if (x->create) hash = mrb_hash_new_capa(mrb, x->pairs);
   else {
     mrb_ensure_hash_type(mrb, hash);
-    if (mrb_unlikely(mrb_hash_ptr(hash)->flags & (MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT)))
-      oruby_hash_no_default(mrb, hash);
+    if (mrb_unlikely(mrb_hash_ptr(hash)->flags & ORUBY_HASH_NOT_PLAIN))
+      oruby_hash_plain(mrb, hash);
   }
   for (mrb_int i = 0; i < x->pairs; i++) {
     mrb_hash_set(mrb, hash, x->kv[2*i], x->kv[2*i+1]);

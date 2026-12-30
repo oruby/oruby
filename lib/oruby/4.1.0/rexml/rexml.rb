@@ -18,7 +18,7 @@
 #
 # If you're somewhat familiar with XML
 # and have a particular task in mind,
-# you may want to see {the tasks pages}[doc/rexml/tasks/tocs/master_toc_rdoc.html].
+# you may want to see {the tasks pages}[doc/rexml/tasks/rdoc/toc_rdoc.html].
 #
 # == API
 #
@@ -31,7 +31,7 @@
 module REXML
   COPYRIGHT = "Copyright © 2001-2008 Sean Russell <ser@germane-software.com>"
   DATE = "2008/019"
-  VERSION = "3.4.4"
+  VERSION = "3.5.2"
   REVISION = ""
 
   Copyright = COPYRIGHT

@@ -25,7 +25,14 @@ var zlibRb []byte
 
 func init() {
 	oruby.LazyGem("zlibgo", func(mrb *oruby.MrbState) interface{} {
-		mod := mrb.DefineModule("ZlibGo")
+		name := "ZlibGo"
+		if oruby.Pure {
+			name = "Zlib" // the only one there: its classes are named so
+		}
+		mod := mrb.DefineModule(name)
+		if oruby.Pure {
+			mrb.DefineGlobalConst("ZlibGo", mod.Value())
+		}
 		mod.DefineClassMethod("__adler32", zlibAdler32, mrb.ArgsReq(2))
 		mod.DefineClassMethod("__crc32", zlibCrc32, mrb.ArgsReq(2))
 		mod.DefineClassMethod("adler32_combine", zlibAdler32Combine, mrb.ArgsReq(3))
@@ -653,11 +660,26 @@ func (s *stream) reset() {
 	}
 }
 
+// deflateEnds reports whether the compressed data of a member cut short is all
+// there: with a footer's eight bytes added, the member ends.
+func deflateEnds(data []byte) bool {
+	gr, err := gzip.NewReader(io.MultiReader(bytes.NewReader(data), bytes.NewReader(bytes.Repeat([]byte{0xff}, 8))))
+	if err != nil {
+		return false
+	}
+	gr.Multistream(false)
+	_, err = io.Copy(io.Discard, gr)
+	return err == nil || errors.Is(err, gzip.ErrChecksum)
+}
+
 // ZlibGo.__gunzip(str) -> [data, orig_name, comment, mtime, os, unused, level_flag]
 func zlibGunzipMember(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	data, err := rb.Bytes(mrb, mrb.GetArgsFirst())
 	if err != nil {
 		return rb.TypeError(mrb, err)
+	}
+	if len(data) < 10 {
+		return rb.Raise(mrb, "ZlibGo::GzipFile::Error", "unexpected end of string")
 	}
 	br := bytes.NewReader(data)
 	gr, err := gzip.NewReader(br)
@@ -671,6 +693,9 @@ func zlibGunzipMember(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		case errors.Is(err, gzip.ErrChecksum):
 			return rb.Raise(mrb, "ZlibGo::GzipFile::CRCError", "invalid compressed data -- crc error")
 		case errors.Is(err, io.ErrUnexpectedEOF):
+			if !deflateEnds(data) {
+				return rb.Raise(mrb, "ZlibGo::GzipFile::Error", "unexpected end of file")
+			}
 			return rb.Raise(mrb, "ZlibGo::GzipFile::NoFooter", "footer is not found")
 		}
 		return rb.Raise(mrb, "ZlibGo::DataError", "invalid compressed data -- format violated")

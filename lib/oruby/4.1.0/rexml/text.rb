@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+require 'strscan'
 require_relative 'security'
 require_relative 'entity'
 require_relative 'doctype'
@@ -11,23 +12,24 @@ module REXML
   class Text < Child
     include Comparable
     # The order in which the substitutions occur
-    SPECIALS = [ /&(?!#?[\w-]+;)/u, /</u, />/u, /"/u, /'/u, /\r/u ]
-    SUBSTITUTES = ['&amp;', '&lt;', '&gt;', '&quot;', '&apos;', '&#13;']
+    SPECIALS = [ /&(?!#?[\w-]+;)/u, /</u, />/u, /"/u, /'/u, /\r/u ].freeze
+    SUBSTITUTES = ['&amp;', '&lt;', '&gt;', '&quot;', '&apos;', '&#13;'].freeze
     # Characters which are substituted in written strings
-    SLAICEPS = [ '<', '>', '"', "'", '&' ]
-    SETUTITSBUS = [ /&lt;/u, /&gt;/u, /&quot;/u, /&apos;/u, /&amp;/u ]
+    SLAICEPS = [ '<', '>', '"', "'", '&' ].freeze
+    SETUTITSBUS = [ /&lt;/u, /&gt;/u, /&quot;/u, /&apos;/u, /&amp;/u ].freeze
 
     # If +raw+ is true, then REXML leaves the value alone
     attr_accessor :raw
 
     NEEDS_A_SECOND_CHECK = /(<|&((#{Entity::NAME});|(#0*((?:\d+)|(?:x[a-fA-F0-9]+)));)?)/um
+    ENTITY_NAME_PATTERN = /\A#{Entity::NAME}\z/um
     NUMERICENTITY = /&#0*((?:\d+)|(?:x[a-fA-F0-9]+));/
     VALID_CHAR = [
       0x9, 0xA, 0xD,
       (0x20..0xD7FF),
       (0xE000..0xFFFD),
       (0x10000..0x10FFFF)
-    ]
+    ].freeze
 
     VALID_XML_CHARS = Regexp.new('^['+
       VALID_CHAR.map { |item|
@@ -38,7 +40,7 @@ module REXML
           [item.first, '-'.ord, item.last].pack('UUU').force_encoding('utf-8')
         end
       }.join +
-    ']*$')
+    ']*$').freeze
 
     # Constructor
     # +arg+ if a String, the content is set to the String.  If a Text,
@@ -126,19 +128,21 @@ module REXML
         end
       end
 
-      pos = 0
-      while (index = string.index(/<|&/, pos))
-        if string[index] == "<"
-          raise "Illegal character \"#{string[index]}\" in raw string #{string.inspect}"
+      return string unless string.include?("&") || string.include?("<")
+
+      scanner = StringScanner.new(string)
+      while scanner.skip_until(/<|&/)
+        if scanner.matched == "<"
+          raise "Illegal character \"<\" in raw string #{string.inspect}"
         end
 
-        unless (end_index = string.index(/[^\s];/, index + 1))
-          raise "Illegal character \"#{string[index]}\" in raw string #{string.inspect}"
+        unless (value = scanner.scan_until(/[^\s];/))
+          raise "Illegal character \"&\" in raw string #{string.inspect}"
         end
+        value.chop!
 
-        value = string[(index + 1)..end_index]
         if /\s/.match?(value)
-          raise "Illegal character \"#{string[index]}\" in raw string #{string.inspect}"
+          raise "Illegal character \"&\" in raw string #{string.inspect}"
         end
 
         if value[0] == "#"
@@ -146,7 +150,7 @@ module REXML
 
           unless (/\A(\d+|x[0-9a-fA-F]+)\z/.match?(character_reference))
             if character_reference[0] == "x" || character_reference[-1] == "x"
-              raise "Illegal character \"#{string[index]}\" in raw string #{string.inspect}"
+              raise "Illegal character \"&\" in raw string #{string.inspect}"
             else
               raise "Illegal character #{string.inspect} in raw string #{string.inspect}"
             end
@@ -157,11 +161,9 @@ module REXML
           else
             raise "Illegal character #{string.inspect} in raw string #{string.inspect}"
           end
-        elsif !(/\A#{Entity::NAME}\z/um.match?(value))
-          raise "Illegal character \"#{string[index]}\" in raw string #{string.inspect}"
+        elsif !(ENTITY_NAME_PATTERN.match?(value))
+          raise "Illegal character \"&\" in raw string #{string.inspect}"
         end
-
-        pos = end_index + 1
       end
 
       string
@@ -334,61 +336,54 @@ module REXML
     end
 
     # Reads text, substituting entities
+    #
+    # Deprecated since 3.4.5. Use Text.unnormalize instead.
     def Text::read_with_substitution( input, illegal=nil )
-      copy = input.clone
-
-      if copy =~ illegal
+      Kernel.warn("#{name}.read_with_substitution is deprecated. " +
+                  "Use #{name}.unnormalize instead.", uplevel: 1)
+      copy = input.to_s
+      if illegal and copy =~ illegal
         raise ParseException.new( "malformed text: Illegal character #$& in \"#{copy}\"" )
-      end if illegal
-
-      copy.gsub!( /\r\n?/, "\n" )
-      if copy.include? ?&
-        copy.gsub!( SETUTITSBUS[0], SLAICEPS[0] )
-        copy.gsub!( SETUTITSBUS[1], SLAICEPS[1] )
-        copy.gsub!( SETUTITSBUS[2], SLAICEPS[2] )
-        copy.gsub!( SETUTITSBUS[3], SLAICEPS[3] )
-        copy.gsub!( SETUTITSBUS[4], SLAICEPS[4] )
-        copy.gsub!( /&#0*((?:\d+)|(?:x[a-f0-9]+));/ ) {
-          m=$1
-          #m='0' if m==''
-          m = "0#{m}" if m[0] == ?x
-          [Integer(m)].pack('U*')
-        }
       end
-      copy
+      unnormalize(copy)
     end
 
     EREFERENCE = /&(?!#{Entity::NAME};)/
+    DEFAULT_ENTITY_REPLACEMENTS = { "&" => "&amp;", ">" => "&gt;", "<" => "&lt;", '"' => "&quot;", "'" => "&apos;" }.freeze
+    DEFAULT_ENTITY_PATTERN = /[&><"']/
+    PREDEFINED_ENTITY_NAMES = %w[amp gt lt quot apos].freeze
+    private_constant :DEFAULT_ENTITY_REPLACEMENTS, :DEFAULT_ENTITY_PATTERN, :PREDEFINED_ENTITY_NAMES
+
     # Escapes all possible entities
     def Text::normalize( input, doctype=nil, entity_filter=nil )
       copy = input.to_s
-      # Doing it like this rather than in a loop improves the speed
-      #copy = copy.gsub( EREFERENCE, '&amp;' )
-      copy = copy.gsub( "&", "&amp;" ) if copy.include?("&")
-      if doctype
-        # Replace all ampersands that aren't part of an entity
+      return copy if copy.empty?
+
+      if doctype && !doctype.entities.equal?(DocType::DEFAULT_ENTITIES)
+        replacements = nil
         doctype.entities.each_value do |entity|
-          copy = copy.gsub( entity.value,
-            "&#{entity.name};" ) if entity.value and
-              not( entity_filter and entity_filter.include?(entity.name) )
+          next if PREDEFINED_ENTITY_NAMES.include?(entity.name)
+          value = entity.value
+          next if value.nil? || value.empty?
+          next if value.match?(DEFAULT_ENTITY_PATTERN)
+          next if entity_filter&.include?(entity.name)
+          next unless copy.include?(value)
+          replacements ||= DEFAULT_ENTITY_REPLACEMENTS.dup
+          replacements[value] ||= "&#{entity.name};"
         end
-      else
-        # Replace all ampersands that aren't part of an entity
-        DocType::DEFAULT_ENTITIES.each_value do |entity|
-          if copy.include?(entity.value)
-            copy = copy.gsub(entity.value, "&#{entity.name};" )
-          end
-        end
+        return copy.gsub(Regexp.union(replacements.keys), replacements) if replacements
       end
-      copy
+
+      return copy unless copy.match?(DEFAULT_ENTITY_PATTERN)
+      copy.gsub(DEFAULT_ENTITY_PATTERN, DEFAULT_ENTITY_REPLACEMENTS)
     end
 
     # Unescapes all possible entities
-    def Text::unnormalize( string, doctype=nil, filter=nil, illegal=nil, entity_expansion_text_limit: nil )
+    def Text::unnormalize( string, doctype=nil, filter=nil, illegal=nil, entity_expansion_text_limit: nil, expanding: nil )
       entity_expansion_text_limit ||= Security.entity_expansion_text_limit
       sum = 0
       string.gsub( /\r\n?/, "\n" ).gsub( REFERENCE ) {
-        s = Text.expand($&, doctype, filter)
+        s = Text.expand($&, doctype, filter, expanding: expanding)
         if sum + s.bytesize > entity_expansion_text_limit
           raise "entity expansion has grown too large"
         else
@@ -398,19 +393,33 @@ module REXML
       }
     end
 
-    def Text.expand(ref, doctype, filter)
+    # Expands a numeric character reference's code point to a String.
+    # Code points that are not valid XML characters are rejected, matching
+    # the validation Text.check applies to literal references. This keeps the
+    # entity-expansion path from emitting XML-forbidden characters (NUL,
+    # control chars, U+FFFE/U+FFFF, code points beyond U+10FFFF, ...).
+    def Text.expand_character_reference(code_point, reference)
+      case code_point
+      when *VALID_CHAR
+        [code_point].pack('U*')
+      else
+        raise ParseException.new("Illegal character reference: <#{reference}>")
+      end
+    end
+
+    def Text.expand(ref, doctype, filter, expanding: nil)
       if ref[1] == ?#
         if ref[2] == ?x
-          [ref[3...-1].to_i(16)].pack('U*')
+          expand_character_reference(ref[3...-1].to_i(16), ref)
         else
-          [ref[2...-1].to_i].pack('U*')
+          expand_character_reference(ref[2...-1].to_i, ref)
         end
       elsif ref == '&amp;'
         '&'
       elsif filter and filter.include?( ref[1...-1] )
         ref
       elsif doctype
-        doctype.entity( ref[1...-1] ) or ref
+        doctype.entity( ref[1...-1], expanding: expanding ) or ref
       else
         entity_value = DocType::DEFAULT_ENTITIES[ ref[1...-1] ]
         entity_value ? entity_value.value : ref

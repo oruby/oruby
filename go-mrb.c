@@ -2702,6 +2702,10 @@ sym_key_needs_quote(mrb_state *mrb, mrb_sym sym)
   const char *d = mrb_sym_dump(mrb, sym);
   if (!d || d[0] == '"') return TRUE;
   if (s[0] == '@' || s[0] == '$' || s[0] == '!') return TRUE;
+  for (mrb_int i = 0, n = 1; i < len; i += n) {
+    n = 1;
+    if ((unsigned char)s[i] >= 0x80 && (!oruby_uni_printable(mrb_utf8_decode(s + i, s + len, &n)) || n < 2)) return TRUE;
+  }
   return strchr("+-*/`%^&|]<=>~@", s[len - 1]) != NULL;
 }
 
@@ -4514,6 +4518,7 @@ extern void mrb_gc_each_live_object(mrb_state *mrb, mrb_each_object_callback *ca
 struct oruby_subclass_pair {
   struct RClass *parent;
   struct RClass *child;
+  size_t seq; /* as the heap gave them: the newest first */
 };
 
 struct oruby_subclass_cache {
@@ -4569,6 +4574,7 @@ static int oruby_collect_subclasses(mrb_state *mrb, struct RBasic *obj, void *da
       }
       cache->pairs[cache->len].parent = parent;
       cache->pairs[cache->len].child = c;
+      cache->pairs[cache->len].seq = cache->len;
       cache->len++;
     }
   }
@@ -4580,7 +4586,8 @@ static int oruby_subclass_pair_cmp(const void *a, const void *b) {
   const struct oruby_subclass_pair *pb = (const struct oruby_subclass_pair *)b;
   if ((uintptr_t)pa->parent < (uintptr_t)pb->parent) return -1;
   if ((uintptr_t)pa->parent > (uintptr_t)pb->parent) return 1;
-  return 0;
+  /* the oldest first, as MRI 4.1 */
+  return pa->seq > pb->seq ? -1 : pa->seq < pb->seq;
 }
 
 static mrb_value class_inherited_cache_m(mrb_state *mrb, mrb_value self) {

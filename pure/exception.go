@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"github.com/oruby/oruby/internal/oserr"
 )
 
 type rawBacktraceFrame struct {
@@ -203,7 +205,7 @@ func (mrb *MrbState) errExc(err error) *RBasic {
 		en = osErrno(en)
 		if name, ok := errnoNames[en]; ok {
 			if c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name)); c.Class() != nil {
-				exc := mrb.newExc(c.Class(), pipeErrMessage(err, en))
+				exc := mrb.newExc(c.Class(), mrb.osMessage(err, en))
 				exc.exc().errno, exc.exc().hasErrno = int64(en), true
 				return exc.basic()
 			}
@@ -265,6 +267,15 @@ func (mrb *MrbState) NotImplemented() Value {
 	return mrb.Raise(mrb.notImpError, "not implemented")
 }
 
+// osMessage is the message of err, an OS error, as MRI words it: "No such file
+// or directory @ rb_sysopen - /x".
+func (mrb *MrbState) osMessage(err error, en syscall.Errno) string {
+	if fn, detail, ok := oserr.Describe(err, mrb.SymName(mrb.GetMID())); ok {
+		return strerror(int64(en)) + " @ " + fn + " - " + detail
+	}
+	return errnoMessage(err, en)
+}
+
 // errnoMessage is the text of err, an OS error: MRI's own for a bare errno
 // ("No child processes").
 func errnoMessage(err error, en syscall.Errno) string {
@@ -299,7 +310,7 @@ func (mrb *MrbState) SysFail(err error) Value {
 		en = osErrno(en)
 		if name, ok := errnoNames[en]; ok {
 			if c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name)); c.Class() != nil {
-				exc := mrb.newExc(c.Class(), errnoMessage(err, en))
+				exc := mrb.newExc(c.Class(), mrb.osMessage(err, en))
 				exc.exc().errno, exc.exc().hasErrno = int64(en), true
 				return mrb.ExcRaise(exc.Value())
 			}

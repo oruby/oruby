@@ -1,12 +1,14 @@
 package file
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/user"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	rt "github.com/oruby/oruby/rt"
 )
@@ -45,10 +47,8 @@ func initDir(mrb *rt.MrbState) {
 	dirClass.DefineClassMethod("getwd", dirGetwd, 0)
 	dirClass.DefineClassMethod("pwd", dirGetwd, 0)
 	dirClass.DefineClassMethod("chroot", dirChroot, mrb.ArgsReq(1))
-	dirClass.DefineClassMethod("mkdir", dirMkdir, mrb.ArgsArg(1, 1))
-	dirClass.DefineClassMethod("rmdir", dirRmdir, mrb.ArgsReq(1))
-	dirClass.DefineClassMethod("delete", dirRmdir, mrb.ArgsReq(1))
-	dirClass.DefineClassMethod("unlink", dirRmdir, mrb.ArgsReq(1))
+	dirClass.DefineClassMethod("__oruby_mkdir", dirMkdir, mrb.ArgsReq(3))
+	dirClass.DefineClassMethod("__oruby_rmdir", dirRmdir, mrb.ArgsReq(3))
 	dirClass.DefineClassMethod("home", dirHome, mrb.ArgsOpt(1))
 
 	dirClass.DefineClassMethod("__oruby_glob", dirGlob, mrb.ArgsReq(4))
@@ -253,7 +253,7 @@ func dirEntries(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		return ret
 	}
-	f, err := os.Open(resolveOrbPath(mrb, dir))
+	f, err := openDir(resolveOrbPath(mrb, dir))
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -413,6 +413,7 @@ func dirGetwd(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.StrNew(filepath.ToSlash(dir))
 }
 
+// dirMkdir is Dir.mkdir (dir_glob.rb): path, mode, parents
 func dirMkdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	dir, err := pathString(mrb, args.Item(0))
@@ -420,30 +421,95 @@ func dirMkdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return raisePathError(mrb, err)
 	}
 	perm := int(os.ModePerm)
-	if args.Len() > 1 {
+	if !args.Item(1).IsNil() {
 		perm, err = toInt(mrb, args.Item(1))
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
 	}
-	err = os.Mkdir(resolveOrbPath(mrb, dir), permMode(perm))
-	if err != nil {
-		return mrb.SysFail(err)
+	path := resolveOrbPath(mrb, dir)
+	parents := args.Item(2).Bool()
+	if parents {
+		for i := 1; i < len(path) && err == nil; i++ {
+			if os.IsPathSeparator(path[i]) && !os.IsPathSeparator(path[i-1]) && strings.Trim(path[i:], "/"+string(os.PathSeparator)) != "" {
+				err = mkdirUnlessDir(path[:i], os.ModePerm)
+			}
+		}
+		if err != nil {
+			return sysFailIn(mrb, err, "dir_s_mkdir", dir)
+		}
+		if fi, serr := os.Stat(path); serr == nil && fi.IsDir() {
+			return rt.Int(0)
+		}
 	}
-	dirMkdirMode(resolveOrbPath(mrb, dir), perm)
+	if err = os.Mkdir(path, permMode(perm)); err != nil {
+		if parents && isDir(path) { // made by another process meanwhile
+			return rt.Int(0)
+		}
+		return sysFailIn(mrb, err, "dir_s_mkdir", dir)
+	}
+	dirMkdirMode(path, perm)
 	return rt.Int(0)
 }
 
+func isDir(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.IsDir()
+}
+
+func mkdirUnlessDir(path string, perm os.FileMode) error {
+	if isDir(path) {
+		return nil
+	}
+	err := os.Mkdir(path, perm)
+	switch {
+	case err == nil || isDir(path): // or made by another process meanwhile
+		return nil
+	case errors.Is(err, os.ErrExist):
+		return syscall.ENOTDIR
+	}
+	return err
+}
+
+// dirRmdir is Dir.rmdir (dir_glob.rb): path, parents, ignore_non_empty
+// (true, false or :parents)
 func dirRmdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	dir, err := pathString(mrb, mrb.GetArgsFirst())
+	args := mrb.GetArgs()
+	dir, err := pathString(mrb, args.Item(0))
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	err = dirSysRmdir(resolveOrbPath(mrb, dir))
-	if err != nil {
+	ignore := args.Item(2)
+	path := resolveOrbPath(mrb, dir)
+	if err = dirSysRmdir(path); err != nil {
+		// ErrExist has ENOTEMPTY too
+		if !ignore.IsSymbol() && ignore.Bool() && errors.Is(err, os.ErrExist) {
+			return rt.Int(0)
+		}
 		return sysFailIn(mrb, err, "dir_s_rmdir", dir)
 	}
-	return rt.Int(0)
+	if !args.Item(1).Bool() {
+		return rt.Int(0)
+	}
+	seps := "/" + string(os.PathSeparator)
+	for {
+		path = strings.TrimRight(path, seps)
+		i := strings.LastIndexAny(path, seps)
+		if i < 0 {
+			return rt.Int(0)
+		}
+		parent := strings.TrimRight(path[:i], seps)
+		if parent == "" || parent == "." || parent == filepath.VolumeName(parent) {
+			return rt.Int(0)
+		}
+		path = parent
+		if err = dirSysRmdir(path); err != nil {
+			if ignore.Bool() && (errors.Is(err, os.ErrExist) || ignore.IsSymbol() && errors.Is(err, os.ErrNotExist)) {
+				return rt.Int(0)
+			}
+			return sysFailIn(mrb, err, "dir_s_rmdir", dir)
+		}
+	}
 }
 
 func dirHome(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -548,6 +614,7 @@ func scanDir(mrb *rt.MrbState, path string, enc rt.Value, block rt.Value) rt.Mrb
 		entries, err = mrb.OrbReadDir(path)
 	} else {
 		entries, err = os.ReadDir(path)
+		err = dirOpenError(err)
 	}
 	if err != nil {
 		return mrb.SysFail(err)
@@ -592,6 +659,9 @@ func dirExist(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	if strings.IndexByte(dir, 0) >= 0 {
+		return mrb.EArgumentError().Raise("path name contains null byte")
+	}
 	dir = resolveOrbPath(mrb, dir)
 	if rt.IsOrbVirtualPath(dir) {
 		stat, err := mrb.OrbStat(dir)
@@ -610,7 +680,7 @@ func dirExist(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func dirIsEmpty(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	arg := mrb.GetArgsFirst()
 	if strings.ContainsRune(arg.String(), 0) {
-		return mrb.EArgumentError().Raise("string contains null byte")
+		return mrb.EArgumentError().Raise("path name contains null byte")
 	}
 	dir, err := rt.FSPath(mrb, arg)
 	if err != nil {
@@ -625,7 +695,7 @@ func dirIsEmpty(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return rt.Bool(len(entries) == 0)
 	}
 
-	f, err := os.Open(resolveOrbPath(mrb, dir))
+	f, err := openDir(resolveOrbPath(mrb, dir))
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -899,7 +969,7 @@ func eachName(mrb *rt.MrbState, dir string, skipDots bool, f func(s string) erro
 			names[i] = e.Name()
 		}
 	} else {
-		fd, err := os.Open(dir)
+		fd, err := openDir(dir)
 		if err != nil {
 			return err
 		}
@@ -927,4 +997,13 @@ func eachName(mrb *rt.MrbState, dir string, skipDots bool, f func(s string) erro
 		}
 	}
 	return nil
+}
+
+// dirOpenError is err with the operation of opening a directory: the message
+// of its Errno names MRI's dir_initialize, not rb_sysopen.
+func dirOpenError(err error) error {
+	if pe, ok := err.(*os.PathError); ok && pe.Op == "open" {
+		return &os.PathError{Op: "opendir", Path: pe.Path, Err: pe.Err}
+	}
+	return err
 }

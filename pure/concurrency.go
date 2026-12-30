@@ -411,7 +411,8 @@ func (mrb *MrbState) initConcurrency() {
 
 func initMonitorGem(mrb *MrbState) any {
 	mixin := mrb.DefineModule("MonitorMixin")
-	monCls := mrb.DefineClass("Monitor", mrb.objectClass)
+	monCls := mrb.DefineClassUnder(mrb.DefineClass("Thread", mrb.objectClass), "Monitor", mrb.objectClass)
+	mrb.ConstSet(mrb.objectClass, mrb.Intern("Monitor"), monCls.Value())
 	MrbSetInstanceTT(monCls, MrbTTCData)
 	mrb.IncludeModule(monCls, mixin)
 
@@ -477,7 +478,8 @@ func initMonitorGem(mrb *MrbState) any {
 	monOwned := func(mrb *MrbState, self Value) Value {
 		return BoolValue(getMon(mrb, self).owner == mrb.c.fib)
 	}
-	cvCls := mrb.DefineClassUnder(mixin, "ConditionVariable", mrb.objectClass)
+	cvCls := mrb.DefineClassUnder(monCls, "ConditionVariable", mrb.objectClass)
+	mrb.ConstSet(mixin, mrb.Intern("ConditionVariable"), cvCls.Value())
 	MrbSetInstanceTT(cvCls, MrbTTCData)
 	cvCls.DefineMethodV("wait", func(mrb *MrbState, self Value) Value {
 		cv, _ := mrb.DataGetInterface(self).(*rubyCondition)

@@ -267,9 +267,14 @@ func dateStrftime(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 type parsed map[string]interface{}
 
 func (p parsed) toRuby(mrb *rt.MrbState) rt.Value {
+	return p.ordered(mrb, "year", "mon", "mday", "yday", "cwyear", "cweek", "cwday")
+}
+
+// ordered is toRuby with the date's keys in the order given.
+func (p parsed) ordered(mrb *rt.MrbState, date ...string) rt.Value {
 	h := mrb.HashNew()
-	for _, k := range []string{"year", "mon", "mday", "yday", "cwyear", "cweek", "cwday", "wday",
-		"wnum0", "wnum1", "hour", "min", "sec", "sec_fraction", "zone", "offset", "seconds", "_comp", "_bc", "leftover"} {
+	for _, k := range append(date, "wday",
+		"wnum0", "wnum1", "hour", "min", "sec", "sec_fraction", "zone", "offset", "seconds", "leftover") {
 		v, ok := p[k]
 		if !ok {
 			continue
@@ -769,9 +774,6 @@ func dateParse(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	if err != nil {
 		return rb.TypeError(mrb, err)
 	}
-	if len(str) > 128 {
-		return mrb.Raise(mrb.EArgumentError(), "string length ("+strconv.Itoa(len(str))+") exceeds the limit 128")
-	}
 	return parseDate(str, a[1].Bool()).toRuby(mrb)
 }
 
@@ -973,13 +975,13 @@ func strictParse(mrb *rt.MrbState, v rt.Value, parsers []strictParser) rt.MrbVal
 	if err != nil {
 		return rb.TypeError(mrb, err)
 	}
-	if len(str) > 128 {
-		return mrb.Raise(mrb.EArgumentError(), "string length ("+strconv.Itoa(len(str))+") exceeds the limit 128")
-	}
 	for _, sp := range parsers {
 		if m := sp.re().FindStringSubmatch(str); m != nil {
 			p := parsed{}
 			sp.f(p, m)
+			if &parsers[0] == &isoParsers[0] { // the order MRI reads them in
+				return p.ordered(mrb, "mday", "yday", "cweek", "cwday", "cwyear", "year", "mon")
+			}
 			return p.toRuby(mrb)
 		}
 	}

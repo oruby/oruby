@@ -1649,7 +1649,10 @@ class Addrinfo
   def to_sockaddr
     @sockaddr
   end
-  alias_method :to_s, :to_sockaddr
+
+  def to_s
+    @sockaddr
+  end
 
   def ip?
     @afamily == Socket::AF_INET || @afamily == Socket::AF_INET6

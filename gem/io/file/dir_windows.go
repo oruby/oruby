@@ -62,17 +62,17 @@ func openDir(path string) (*os.File, error) {
 	if st, err := os.Stat(path); err != nil {
 		return nil, err
 	} else if !st.IsDir() {
-		return nil, &os.PathError{Op: "open", Path: path, Err: errNotDir}
+		return nil, &os.PathError{Op: "opendir", Path: path, Err: errNotDir}
 	}
 	p, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, &os.PathError{Op: "opendir", Path: path, Err: err}
 	}
 	h, err := syscall.CreateFile(p, syscall.GENERIC_READ,
 		syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE,
 		nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, &os.PathError{Op: "opendir", Path: path, Err: err}
 	}
 	return os.NewFile(uintptr(h), path), nil
 }

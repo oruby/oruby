@@ -6,7 +6,7 @@ of the same bytecode compiler, Pike VM, backtracker, and search windows.
 An import of only `gem/regexp` continues to select the RE2 path.
 
 The port tracks mruby revision `a51fac84c`. Run
-`go generate ./gem/regexp/mrbre` to regenerate the Unicode 17.0.0
+`go generate ./gem/regexp/mrbre` to regenerate the Unicode 18.0.0
 character type, property, script, and simple case-folding tables directly
 from the pinned mruby headers. The port always has Unicode data.
 The executor also incorporates the capture-sensitive empty-iteration fix
@@ -32,7 +32,7 @@ code as a distinct internal rune, leaving ASCII syntax intact. The matcher
 can distinguish two legacy characters that share a Unicode mapping, such as
 Windows-31J `81 E0` and `87 90`. MatchData reports positions and slices in the
 original subject. The generator reads the Japanese script and case-fold
-tables from MRI 4.1.0-preview1. The main UTF-8 and binary matcher loops use
+tables from MRI 4.1.0. The main UTF-8 and binary matcher loops use
 their existing input representations.
 
 Pure Strings retain Japanese encoding tags and can convert to and from
@@ -41,7 +41,7 @@ independent of the `String#encode` conversion.
 
 The Go engine's `\X` matches one extended grapheme cluster and can be
 combined with the absent operator and other native syntax. Its property
-tables come from Unicode 17.0.0. A recursion-level reference such as
+tables come from Unicode 18.0.0. A recursion-level reference such as
 `\k<name+1>` uses capture history tracked on the backtracking undo stack.
 Successful lookarounds retain captures, and failed alternatives restore
 the earlier history. The compiler also records the nested-repeat warning
@@ -61,7 +61,7 @@ to regenerate the extension tables offline.
 ```sh
 go generate ./gem/regexp/mrbre
 
-ORUBY_MRI="$HOME/.local/share/mise/installs/ruby/4.1.0-preview1/bin/ruby" \
+ORUBY_MRI="$HOME/.local/share/mise/installs/ruby/4.1/bin/ruby" \
   CGO_ENABLED=0 go test -count=1 -tags oruby_pure ./gem/regexp/full
 
 ORUBY_GRAPHEME_TEST=/path/to/GraphemeBreakTest.txt \
@@ -119,7 +119,7 @@ static regexp literals and constructor calls from its own tests and from
 the ruby/spec regexp, MatchData, String and StringScanner directories.
 
 ```sh
-ruby="$HOME/.local/share/mise/installs/ruby/4.1.0-preview1/bin/ruby"
+ruby="$HOME/.local/share/mise/installs/ruby/4.1/bin/ruby"
 corpus=$(mktemp)
 "$ruby" gem/regexp/full/testdata/mrbre_corpus.rb \
   mruby/mrbgems/mruby-regexp ../oruby_test/spec/ruby > "$corpus"
