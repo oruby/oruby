@@ -1,0 +1,7 @@
+object => ":pub"
+self => ":self_pub"
+private => ":last"
+private list => "301"
+later body => "3"
+module_function object => "[:pub, [:x]]"
+module_function => "[2, 301]"

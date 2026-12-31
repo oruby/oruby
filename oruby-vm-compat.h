@@ -62,7 +62,6 @@ oruby_chilled_mutation(mrb_state *mrb, struct RBasic *obj)
 #define ORUBY_MT_OWNED_ROM_BIT (1 << 27)
 void oruby_set_inherited_visibility(mrb_state *, struct RClass *, mrb_sym, uint32_t);
 struct RClass *oruby_visibility_owner(mrb_state *, struct RClass *, struct RClass *, mrb_sym);
-mrb_value mrb_mod_eqq(mrb_state *, mrb_value);
 
 /* Whether o->c is o's own singleton class. A metaclass (the singleton class
    of a class or of a singleton class) without one has as its class the

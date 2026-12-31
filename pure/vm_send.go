@@ -655,6 +655,11 @@ func (mrb *MrbState) vmSuper(a int, b uint16, site *callCache) int {
 
 func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *CallInfo) {
 	vis := ci.vis
+	if target != mrb.crefClass(ci) {
+		// `def obj.x` (OP_SCLASS + OP_DEF when the irep index does not fit
+		// OP_SDEF): the scope's visibility is for the scope's class alone
+		vis = VisPublic
+	}
 	if target == mrb.objectClass && ci.proc != nil && ci.proc.upper == nil {
 		// a top-level def is private, as in CRuby
 		vis = VisPrivate

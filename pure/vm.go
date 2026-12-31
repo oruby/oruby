@@ -1067,6 +1067,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				goto status
 			case OpBREAK:
 				ra := int(in.a())
+				fs.ci.pc = pc + 1
 				st, fs.result = mrb.vmBreak(ra)
 				goto status
 			case OpBLKPUSH:

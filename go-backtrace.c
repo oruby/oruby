@@ -472,6 +472,10 @@ static mrb_value errinfo_get(mrb_state *mrb) {
 }
 
 static void errinfo_set(mrb_state *mrb, mrb_value v) {
+  /* an ensure assigns what unwinds through it (upstream f0551551f), which can
+     also be a break, or a compiled break or return (goaot.go): not $! */
+  if (!mrb_nil_p(v) && (!mrb_exception_p(v) || !mrb_obj_is_kind_of(mrb, v, mrb->eException_class) ||
+      strncmp(mrb_obj_classname(mrb, v), "ORubyAot", 8) == 0)) return;
   mrb_iv_set(mrb, errinfo_holder(mrb), MRB_SYM(__oruby_errinfo__), v);
 }
 

@@ -17,6 +17,11 @@ func (mrb *MrbState) GVGet(k MrbSym) Value {
 
 // GVSet writes a global variable (mrb_gv_set).
 func (mrb *MrbState) GVSet(k MrbSym, v Value) {
+	// an ensure assigns what unwinds through it to $!, and only an exception
+	// is that: not a break, a throw, or a compiled break or return
+	if k == mrb.sym.errinfo && !v.IsNil() && (v.Type() != MrbTTException || mrb.AotIsUnwindValue(v) || !mrb.IsKindOf(v, mrb.exceptionClass)) {
+		return
+	}
 	if k == mrb.sym.lastMatch {
 		mrb.SetLastMatch(v) // frame-local (svar.go)
 		return

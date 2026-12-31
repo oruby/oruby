@@ -324,20 +324,6 @@ module ORubyVMCompat
           NEXT;
         }
     C
-    replace(source, '      regs[b] = mrb_bool_value(!mrb_break_p(exc) && mrb_obj_is_kind_of(mrb, exc, ec));', <<~'C'.chomp.gsub(/^/, "      "))
-      mrb_bool matches = FALSE;
-      if (!mrb_break_p(exc)) {
-        if (mrb_func_basic_p(mrb, e, MRB_OPSYM(eqq), mrb_mod_eqq)) {
-          matches = mrb_obj_is_kind_of(mrb, exc, ec);
-        }
-        else {
-          matches = mrb_test(mrb_funcall_id(mrb, e, MRB_OPSYM(eqq), 1, exc));
-          ci = mrb->c->ci;
-          regs = ci->stack;
-        }
-      }
-      regs[b] = mrb_bool_value(matches);
-    C
     replace(source, 'argc < 15 && MRB_PROC_STRICT_P(ci->proc)) {',
       'argc < 15 && !ci->kw && MRB_PROC_STRICT_P(ci->proc)) {')
     replace(source, 'argc+ci->kw != m1)) { /* count kdict too */', 'argc != m1)) {')
@@ -1324,46 +1310,6 @@ module ORubyVMCompat
     C
   end
 
-  # Push-after-shift into shared buffer is superseded upstream (19ebe99da + 76c433098).
-  # Keep unshift gap-allocation for queues.
-  def self.array_queue(source)
-    replace(source, "    ptr = a->as.heap.ptr;\n  }\n  else {\n    /* more elements than `a` has are those of another array, which shares the\n       buffer and keeps it */\n    mrb_bool same = argv == ARY_PTR(a) && argc <= len;\n", <<~'C')
-          ptr = a->as.heap.ptr;
-        }
-        else if (len >= 32 && len < ARY_MAX_SIZE / 4 && argc < ARY_MAX_SIZE / 4) {
-          ary_modify_check(mrb, a);
-          mrb_int room = len / 2 + 16, capa = room + argc + len;
-          mrb_value *buf = (mrb_value*)mrb_malloc(mrb, sizeof(mrb_value) * capa);
-          mrb_shared_array *shared = (mrb_shared_array*)mrb_malloc_simple(mrb, sizeof(mrb_shared_array));
-          if (!shared) {
-            mrb_free(mrb, buf);
-            mrb_exc_raise(mrb, mrb_obj_value(mrb->nomem_err));
-          }
-          ptr = buf + room;
-          array_copy(ptr, argv, argc);
-          array_copy(ptr + argc, ARY_PTR(a), len);
-          if (ARY_SHARED_P(a)) mrb_ary_decref(mrb, a->as.heap.aux.shared);
-          else if (!ARY_EMBED_P(a)) mrb_free(mrb, a->as.heap.ptr);
-          ARY_UNSET_EMBED_FLAG(a);
-          shared->refcnt = 1;
-          shared->ptr = buf;
-          shared->len = capa;
-          a->as.heap.aux.shared = shared;
-          a->as.heap.ptr = ptr;
-          a->as.heap.len = len + argc;
-          ARY_SET_SHARED_FLAG(a);
-          while (argc--) {
-            mrb_field_write_barrier_value(mrb, (struct RBasic *)a, ptr[argc]);
-          }
-          return self;
-        }
-        else {
-          /* more elements than `a` has are those of another array, which shares the
-             buffer and keeps it */
-          mrb_bool same = argv == ARY_PTR(a) && argc <= len;
-    C
-  end
-
   # `s[i] = "x"` on ASCII text with ASCII leaves ASCII: known, so that the
   # next index into it need not read the whole String again
   def self.string_splice(source)
@@ -2101,7 +2047,6 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       }
       if ((MRB_PROC_CFUNC_P(p) && !aot) || MRB_PROC_ALIAS_P(p)) return m;
     C
-    replace(source, "static mrb_value\nmrb_mod_eqq(mrb_state *mrb,", "mrb_value\nmrb_mod_eqq(mrb_state *mrb,")
     replace(source, '  if (o->c->tt == MRB_TT_SCLASS) return;', <<~'C'.chomp.gsub(/^/, "  "))
       if (o->c->tt == MRB_TT_SCLASS) return;
       if (o->tt == MRB_TT_STRING && (o->flags & ORUBY_STRING_CHILLED) && !mrb_frozen_p(o)) {
@@ -3134,12 +3079,6 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       static const uint8_t deconstructed[] = "__oruby_deconstructed";
       genop_3(s, OP_SEND, reg, new_sym(s, nsym(s->c->p, deconstructed, sizeof(deconstructed)-1)), 0);
     C
-    replace(source, '      memcpy(s->irep->lv, prev->irep->lv, lv_size);', <<~'C'.chomp.gsub(/^/, "      "))
-      /* Binding reaches the outer names through upvars. The synthetic
-       * iteration block uses its registers for the argument and temporaries.
-       * Keep unnamed slots for the compiler's local-variable dump format. */
-      memset(s->irep->lv, 0, lv_size);
-    C
     replace(source, <<~'C'.chomp.gsub(/^/, "        "), <<~'C'.chomp.gsub(/^/, "        "))
       push_n(2); pop_n(2); /* space for one arg and a block */
       pop();
@@ -3643,27 +3582,27 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       static void
       migrate_to_hash_table(mrb_state *mrb)
     C
-    replace(source, "sym_intern_common(mrb_state *mrb, const char *name, size_t len, mrb_bool lit)\n", "sym_intern_common(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, uint8_t slot)\n")
+    replace(source, "sym_intern_common(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, mrb_sym made)\n", "sym_intern_common(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, mrb_sym made, uint8_t slot)\n")
     replace(source, "    mrb->sym_flags[sym] = SYM_FL_DYNAMIC;\n", "    mrb->sym_flags[sym] = SYM_FL_DYNAMIC | (uint8_t)(slot << ORUBY_SYM_ENC_SHIFT);\n")
     replace(source, "  else {\n    mrb->sym_flags[sym] = 0;\n  }\n  return sym;\n", "  else {\n    mrb->sym_flags[sym] = (uint8_t)(slot << ORUBY_SYM_ENC_SHIFT);\n  }\n  return sym;\n")
-    replace(source, "sym_intern_linear_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit)\n{\n  mrb_sym sym = sym_intern_common(mrb, name, len, lit);",
-      "sym_intern_linear_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, uint8_t slot)\n{\n  mrb_sym sym = sym_intern_common(mrb, name, len, lit, slot);")
-    replace(source, "    return sym_intern_linear_mode(mrb, name, len, lit);", "    return sym_intern_linear_mode(mrb, name, len, lit, slot);")
-    replace(source, "sym_intern_hash_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit)\n",
-      "sym_intern_hash_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, uint8_t slot)\n")
-    replace(source, "  mrb_sym sym = sym_intern_common(mrb, name, len, lit);\n  symhash_put(mrb, ht, sym);",
-      "  mrb_sym sym = sym_intern_common(mrb, name, len, lit, slot);\n  symhash_put(mrb, ht, sym);")
-    replace(source, "    return sym_intern_hash_mode(mrb, name, len, lit);", "    return sym_intern_hash_mode(mrb, name, len, lit, slot);")
-    replace(source, "static mrb_sym\nsym_intern(mrb_state *mrb, const char *name, size_t len, mrb_bool lit)\n{\n  mrb_sym sym;\n\n  sym_validate_len(mrb, len);\n  sym = find_symbol(mrb, name, len);\n",
-      "static mrb_sym\nsym_intern_slot(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, uint8_t slot)\n{\n  mrb_sym sym;\n\n  sym_validate_len(mrb, len);\n  sym = find_symbol_slot(mrb, name, len, slot);\n")
-    replace(source, "    sym = find_symbol(mrb, name, len);\n    if (sym > 0) return sym;\n    if (mrb->dynamic_sym_count >= MRB_SYMBOL_MAX) {",
-      "    sym = find_symbol_slot(mrb, name, len, slot);\n    if (sym > 0) return sym;\n    if (mrb->dynamic_sym_count >= MRB_SYMBOL_MAX) {")
+    replace(source, "sym_intern_linear_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, mrb_sym made)\n{\n  mrb_sym sym = sym_intern_common(mrb, name, len, lit, made);",
+      "sym_intern_linear_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, mrb_sym made, uint8_t slot)\n{\n  mrb_sym sym = sym_intern_common(mrb, name, len, lit, made, slot);")
+    replace(source, "    sym = sym_intern_linear_mode(mrb, name, len, lit, made);", "    sym = sym_intern_linear_mode(mrb, name, len, lit, made, slot);")
+    replace(source, "sym_intern_hash_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, mrb_sym made)\n",
+      "sym_intern_hash_mode(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, mrb_sym made, uint8_t slot)\n")
+    replace(source, "  mrb_sym sym = sym_intern_common(mrb, name, len, lit, made);\n  if (sym == 0) return 0;\n  symhash_put(mrb, ht, sym);",
+      "  mrb_sym sym = sym_intern_common(mrb, name, len, lit, made, slot);\n  if (sym == 0) return 0;\n  symhash_put(mrb, ht, sym);")
+    replace(source, "    sym = sym_intern_hash_mode(mrb, name, len, lit, made);", "    sym = sym_intern_hash_mode(mrb, name, len, lit, made, slot);")
+    replace(source, "static mrb_sym\nsym_intern(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, mrb_bool code)\n{\n  mrb_sym sym, made;\n\n  sym_validate_len(mrb, len);\n retry:\n  made = mrb->sym_made;\n  sym = find_symbol(mrb, name, len);\n",
+      "static mrb_sym\nsym_intern_slot(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, mrb_bool code, uint8_t slot)\n{\n  mrb_sym sym, made;\n\n  sym_validate_len(mrb, len);\n retry:\n  made = mrb->sym_made;\n  sym = find_symbol_slot(mrb, name, len, slot);\n")
+    replace(source, "    sym = find_symbol(mrb, name, len);\n    if (sym > 0) return sym;\n    if (!code && mrb->dynamic_sym_count >= MRB_SYMBOL_MAX) {",
+      "    sym = find_symbol_slot(mrb, name, len, slot);\n    if (sym > 0) return sym;\n    if (!code && mrb->dynamic_sym_count >= MRB_SYMBOL_MAX) {")
     replace(source, "MRB_API mrb_sym\nmrb_intern(mrb_state *mrb, const char *name, size_t len)\n", <<~'C')
       /* A name with other than ASCII bytes in an irep read in while
          oruby_load_sym_slot is set (mruby_compat.c, for non-UTF-8 source)
          takes that encoding. */
       static mrb_sym
-      sym_intern(mrb_state *mrb, const char *name, size_t len, mrb_bool lit)
+      sym_intern(mrb_state *mrb, const char *name, size_t len, mrb_bool lit, mrb_bool code)
       {
         uint8_t slot = 0;
         if (oruby_load_sym_slot) {
@@ -3671,13 +3610,13 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
             if ((unsigned char)name[i] >= 0x80) { slot = oruby_load_sym_slot; break; }
           }
         }
-        return sym_intern_slot(mrb, name, len, lit, slot);
+        return sym_intern_slot(mrb, name, len, lit, code, slot);
       }
 
       mrb_sym
       oruby_intern_enc(mrb_state *mrb, const char *name, size_t len, uint8_t slot)
       {
-        return sym_intern_slot(mrb, name, len, FALSE, slot & ORUBY_SYM_ENC_MASK);
+        return sym_intern_slot(mrb, name, len, FALSE, FALSE, slot & ORUBY_SYM_ENC_MASK);
       }
 
       uint8_t
@@ -4223,7 +4162,6 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   end
 
   def self.array_splat(source)
-    array_queue(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <mruby/variable.h>")
     replace(source, '  if (!mrb_respond_to(mrb, v, MRB_SYM(to_a))) {', <<~'C'.chomp.gsub(/^/, "  "))
       if (mrb_nil_p(v)) return mrb_ary_new(mrb);

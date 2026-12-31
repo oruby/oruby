@@ -24,7 +24,7 @@ func TestConversionCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	accepted := map[string]bool{"sclass vis": true} // names the object, not its class
-	for _, name := range []string{"equality", "conversions", "frozen", "delegate_hard", "delegateclass", "respondto", "implicit", "long_sequences", "sets_and_sorts", "stringio_random", "stringio_edges", "stringio_encodings", "ruby41", "ruby41_libs"} {
+	for _, name := range []string{"equality", "conversions", "frozen", "delegate_hard", "delegateclass", "respondto", "implicit", "long_sequences", "sets_and_sorts", "stringio_random", "stringio_edges", "stringio_encodings", "ruby41", "ruby41_libs", "ensure_errinfo", "masgn_order", "def_visibility"} {
 		t.Run(name, func(t *testing.T) {
 			src, err := os.ReadFile(filepath.Join(dir, name+".rb"))
 			if err != nil {

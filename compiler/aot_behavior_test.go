@@ -100,6 +100,33 @@ t("File.write via send") { f = "/tmp/aot_behavior_kw.txt"; File.send(:write, f, 
 	}
 }
 
+// TestAOTCaseFiles compiles case files of tools/purerun, which pure runs too,
+// for the C runtime, and compares them with Ruby 4.1's output.
+func TestAOTCaseFiles(t *testing.T) {
+	dir := filepath.Join("..", "tools", "purerun", "testdata")
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(b), "\r\n", "\n")
+	}
+	prelude := read("_prelude.rb")
+	for _, name := range []string{"ensure_errinfo", "masgn_order", "def_visibility"} {
+		t.Run(name, func(t *testing.T) {
+			got := strings.Split(aotRun(t, prelude+read(name+".rb"), 0), "\n")
+			for i, want := range strings.Split(read(name+".txt"), "\n") {
+				if i >= len(got) {
+					t.Fatalf("no line %q", want)
+				}
+				if got[i] != want {
+					t.Errorf("got  %s\nwant %s", got[i], want)
+				}
+			}
+		})
+	}
+}
+
 // Method#arity, #parameters and the argument checks of compiled methods, procs
 // and lambdas are those of bytecode ones.
 func TestAOTSignatures(t *testing.T) {

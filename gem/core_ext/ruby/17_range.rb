@@ -182,18 +182,6 @@ class Range
   end
 end
 
-class Range
-  alias __oruby_each each
-  # MRI names the class it can't iterate from
-  def each(&block)
-    b = self.begin
-    unless b.is_a?(Integer) || b.respond_to?(:succ) || !block
-      raise TypeError, "can't iterate from #{b.class}"
-    end
-    __oruby_each(&block)
-  end
-end
-
 # Range#cover? as MRI's range_cover: a value is between the boundaries
 # (r_cover_p); a Range is covered when its begin is and its end does not
 # reach past self's (r_cover_range_p, with max for an inclusive other

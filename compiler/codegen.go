@@ -4875,14 +4875,21 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		if idx > 0 && u.Instructions[idx-1].Op == OpMETHOD && u.Instructions[idx-1].A == a+1 {
 			child := u.Children[u.Instructions[idx-1].B]
 			ci := g.info[child]
+			end := ""
+			if !g.pure() {
+				// `def obj.x` past OP_SDEF's irep index comes as OP_SCLASS and
+				// OP_DEF: public, whatever the scope's visibility
+				e.w("\tmrb.AotDefPublic(r[%d] != mrb.AotDefTarget(cx))\n", a)
+				end = "mrb.AotDefPublic(false)\n\t"
+			}
 			if ci.vmMethod {
-				e.w("\t%s\n\t%s\n", e.defineVMMethod(fmt.Sprintf("r[%d]", a), e.sym(symName), child), e.chk(idx))
+				e.w("\t%s\n\t%s\n", e.defineVMMethod(fmt.Sprintf("r[%d]", a), e.sym(symName), child), end+e.chk(idx))
 			} else {
 				fast := g.fastFuncsArg(ci.fn)
 				if slot, tracked := g.trackedSlots[child]; tracked {
-					e.w("\tmrb.AotDefineMethodTrackedSig(%d, r[%d], %s, cx, %v, %s, %s%s)\n\t%s\n", slot, a, e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
+					e.w("\tmrb.AotDefineMethodTrackedSig(%d, r[%d], %s, cx, %v, %s, %s%s)\n\t%s\n", slot, a, e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, end+e.chk(idx))
 				} else {
-					e.w("\tmrb.AotDefineMethodSig(r[%d], %s, cx, %v, %s, %s%s)\n\t%s\n", a, e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
+					e.w("\tmrb.AotDefineMethodSig(r[%d], %s, cx, %v, %s, %s%s)\n\t%s\n", a, e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, end+e.chk(idx))
 				}
 			}
 		} else {
