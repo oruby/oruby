@@ -276,6 +276,12 @@ class Hash
     h
   end
 
+  def dig(key, *rest)
+    val = self[key]
+    return val if rest.empty? || nil.equal?(val)
+    Kernel.__oruby_dig(val, rest)
+  end
+
   def to_proc
     h = self
     ->(x) { h[x] }

@@ -412,6 +412,11 @@ static mrb_value bt_capture(mrb_state *mrb, ptrdiff_t top, mrb_int *rawp) {
 
 #define BT_IVAR(mrb) MRB_SYM(__oruby_bt__)
 
+static void bt_set(mrb_state *mrb, mrb_value exc, mrb_value bt) {
+  mrb_iv_remove(mrb, exc, MRB_SYM(__bt_locations__)); /* an earlier raise's */
+  mrb_iv_set(mrb, exc, BT_IVAR(mrb), bt);
+}
+
 /* Keeps the current stack for exc, which is being raised */
 void _orb_bt_keep(mrb_state *mrb, mrb_value exc) {
   if (!mrb_exception_p(exc) || mrb_frozen_p(mrb_obj_ptr(exc))) return;
@@ -426,7 +431,7 @@ void _orb_bt_keep(mrb_state *mrb, mrb_value exc) {
   mrb_value bt = bt_capture(mrb, top, &raw);
   /* the same frames mruby kept, or this is not the raise that kept them */
   if (raw == mrb_backtrace_len(mrb_obj_value(e->backtrace))) {
-    mrb_iv_set(mrb, exc, BT_IVAR(mrb), bt);
+    bt_set(mrb, exc, bt);
   }
   mrb_gc_arena_restore(mrb, ai);
 }
@@ -439,7 +444,7 @@ void _orb_bt_keep_now(mrb_state *mrb, mrb_value exc) {
   int ai = mrb_gc_arena_save(mrb);
   mrb_int raw;
   mrb_value bt = bt_capture(mrb, mrb->c->ci - mrb->c->cibase, &raw);
-  mrb_iv_set(mrb, exc, BT_IVAR(mrb), bt);
+  bt_set(mrb, exc, bt);
   mrb_gc_arena_restore(mrb, ai);
 }
 
@@ -688,19 +693,17 @@ static mrb_value exc_backtrace_m(mrb_state *mrb, mrb_value exc) {
   return exc_backtrace_orig(mrb, exc);
 }
 
-static mrb_value exc_locations_m(mrb_state *mrb, mrb_value exc) {
+mrb_value _orb_bt_locations(mrb_state *mrb, mrb_value exc) {
   mrb_sym cache = MRB_SYM(__bt_locations__);
   mrb_value locs = mrb_iv_get(mrb, exc, cache);
   if (mrb_array_p(locs)) return locs;
-  struct RException *e = mrb_exc_ptr(exc);
-  if (e->backtrace && e->backtrace->tt == MRB_TT_BACKTRACE) {
-    mrb_value bt = mrb_iv_get(mrb, exc, BT_IVAR(mrb));
-    if (mrb_data_p(bt) && DATA_TYPE(bt) == &bt_type) {
-      bt_data *d = bt_get(mrb, bt);
-      locs = bt_locations(mrb, d, 0, d->len);
-      mrb_obj_iv_set_force(mrb, mrb_obj_ptr(exc), cache, locs);
-      return locs;
-    }
+  /* the raise's own, also after set_backtrace gave other strings */
+  mrb_value bt = mrb_iv_get(mrb, exc, BT_IVAR(mrb));
+  if (mrb_data_p(bt) && DATA_TYPE(bt) == &bt_type) {
+    bt_data *d = bt_get(mrb, bt);
+    locs = bt_locations(mrb, d, 0, d->len);
+    mrb_obj_iv_set_force(mrb, mrb_obj_ptr(exc), cache, locs);
+    return locs;
   }
   return exc_locations_orig ? exc_locations_orig(mrb, exc) : mrb_nil_value();
 }
@@ -874,7 +877,7 @@ void _orb_bt_init(mrb_state *mrb) {
 
   o = bt_replace(mrb, mrb->eException_class, "backtrace", exc_backtrace_m, MRB_ARGS_NONE(), FALSE);
   if (o) exc_backtrace_orig = o;
-  o = bt_replace(mrb, mrb->eException_class, "backtrace_locations", exc_locations_m, MRB_ARGS_NONE(), FALSE);
+  o = bt_replace(mrb, mrb->eException_class, "backtrace_locations", _orb_bt_locations, MRB_ARGS_NONE(), FALSE);
   if (o) exc_locations_orig = o;
   if (mrb_class_defined_id(mrb, MRB_SYM(Thread))) {
     struct RClass *loc = bt_location_class(mrb);

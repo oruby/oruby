@@ -562,12 +562,12 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 					cur = el[idx]
 				}
 			default:
-				if !mrb.RespondTo(cur, symDig) {
-					return mrb.Raisef(mrb.typeError, "%s does not have #dig method", mrb.ClassName(mrb.ObjClass(cur)))
-				}
-				r, err := mrb.FuncallArgv(cur, symDig, args[i:], nil)
+				r, ok, err := mrb.CheckFuncall(cur, symDig, args[i:]...)
 				if err != nil {
 					return mrb.RaiseError(err)
+				}
+				if !ok {
+					return mrb.Raisef(mrb.typeError, "%s does not have #dig method", mrb.ClassName(mrb.ObjClass(cur)))
 				}
 				return r
 			}

@@ -115,8 +115,9 @@ type MrbState struct {
 	curFiber *fiberUnit // the running goroutine Fiber; nil for the thread's own context
 	mainRoot *fiberUnit // the main thread's own context, before the first Thread.new
 
-	aotBuiltinIsA C.mrb_method_t // captured before application methods can replace Kernel#is_a?
-	orbAppRoot    string         // overrides real-filesystem app root for externalized /@orb/<n>/{tmp,log,public,storage}
+	aotBuiltinModEqq C.mrb_method_t // captured with aotBuiltinIsA: Module#===
+	aotBuiltinIsA    C.mrb_method_t // captured before application methods can replace Kernel#is_a?
+	orbAppRoot       string         // overrides real-filesystem app root for externalized /@orb/<n>/{tmp,log,public,storage}
 }
 
 // coreMu serializes writes to go-mrb.c's process-wide tables (virtual
@@ -133,51 +134,21 @@ func NewCore() (*MrbState, error) {
 	}
 
 	mrb := &MrbState{
-		cmrb,
-		sync.Mutex{},
-		0,
-		sync.WaitGroup{},
-		make(map[unsafe.Pointer]MrbFuncT),
-		make(map[reflect.Type]unsafe.Pointer),
-		make(map[unsafe.Pointer]interface{}),
-		make([]interface{}, 0, 255),
-		make([]MrbFuncT, 0, 255),
-		nil,
-		make([][]interface{}, 500),
-		make(chan struct{}),
-		nil,
-		nil,
-		make(map[string]interface{}),
-		0,
-		0,
-		make(map[string]MrbSym),
-		nil,
-		false,
-		make(map[uintptr]map[MrbSym]MrbFuncT),
-		make(map[uintptr]map[MrbSym]MrbFuncT),
-		nil,
-		false,
-		0,
-		-1,
-		nil,
-		make(map[*RubyError]struct{}),
-		nil,
-		nil,
-		false,
-		0,
-		atomic.Pointer[ThreadEventHook]{},
-		nil,
-		Nil,
-		0,
-		false,
-		false,
-		nil,
-		false,
-		nil,
-		nil,
-		nil,
-		C.mrb_method_t{},
-		"",
+		p:               cmrb,
+		mrbProcs:        make(map[unsafe.Pointer]MrbFuncT),
+		classmap:        make(map[reflect.Type]unsafe.Pointer),
+		hooks:           make(map[unsafe.Pointer]interface{}),
+		funcs:           make([]interface{}, 0, 255),
+		cfuncs:          make([]MrbFuncT, 0, 255),
+		matrix:          make([][]interface{}, 500),
+		exitChan:        make(chan struct{}),
+		features:        make(map[string]interface{}),
+		symCache:        make(map[string]MrbSym),
+		goMethods:       make(map[uintptr]map[MrbSym]MrbFuncT),
+		goClassMethods:  make(map[uintptr]map[MrbSym]MrbFuncT),
+		lastDebugLine:   -1,
+		rubyErrors:      make(map[*RubyError]struct{}),
+		pendingUnblocks: Nil,
 	}
 
 	mrb.matrix[0] = make([]interface{}, 500)

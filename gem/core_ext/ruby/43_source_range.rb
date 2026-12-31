@@ -83,7 +83,7 @@ module Ruby
         if s.start_with?("__oruby_cpath_")
           return nodes.select { |n| CONST_PATH_WRITES.include?(n[0]) }
         end
-        return nodes.select { |n| %w[MultiWriteNode MultiTargetNode].include?(n[0]) } if mid == :__oruby_to_ary
+        return nodes.select { |n| n[0] == "MultiWriteNode" } if mid == :__oruby_masgn_ary
         return nodes.select { |n| n[0] == "MultiTargetNode" } if mid == :__oruby_ary_of
         return nodes.select { |n| n[0] == "InterpolatedSymbolNode" } if mid == :__oruby_dsym || mid == :__oruby_dsyms
         return nodes.select { |n| n[0] == "KeywordHashNode" } if mid == :__oruby_kwsplat

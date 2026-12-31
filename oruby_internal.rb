@@ -128,19 +128,7 @@ module Kernel
       hooks.each { |h| String === h ? ::Kernel.eval(h, ::TOPLEVEL_BINDING) : h.call(v) }
     end
 
-    # a, b = obj: the single value as MRI's multiple assignment takes it
-    # (the value is kept per site for __oruby_masgn, the expression's value)
-    def __oruby_to_ary(site, obj)
-      (@__oruby_masgn ||= {})[site] = obj
-      return obj if Array === obj
-      a = ::Kernel.__oruby_check_funcall(obj, :to_ary)
-      return a if Array === a
-      return [obj] if nil.equal?(a) || ::Kernel.equal?(a)
-      c = ::Kernel.__cname(obj)
-      raise TypeError, "can't convert #{c} into Array (#{c}#to_ary gives #{::Kernel.__cname(a)})"
-    end
-
-    # a nested target's value, as MRI destructures it: an Array, by #to_ary,
+    # the value a multiple assignment's targets are filled from, as MRI takes it: an Array, by #to_ary,
     # or the object itself as the only element
     def __oruby_ary_of(obj)
       return obj if Array === obj
@@ -193,10 +181,6 @@ module Kernel
       h = obj.__send__(:to_hash)
       return h if Hash === h
       raise TypeError, "can't convert #{c} into Hash (#{c}#to_hash gives #{::Kernel.__cname(h)})"
-    end
-
-    def __oruby_masgn(site, _)
-      @__oruby_masgn.delete(site)
     end
 
     # END { ... }: registered once per site, the first time it is reached

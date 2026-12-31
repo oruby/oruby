@@ -53,7 +53,7 @@ module Enumerable
     return [] if n == 0
     cmp = lambda do |a, b|
       c = block ? block.call(a, b) : a <=> b
-      raise ArgumentError, "comparison of #{a.class} with #{b.class} failed" if c.nil?
+      Comparable.__cmperr(a, b) if c.nil?
       desc ? -c : c
     end
     items.sort { |a, b| cmp.call(a, b) }.first(n)

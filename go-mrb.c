@@ -652,17 +652,20 @@ static mrb_value raise_call(mrb_state *mrb, mrb_value self, int which) {
 }
 
 // Exception#set_backtrace as in MRI: nil, a String, an Array of String or an
-// Array of Thread::Backtrace::Location (then kept for backtrace_locations)
+// Array of Thread::Backtrace::Location (then kept for backtrace_locations).
+// The others leave backtrace_locations as they are, as MRI 4.1 does
 void _orb_bt_forget(mrb_state *mrb, mrb_value exc);
+mrb_value _orb_bt_locations(mrb_state *mrb, mrb_value exc);
 
 static mrb_value exc_set_backtrace_m(mrb_state *mrb, mrb_value exc) {
   mrb_value bt = mrb_get_arg1(mrb), strs = bt;
   mrb_sym cache = MRB_SYM(__backtrace__), locs = MRB_SYM(__bt_locations__);
   struct RException *e = mrb_exc_ptr(exc);
   mrb_iv_remove(mrb, exc, cache);
-  mrb_iv_remove(mrb, exc, locs);
-  _orb_bt_forget(mrb, exc);
   if (mrb_nil_p(bt)) {
+    /* read now: the next raise captures its own */
+    (void)_orb_bt_locations(mrb, exc);
+    _orb_bt_forget(mrb, exc);
     e->backtrace = NULL;
     return bt;
   }
@@ -692,6 +695,7 @@ static mrb_value exc_set_backtrace_m(mrb_state *mrb, mrb_value exc) {
       for (mrb_int i = 0; i < n; i++) {
         mrb_ary_push(mrb, strs, mrb_funcall_id(mrb, RARRAY_PTR(bt)[i], MRB_SYM(to_s), 0));
       }
+      _orb_bt_forget(mrb, exc);
       mrb_iv_set(mrb, exc, locs, mrb_ary_new_from_values(mrb, n, RARRAY_PTR(bt)));
     }
     else if (nstr != n) {
@@ -1627,6 +1631,14 @@ static mrb_value mod_prepend_features_w(mrb_state *mrb, mrb_value mod) {
   return mod_prepend_features_orig(mrb, mod);
 }
 
+/* An Array for oruby's own records, hidden from ObjectSpace.each_object: they
+   can hold what Ruby code must not see (an autoload's marker) */
+static mrb_value hidden_ary(mrb_state *mrb, mrb_int n, const mrb_value *v) {
+  mrb_value a = mrb_ary_new_from_values(mrb, n, v);
+  mrb_ary_ptr(a)->c = NULL;
+  return a;
+}
+
 static void install_module_names(mrb_state *mrb) {
   wrap_cfunc(mrb, mrb->module_class, "name", mod_name_w, &mod_name_orig);
   wrap_cfunc(mrb, mrb->module_class, "to_s", mod_to_s_w, &mod_to_s_orig);
@@ -1674,7 +1686,7 @@ static mrb_value mod_const_record_m(mrb_state *mrb, mrb_value mod) {
       if (!same) const_redefined_warn(mrb, mod, name, file, line, prev);
     }
     mrb_value rec[4] = {mrb_str_new_cstr(mrb, file), mrb_fixnum_value(line), mrb_bool_value(autoload), cur};
-    mrb_hash_set(mrb, h, mrb_symbol_value(name), mrb_ary_new_from_values(mrb, 4, rec));
+    mrb_hash_set(mrb, h, mrb_symbol_value(name), hidden_ary(mrb, 4, rec));
     return mrb_nil_value();
   }
   return mrb_nil_value();
@@ -1858,13 +1870,64 @@ static mrb_value method_original_name_m(mrb_state *mrb, mrb_value self) {
   return mrb_symbol_value(n);
 }
 
-static mrb_func_t define_method_orig, alias_method_orig;
+static mrb_func_t define_method_orig, alias_method_orig, singleton_method_orig, method_arity_orig, umethod_arity_orig;
+
+/* the Method a Method#to_proc lambda, or a method that define_method made
+   from one, is of (39_enum_range.rb), else nil */
+static mrb_value proc_method(mrb_state *mrb, mrb_value proc) {
+  return mrb_proc_p(proc) ? mrb_iv_get(mrb, proc, MRB_IVSYM(__oruby_method)) : mrb_nil_value();
+}
+
+static mrb_value method_arity_w(mrb_state *mrb, mrb_value self) {
+  mrb_value of = proc_method(mrb, mrb_iv_get(mrb, self, MRB_SYM(_proc)));
+  if (!mrb_nil_p(of)) return mrb_funcall_id(mrb, of, MRB_SYM(arity), 0);
+  return method_arity_orig(mrb, self);
+}
+static mrb_value umethod_arity_w(mrb_state *mrb, mrb_value self) {
+  mrb_value of = proc_method(mrb, mrb_iv_get(mrb, self, MRB_SYM(_proc)));
+  if (!mrb_nil_p(of)) return mrb_funcall_id(mrb, of, MRB_SYM(arity), 0);
+  return umethod_arity_orig(mrb, self);
+}
+
+/* Kernel#singleton_method: a method of the singleton class or of a module the
+   object was extended with; not a superclass's, nor one that only
+   respond_to_missing? knows */
+static mrb_value singleton_method_w(mrb_state *mrb, mrb_value self) {
+  mrb_sym mid;
+  mrb_get_args(mrb, "n", &mid);
+  struct RClass *c = mrb_class(mrb, self), *f = c;
+  if (c->tt == MRB_TT_SCLASS) {
+    mrb_method_t m = mrb_method_search_vm(mrb, &f, mid);
+    if (!MRB_METHOD_UNDEF_P(m)) {
+      for (struct RClass *k = c; k && (k == c || k->tt == MRB_TT_ICLASS); k = k->super) {
+        if (k == f) return singleton_method_orig(mrb, self);
+      }
+    }
+  }
+  mrb_name_error(mrb, mid, "undefined singleton method '%n' for '%v'", mid, mrb_inspect(mrb, self));
+  return mrb_nil_value();
+}
 
 static mrb_value define_method_w(mrb_state *mrb, mrb_value mod) {
   mrb_int argc = mrb_get_argc(mrb);
   mrb_value name = argc > 0 ? mrb_get_argv(mrb)[0] : mrb_nil_value();
   mrb_value body = argc > 1 ? mrb_get_argv(mrb)[1] : mrb_nil_value();
+  mrb_value blk = mrb_nil_value();
+  if (argc == 1) {
+    const mrb_value *av;
+    mrb_int ac;
+    mrb_get_args(mrb, "*&", &av, &ac, &blk);
+  }
+  mrb_value of = proc_method(mrb, argc > 1 ? body : blk);
   mrb_value r = define_method_orig(mrb, mod);
+  if (!mrb_nil_p(of) && mrb_symbol_p(r)) {
+    /* the method is a copy of the lambda: it answers for the same Method */
+    struct RClass *c = mrb_class_ptr(mod);
+    mrb_method_t m = mrb_method_search_vm(mrb, &c, mrb_symbol(r));
+    if (!MRB_METHOD_UNDEF_P(m) && MRB_METHOD_PROC_P(m)) {
+      mrb_iv_set(mrb, mrb_obj_value((void*)MRB_METHOD_PROC(m)), MRB_IVSYM(__oruby_method), of);
+    }
+  }
   if (!mrb_nil_p(body) && mrb_obj_respond_to(mrb, mrb_class(mrb, body), MRB_SYM(original_name)) &&
       mrb_iv_defined(mrb, body, MRB_SYM(_proc))) {
     mrb_value orig = method_original_name_m(mrb, body);
@@ -2056,9 +2119,10 @@ static mrb_value top_target_m(mrb_state *mrb, mrb_value self) {
   return mrb_obj_value(mrb->object_class);
 }
 
-/* Kernel.__oruby_masgn_ary(obj) for ORB_MASGN_VALUE (prism.go) where the
-   assignment's value is unused: a, b = obj as MRI takes obj, an Array as
-   is, anything else as Kernel.__oruby_ary_of (#to_ary) does */
+/* Kernel.__oruby_masgn_ary(obj): the call the compiler puts before the
+   targets of a, b = obj and of a nested (a, b) (mruby_vm_compat.rb,
+   masgn_to_ary): an Array as is, anything else as Kernel.__oruby_ary_of
+   (#to_ary) takes it */
 static mrb_value masgn_ary_m(mrb_state *mrb, mrb_value self) {
   mrb_value obj = mrb_get_arg1(mrb);
   if (mrb_array_p(obj)) return obj;
@@ -2213,6 +2277,8 @@ static mrb_value method_params_m(mrb_state *mrb, mrb_value self) {
     mrb_ary_push(mrb, out, param_pair(mrb, MRB_SYM(rest), 0));
     return out;
   }
+  mrb_value of = proc_method(mrb, procv);
+  if (!mrb_nil_p(of)) return mrb_funcall_id(mrb, of, MRB_SYM(parameters), 0);
   const struct RProc *p = mrb_proc_ptr(procv);
   while (MRB_PROC_ALIAS_P(p) && p->upper) p = p->upper;
   if (MRB_PROC_CFUNC_P(p)) {
@@ -2248,13 +2314,15 @@ static mrb_value method_params_m(mrb_state *mrb, mrb_value self) {
    in the method's own frame (some read their caller's), before the C. */
 #define name_arg oruby_name_arg /* build-time object.c: respond_to? uses it too */
 
-/* Kernel.__oruby_check_funcall(obj, meth): rb_check_funcall; Kernel itself
+/* Kernel.__oruby_check_funcall(obj, meth, *args): rb_check_funcall; Kernel itself
    when obj has no such method */
 static mrb_value check_funcall_m(mrb_state *mrb, mrb_value self) {
   mrb_value o;
   mrb_sym mid;
-  mrb_get_args(mrb, "on", &o, &mid);
-  mrb_value r = oruby_check_funcall(mrb, o, mid, 0, NULL);
+  const mrb_value *argv;
+  mrb_int argc;
+  mrb_get_args(mrb, "on*", &o, &mid, &argv, &argc);
+  mrb_value r = oruby_check_funcall(mrb, o, mid, argc, argv);
   return mrb_undef_p(r) ? self : r;
 }
 
@@ -3984,7 +4052,7 @@ static mrb_value mod_autoload_loading_m(mrb_state *mrb, mrb_value self) {
   mrb_value locations = mrb_iv_get(mrb, self, MRB_SYM(__oruby_csl));
   mrb_value location = mrb_hash_p(locations) ? mrb_hash_get(mrb, locations, name) : mrb_nil_value();
   mrb_value values[] = {marker, real, location};
-  mrb_hash_set(mrb, marks, name, mrb_ary_new_from_values(mrb, 3, values));
+  mrb_hash_set(mrb, marks, name, hidden_ary(mrb, 3, values));
   return mrb_fixnum_value(status);
 }
 
@@ -4219,15 +4287,30 @@ static mrb_value meth_super_method_m(mrb_state *mrb, mrb_value self) {
       p = p->upper;
     }
   }
+  /* the place among the ancestors a super_method found this one at: a module
+     can be there more than once */
+  mrb_value place = mrb_iv_get(mrb, self, MRB_SYM(_place));
   if (own->tt == MRB_TT_ICLASS) at = own;
+  else if (!mrb_nil_p(place)) at = mrb_class_ptr(place);
   struct RClass *start = (mrb_class_p(klass) || mrb_module_p(klass) || mrb_sclass_p(klass)) ? mrb_class_ptr(klass)
                          : mrb_class(mrb, recv);
+  if (own->tt == MRB_TT_MODULE && mrb_class_defined_id(mrb, MRB_SYM(Method)) &&
+      mrb_obj_class(mrb, self) == mrb_class_get_id(mrb, MRB_SYM(Method))) {
+    /* bound to an object of another class: the module's place there */
+    struct RClass *k = mrb_class(mrb, recv), *there = k;
+    while (k && k != (at ? at : start)) k = k->super;
+    if (!k) {
+      start = there;
+      at = NULL;
+    }
+  }
   if (!at) {
     for (struct RClass *k = start; k; k = k->super) {
       if (k == own || (k->tt == MRB_TT_ICLASS && k->c == own)) { at = k; break; }
     }
   }
   if (!at) at = own;
+  MRB_CLASS_ORIGIN(at);
   struct RClass *f = at->super;
   if (!f) return mrb_nil_value();
   mrb_method_t m = mrb_method_search_vm(mrb, &f, mid);
@@ -4244,7 +4327,13 @@ static mrb_value meth_super_method_m(mrb_state *mrb, mrb_value self) {
   mrb_obj_iv_set(mrb, me, MRB_SYM(_recv), recv);
   mrb_obj_iv_set(mrb, me, MRB_SYM(_name), mrb_symbol_value(mid));
   mrb_obj_iv_set(mrb, me, MRB_SYM(_proc), mrb_obj_value((void*)proc));
+  /* the class nearest below tells which place is meant (method.c) */
+  mrb_value found = mrb_nil_value();
+  for (struct RClass *k = start; k && k != f; k = k->super) if (k->tt != MRB_TT_ICLASS) start = k;
+  if (f->tt == MRB_TT_ICLASS) found = mrb_obj_value(f);
+  else start = f;
   mrb_obj_iv_set(mrb, me, MRB_SYM(_klass), mrb_obj_value(start));
+  mrb_obj_iv_set(mrb, me, MRB_SYM(_place), found);
   return mrb_obj_value(me);
 }
 
@@ -4693,7 +4782,7 @@ void _mrb_init_oruby_core(mrb_state *mrb) {
   }
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_refresh_chilled_warning), chilled_warning_refresh_m, MRB_ARGS_NONE());
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_lookup_class), lookup_class_m, MRB_ARGS_REQ(1));
-  mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_check_funcall), check_funcall_m, MRB_ARGS_REQ(2));
+  mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_check_funcall), check_funcall_m, MRB_ARGS_REQ(2)|MRB_ARGS_REST());
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM_Q(__responds), convertible_m, MRB_ARGS_REQ(2));
   mrb_define_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_rescue_splat), rescue_splat_m, MRB_ARGS_REQ(1));
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_debug_fstring), debug_fstring_m, MRB_ARGS_REQ(2));
@@ -4726,13 +4815,16 @@ void _mrb_init_oruby_core(mrb_state *mrb) {
   wrap_cfunc(mrb, mrb->module_class, "attr_reader", attr_reader_w, &attr_reader_orig);
   wrap_cfunc(mrb, mrb->module_class, "attr_writer", attr_writer_w, &attr_writer_orig);
   wrap_cfunc(mrb, mrb->module_class, "attr_accessor", attr_accessor_w, &attr_accessor_orig);
+  wrap_cfunc(mrb, mrb->kernel_module, "singleton_method", singleton_method_w, &singleton_method_orig);
   wrap_name_methods(mrb);
   wrap_cfunc(mrb, mrb->module_class, "alias_method", alias_method_w, &alias_method_orig);
   if (mrb_class_defined_id(mrb, MRB_SYM(Method))) {
+    wrap_cfunc(mrb, mrb_class_get_id(mrb, MRB_SYM(Method)), "arity", method_arity_w, &method_arity_orig);
     mrb_define_method_id(mrb, mrb_class_get_id(mrb, MRB_SYM(Method)), MRB_SYM(original_name), method_original_name_m, MRB_ARGS_NONE());
     mrb_define_method_id(mrb, mrb_class_get_id(mrb, MRB_SYM(Method)), MRB_SYM(parameters), method_params_m, MRB_ARGS_NONE());
   }
   if (mrb_class_defined_id(mrb, MRB_SYM(UnboundMethod))) {
+    wrap_cfunc(mrb, mrb_class_get_id(mrb, MRB_SYM(UnboundMethod)), "arity", umethod_arity_w, &umethod_arity_orig);
     mrb_define_method_id(mrb, mrb_class_get_id(mrb, MRB_SYM(UnboundMethod)), MRB_SYM(original_name), method_original_name_m, MRB_ARGS_NONE());
     mrb_define_method_id(mrb, mrb_class_get_id(mrb, MRB_SYM(UnboundMethod)), MRB_SYM(parameters), method_params_m, MRB_ARGS_NONE());
     mrb_define_method_id(mrb, mrb_class_get_id(mrb, MRB_SYM(UnboundMethod)),

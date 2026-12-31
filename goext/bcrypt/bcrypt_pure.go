@@ -8,6 +8,8 @@ import (
 	rt "github.com/oruby/oruby/rt"
 )
 
+//go:generate ../../bin/orubyc -o bcrypt.mrb bcrypt.rb
+
 //go:embed bcrypt.mrb
 var bcryptMrb []byte
 

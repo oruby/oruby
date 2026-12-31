@@ -202,14 +202,14 @@ func TestPrismRewriteRuns(t *testing.T) {
 // TestPrismPrecompiledMrbSiteIDIsolation verifies that two files precompiled to
 // .mrb in separate compiler processes (where per-process site counters both
 // start at 0) do not collide on runtime caches (__oruby_relit, __oruby_ff__,
-// __oruby_to_ary/__oruby_masgn, __oruby_end__) when loaded into the same state.
+// __oruby_end__) when loaded into the same state.
 func TestPrismPrecompiledMrbSiteIDIsolation(t *testing.T) {
 	compileToMrb := func(filename, src string) []byte {
 		// Simulate a fresh orubyc process where all site counters start at 0
 		atomic.StoreUint64(&regexpSiteCounter, 0)
 		atomic.StoreUint64(&ffCounter, 0)
 		atomic.StoreUint64(&endSiteCounter, 0)
-		atomic.StoreUint64(&masgnSiteCounter, 0)
+		atomic.StoreUint64(&hiddenSiteCounter, 0)
 
 		mrb := MrbOpen()
 		defer mrb.Close()

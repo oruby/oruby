@@ -18,12 +18,40 @@ func mappedKey(mrb *MrbState, mapping *RHash, k Value) (Value, bool) {
 	return mapping.get(mrb, k)
 }
 
-// transformKeysMapping is the Hash argument of transform_keys(!), or nil.
-func transformKeysMapping(mrb *MrbState) *RHash {
-	if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTHash {
-		return a[0].hash()
+// transformKeysMapping is the Hash argument of transform_keys(!), nil when
+// none was given; false after an exception.
+func transformKeysMapping(mrb *MrbState) (*RHash, bool) {
+	a := mrb.GetArgs()
+	if len(a) == 0 {
+		return nil, true
 	}
-	return nil
+	v, err := mrb.convertType(a[0], MrbTTHash, "Hash", "to_hash")
+	if err != nil {
+		mrb.RaiseError(err)
+		return nil, false
+	}
+	mrb.GCProtect(v)
+	return v.hash(), true
+}
+
+// hashLike is a new empty Hash that compares its keys as src does.
+func hashLike(mrb *MrbState, src *RHash) Value {
+	nh := newHashCap(mrb, int(src.nlive))
+	if src.kind == hashIdent {
+		nh.kind = hashIdent
+	}
+	return nh.Value()
+}
+
+// hashOwnDefault reports whether self is of a class with a #default of its
+// own, which Hash#[] then asks for a missing key.
+func (mrb *MrbState) hashOwnDefault(self Value) bool {
+	c := mrb.ClassOf(self)
+	if c == mrb.hashClass {
+		return false
+	}
+	m, owner := mrb.FindMethod(c, mrb.Intern("default"))
+	return m.Defined() && realOwner(owner) != mrb.hashClass
 }
 
 var hashBuiltinAref = func(mrb *MrbState, self Value) Value {
@@ -34,6 +62,13 @@ var hashBuiltinAref = func(mrb *MrbState, self Value) Value {
 	}
 	if mrb.exc != nil {
 		return nilValue
+	}
+	if mrb.hashOwnDefault(self) {
+		v, err := mrb.Funcall(self, "default", k)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
 	}
 	if h.defProcID != 0 {
 		v, err := mrb.Yield(h.defProcVal(mrb), self, k)
@@ -165,6 +200,16 @@ func (mrb *MrbState) initHash() {
 				}
 			}
 			if a.Type() == MrbTTHash {
+				if a.hash().kind == hashIdent {
+					// the new Hash compares by eql?
+					h := mrb.HashNew()
+					for _, e := range slices.Clone(mrb.hashEntries(a.hash())) {
+						if !e.k.IsUndef() {
+							mrb.HashSet(h, e.k, e.v)
+						}
+					}
+					return h
+				}
 				h := mrb.hashDup(a)
 				h.hash().ifnone, h.hash().defProcID = nilValue, 0
 				return h
@@ -569,8 +614,11 @@ func (mrb *MrbState) initHash() {
 		return mrb.aryValue(out)
 	}, ArgsAny())
 	mrb.DefineMethodV(hc, "slice", func(mrb *MrbState, self Value) Value {
-		nh := mrb.HashNew()
 		h := self.hash()
+		nh := mrb.HashNew()
+		if h.kind == hashIdent {
+			nh.hash().kind = hashIdent
+		}
 		for _, k := range mrb.GetArgs() {
 			if v, ok := h.get(mrb, k); ok {
 				mrb.HashSet(nh, k, v)
@@ -581,6 +629,7 @@ func (mrb *MrbState) initHash() {
 	mrb.DefineMethodV(hc, "except", func(mrb *MrbState, self Value) Value {
 		nh := mrb.hashDup(self)
 		h := nh.hash()
+		h.ifnone, h.defProcID = nilValue, 0
 		for _, k := range mrb.GetArgs() {
 			h.delete(mrb, k)
 		}
@@ -593,7 +642,10 @@ func (mrb *MrbState) initHash() {
 	}, ArgsNone())
 	mrb.DefineMethodV(hc, "transform_keys", func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
-		mapping := transformKeysMapping(mrb)
+		mapping, ok := transformKeysMapping(mrb)
+		if !ok {
+			return nilValue
+		}
 		nh := mrb.HashNew()
 		var err error
 		self.hash().each(func(k, v Value) bool {
@@ -619,7 +671,10 @@ func (mrb *MrbState) initHash() {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		blk := mrb.iterBlock()
-		mapping := transformKeysMapping(mrb)
+		mapping, ok := transformKeysMapping(mrb)
+		if !ok {
+			return nilValue
+		}
 		var keys, vals []Value
 		var err error
 		self.hash().each(func(k, v Value) bool {
@@ -696,7 +751,7 @@ func (mrb *MrbState) initHash() {
 					}
 					return nh
 				}
-				nh := newHashCap(mrb, int(h.nlive)).Value()
+				nh := hashLike(mrb, h)
 				nhp := nh.hash()
 				h.iter++
 				defer func() { h.iter-- }()
@@ -720,7 +775,7 @@ func (mrb *MrbState) initHash() {
 				return nh
 			}
 		}
-		nh := newHashCap(mrb, int(h.nlive)).Value()
+		nh := hashLike(mrb, h)
 		var err error
 		h.each(func(k, v Value) bool {
 			nv := v
@@ -813,7 +868,14 @@ func (mrb *MrbState) initHash() {
 	}, ArgsNone())
 	mrb.DefineMethodV(hc, "compact", func(mrb *MrbState, self Value) Value {
 		src := self.hash()
-		out := newHashCap(mrb, int(src.nlive))
+		out := hashLike(mrb, src).hash()
+		out.ifnone, out.defProcID = src.ifnone, src.defProcID
+		if mrb.nurseryStart != 0 {
+			mrb.wb(&out.RBasic, out.ifnone)
+			if out.defProcID != 0 {
+				mrb.wbBasic(&out.RBasic, mrb.objs[out.defProcID])
+			}
+		}
 		src.each(func(k, v Value) bool {
 			if !v.IsNil() {
 				out.set(mrb, k, v)
@@ -1002,12 +1064,7 @@ func hashToH(mrb *MrbState, self Value) Value {
 		if mrb.ObjClass(self) == mrb.hashClass {
 			return self
 		}
-		h := mrb.HashNew()
-		self.hash().each(func(k, v Value) bool {
-			h.hash().set(mrb, k, v)
-			return true
-		})
-		return h
+		return mrb.hashDup(self) // a Hash with the same default
 	}
 	h := mrb.HashNew()
 	var err error

@@ -94,13 +94,17 @@ class Method
     return to_proc.curry if nil.equal?(arity)
     req = opt = 0
     rest = false
+    kw = 0 # keywords, as a Hash, are one more argument
     parameters.each do |kind, _|
       case kind
       when :req then req += 1
       when :opt then opt += 1
       when :rest then rest = true
+      when :keyreq then kw = 2
+      when :key, :keyrest then kw = 1 if kw.zero?
       end
     end
+    kw == 2 ? req += 1 : opt += kw
     if arity < req || (!rest && arity > req + opt)
       expected = rest ? "#{req}+" : (opt.zero? ? req.to_s : "#{req}..#{req + opt}")
       raise ArgumentError, "wrong number of arguments (given #{arity}, expected #{expected})"

@@ -1,6 +1,17 @@
 # Core methods beyond mruby's, for the pure runtime: those written in Ruby.
 # The Go ones are core_more.go.
 
+module Kernel
+  # rb_cmperr for a <=> or a block that answered nil
+  def self.__cmperr(a, b)
+    desc = case b
+    when nil, true, false, Symbol, Integer, Float then b.inspect
+    else b.class
+    end
+    raise ArgumentError, "comparison of #{a.class} with #{desc} failed: comparator returned nil"
+  end
+end
+
 module Enumerable
   def compact = reject { |x| x.nil? }
 
@@ -16,7 +27,7 @@ module Enumerable
         none = false
       else
         c = block ? block.call(v, best) : v <=> best
-        raise ArgumentError, "comparison of #{v.class} with #{best.class} failed: comparator returned nil" if c.nil?
+        Kernel.__cmperr(v, best) if c.nil?
         best = v if c > 0
       end
     end
@@ -34,11 +45,31 @@ module Enumerable
         none = false
       else
         c = block ? block.call(v, best) : v <=> best
-        raise ArgumentError, "comparison of #{v.class} with #{best.class} failed: comparator returned nil" if c.nil?
+        Kernel.__cmperr(v, best) if c.nil?
         best = v if c < 0
       end
     end
     best
+  end
+
+  def minmax(&block)
+    lo = hi = nil
+    none = true
+    each do |*v|
+      v = v.__svalue
+      if none
+        lo = hi = v
+        none = false
+      else
+        c = block ? block.call(v, hi) : v <=> hi
+        Kernel.__cmperr(v, hi) if c.nil?
+        hi = v if c > 0
+        c = block ? block.call(v, lo) : v <=> lo
+        Kernel.__cmperr(v, lo) if c.nil?
+        lo = v if c < 0
+      end
+    end
+    [lo, hi]
   end
 
   def __first_n(n, sorted, last)
@@ -158,13 +189,7 @@ module Comparable
     c > 0
   end
 
-  def __cmp_failed(other, what = self)
-    desc = case other
-    when nil, true, false, Symbol, Integer, Float then other.inspect
-    else other.class
-    end
-    raise ArgumentError, "comparison of #{what.class} with #{desc} failed: comparator returned nil"
-  end
+  def __cmp_failed(other, what = self) = Kernel.__cmperr(what, other)
 
   def ==(other)
     return true if equal?(other)
@@ -433,16 +458,6 @@ class Enumerator
     return all unless block
     all.each(&block)
     all
-  end
-end
-
-module Kernel
-  def singleton_method(name)
-    if singleton_methods(false).include?(name.to_sym)
-      method(name)
-    else
-      raise NameError, "undefined singleton method '#{name}' for '#{inspect}'"
-    end
   end
 end
 

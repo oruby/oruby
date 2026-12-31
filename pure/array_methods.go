@@ -2233,33 +2233,9 @@ func (mrb *MrbState) arySortSlice(out []Value, blk Value) error {
 						ferr = e
 						return 0
 					}
-					if r.IsNil() {
-						ferr = mrb.enumCmpFailed(b, a) // b comes first: MRI names it first
-						return 0
-					}
-					if r.IsInt() {
-						n := r.Int()
-						if n < 0 {
-							return -1
-						}
-						if n > 0 {
-							return 1
-						}
-						return 0
-					}
-					if lt, e := mrb.enumSign(r, OpLT); e != nil {
-						ferr = e
-						return 0
-					} else if lt {
-						return -1
-					}
-					if gt, e := mrb.enumSign(r, OpGT); e != nil {
-						ferr = e
-						return 0
-					} else if gt {
-						return 1
-					}
-					return 0
+					n, e := mrb.cmpSign(r, b, a) // b comes first: MRI names it first
+					ferr = e
+					return n
 				})
 				return ferr
 			})
@@ -2278,21 +2254,9 @@ func (mrb *MrbState) arySortSlice(out []Value, blk Value) error {
 						ferr = e
 						return 0
 					}
-					if r.IsNil() {
-						ferr = mrb.enumCmpFailed(b, a) // b comes first: MRI names it first
-						return 0
-					}
-					if r.IsInt() {
-						n := r.Int()
-						if n < 0 {
-							return -1
-						}
-						if n > 0 {
-							return 1
-						}
-						return 0
-					}
-					return int(r.Int())
+					n, e := mrb.cmpSign(r, b, a) // b comes first: MRI names it first
+					ferr = e
+					return n
 				})
 				return ferr
 			})
@@ -2309,11 +2273,13 @@ func (mrb *MrbState) arySortSlice(out []Value, blk Value) error {
 		} else {
 			r, ferr = mrb.Yield(blk, out[i], out[j])
 		}
-		if ferr == nil && r.IsNil() {
-			// j is the one before i in the insertion steps: MRI names it first
-			ferr = mrb.enumCmpFailed(out[j], out[i])
+		if ferr != nil {
+			return false
 		}
-		return r.Int() < 0
+		// j is the one before i in the insertion steps: MRI names it first
+		n, e := mrb.cmpSign(r, out[j], out[i])
+		ferr = e
+		return n < 0
 	})
 	return ferr
 }

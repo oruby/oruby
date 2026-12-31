@@ -846,7 +846,7 @@ func modAttrs(mrb *MrbState, self Value, reader, writer bool) Value {
 		iv := mrb.Intern("@" + name)
 		if reader {
 			mid := mrb.Intern(name)
-			mrb.DefineMethodRaw(c, mid, Method{
+			mrb.defineScoped(c, mid, Method{
 				Func:    func(mrb *MrbState, self Value) Value { return mrb.IVGet(self, iv) },
 				Aspec:   ArgsNone(),
 				special: methodAttrReader, attr: iv,
@@ -858,7 +858,7 @@ func modAttrs(mrb *MrbState, self Value, reader, writer bool) Value {
 		}
 		if writer {
 			mid := mrb.Intern(name + "=")
-			mrb.DefineMethodRaw(c, mid, Method{
+			mrb.defineScoped(c, mid, Method{
 				Func: func(mrb *MrbState, self Value) Value {
 					v := mrb.GetArgsFirst()
 					if err := mrb.IVSet(self, iv, v); err != nil {
@@ -961,7 +961,7 @@ func modDefineMethod(mrb *MrbState, self Value) Value {
 				}
 				return mrb.Raisef(mrb.typeError, "bind argument must be a subclass of %s", mrb.ClassName(owner))
 			}
-			mrb.DefineMethodRaw(self.class(), mid, m)
+			mrb.defineScoped(self.class(), mid, m)
 			if err := mrb.methodAdded(self.class(), mid); err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -974,11 +974,65 @@ func modDefineMethod(mrb *MrbState, self Value) Value {
 		return mrb.Raise(mrb.argumentError, "can't define a method from a Proc with refinements")
 	}
 	p.flags = p.flags&^procInPE | procStrict | procMethodBody
-	mrb.DefineMethodRaw(self.class(), mid, Method{Proc: &p})
+	mrb.defineScoped(self.class(), mid, Method{Proc: &p})
 	if err := mrb.methodAdded(self.class(), mid); err != nil {
 		return mrb.RaiseError(err)
 	}
 	return SymbolValue(mid)
+}
+
+// defineScoped defines m, of define_method or attr_reader, with the default
+// visibility of the class body that the caller is in, if that is c's.
+func (mrb *MrbState) defineScoped(c *RClass, mid MrbSym, m Method) {
+	m.Vis = mrb.callerDefaultVis(c)
+	if m.Vis == visModuleFunc {
+		if m.Proc != nil { // an attribute gets no copy for the module
+			sm := m
+			sm.Vis = VisPublic
+			mrb.DefineMethodRaw(mrb.singletonClassOf(&c.RBasic), mid, sm)
+		}
+		m.Vis = VisPrivate
+	}
+	mrb.DefineMethodRaw(c, mid, m)
+}
+
+// callerDefaultVis is the default visibility (setDefaultVis) of the class
+// body around the code that called the running Go method, blocks in it
+// included; public when that is not a body of c.
+func (mrb *MrbState) callerDefaultVis(c *RClass) uint8 {
+	callerCI := mrb.c.ci - 1
+	if mrb.frameless() {
+		callerCI = mrb.c.ci
+	}
+	if st := mrb.aot; st != nil && st.scope != nil && st.scope.ctx == mrb.c && st.scope.ci == callerCI {
+		if st.scope.defining && st.scope.class.Class() == c {
+			return st.scope.vis
+		}
+		return VisPublic
+	}
+	for callerCI >= 0 && (mrb.c.cis[callerCI].proc == nil || mrb.c.cis[callerCI].proc.irep == nil) {
+		callerCI-- // Kernel#send
+	}
+	if callerCI < 0 {
+		return VisPublic
+	}
+	ci := mrb.c.cis[callerCI]
+	p := ci.proc
+	for p != nil && p.irep != nil && !p.isScope() && p.upper != nil {
+		p = p.upper
+	}
+	if p == nil || p.irep == nil {
+		return VisPublic
+	}
+	for i := callerCI; i >= 0; i-- {
+		if f := mrb.c.cis[i]; f.proc == p {
+			if f.vis != VisPublic && mrb.crefClass(f) == c {
+				return f.vis
+			}
+			break
+		}
+	}
+	return VisPublic
 }
 
 // setDefaultVis is a bare private/public/protected/module_function: the

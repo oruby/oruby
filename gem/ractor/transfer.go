@@ -638,6 +638,22 @@ func makeShareable(mrb *oruby.MrbState, v oruby.Value, copy bool) (oruby.Value, 
 	return target, nil
 }
 
+// sendFreeze freezes v as MRI's make_shareable does, before its references
+// are walked: by sending it freeze, so that an override runs
+// (ActiveModel::Name#freeze memoizes its i18n keys first).
+func sendFreeze(mrb *oruby.MrbState, v oruby.Value) error {
+	if v.Frozen() {
+		return nil
+	}
+	if _, err := mrb.Funcall(v, oruby.Sym_freeze); err != nil {
+		return err
+	}
+	if !v.Frozen() {
+		return &ractorError{kind: errRactor, msg: "#freeze does not freeze object correctly"}
+	}
+	return nil
+}
+
 func freezeForShare(mrb *oruby.MrbState, v oruby.Value, seen map[uintptr]bool) error {
 	switch v.Type() {
 	case oruby.MrbTTFalse, oruby.MrbTTTrue, oruby.MrbTTFixnum, oruby.MrbTTFloat, oruby.MrbTTSymbol,
@@ -655,7 +671,9 @@ func freezeForShare(mrb *oruby.MrbState, v oruby.Value, seen map[uintptr]bool) e
 			}
 			return isolationError(mrb, "can not make %s shareable", mrb.ClassOf(v).Name())
 		}
-	case oruby.MrbTTString, oruby.MrbTTProc:
+	case oruby.MrbTTString:
+		return sendFreeze(mrb, v)
+	case oruby.MrbTTProc:
 		v.RBasic().SetFrozen(true)
 		return nil
 	case oruby.MrbTTArray:
@@ -664,12 +682,14 @@ func freezeForShare(mrb *oruby.MrbState, v oruby.Value, seen map[uintptr]bool) e
 			return nil
 		}
 		seen[ptr] = true
+		if err := sendFreeze(mrb, v); err != nil {
+			return err
+		}
 		for i := 0; i < v.Len(); i++ {
 			if err := freezeForShare(mrb, mrb.AryEntry(v, i), seen); err != nil {
 				return err
 			}
 		}
-		v.RBasic().SetFrozen(true)
 		return nil
 	case oruby.MrbTTHash:
 		ptr := v.Pointer()
@@ -677,6 +697,9 @@ func freezeForShare(mrb *oruby.MrbState, v oruby.Value, seen map[uintptr]bool) e
 			return nil
 		}
 		seen[ptr] = true
+		if err := sendFreeze(mrb, v); err != nil {
+			return err
+		}
 		for _, kv := range oruby.RHashEntries(v) {
 			if err := freezeForShare(mrb, kv[0], seen); err != nil {
 				return err
@@ -691,7 +714,6 @@ func freezeForShare(mrb *oruby.MrbState, v oruby.Value, seen map[uintptr]bool) e
 				return err
 			}
 		}
-		v.RBasic().SetFrozen(true)
 		return nil
 	case oruby.MrbTTRange:
 		ptr := v.Pointer()
@@ -699,6 +721,9 @@ func freezeForShare(mrb *oruby.MrbState, v oruby.Value, seen map[uintptr]bool) e
 			return nil
 		}
 		seen[ptr] = true
+		if err := sendFreeze(mrb, v); err != nil {
+			return err
+		}
 		r, err := mrb.MrbRangePtr(v)
 		if err != nil {
 			return err
@@ -709,7 +734,6 @@ func freezeForShare(mrb *oruby.MrbState, v oruby.Value, seen map[uintptr]bool) e
 		if err := freezeForShare(mrb, r.End(), seen); err != nil {
 			return err
 		}
-		v.RBasic().SetFrozen(true)
 		return nil
 	case oruby.MrbTTObject, oruby.MrbTTException:
 		ptr := v.Pointer()
@@ -717,6 +741,9 @@ func freezeForShare(mrb *oruby.MrbState, v oruby.Value, seen map[uintptr]bool) e
 			return nil
 		}
 		seen[ptr] = true
+		if err := sendFreeze(mrb, v); err != nil {
+			return err
+		}
 		ivs, err := mrb.Funcall(v, oruby.Sym_instance_variables)
 		if err != nil {
 			mrb.ExcClear()
@@ -728,7 +755,6 @@ func freezeForShare(mrb *oruby.MrbState, v oruby.Value, seen map[uintptr]bool) e
 				return err
 			}
 		}
-		v.RBasic().SetFrozen(true)
 		return nil
 	default:
 		return isolationError(mrb, "can not make %s shareable", mrb.ClassOf(v).Name())

@@ -2035,12 +2035,16 @@ func (mrb *MrbState) AotHashKeyPFast(h, key Value) (bool, bool) {
 	return found, handled
 }
 
-// Capture Kernel#is_a? before application or embedding code can redefine it.
+// Capture Kernel#is_a? and Module#=== before application or embedding code can redefine it.
 func (mrb *MrbState) aotCaptureBuiltinIsA() {
 	var found C.mrb_bool
 	m := C._aot_intrinsic_method(mrb.p, mrb.p.kernel_module, C.mrb_sym(SymQ_is_a), &found)
 	if bool(found) && m.flags&C.MRB_METHOD_VISIBILITY_MASK == C.MRB_METHOD_PUBLIC_FL {
 		mrb.aotBuiltinIsA = m
+	}
+	m = C._aot_intrinsic_method(mrb.p, mrb.p.module_class, C.mrb_sym(OpSym_eqq), &found)
+	if bool(found) {
+		mrb.aotBuiltinModEqq = m
 	}
 }
 
@@ -2054,9 +2058,14 @@ func (mrb *MrbState) AotIsA(recv, mod Value) (Value, bool) {
 	return mrb.aotKindOf(cls, mod)
 }
 
-// AotRescueP implements the VM's class-chain test for OP_RESCUE.
+// AotRescueP implements the VM's class-chain test for OP_RESCUE, while the
+// class or module has no === of its own (AotOpRescueP calls that one).
 func (mrb *MrbState) AotRescueP(exc, mod Value) (Value, bool) {
 	if mod.Type() != MrbTTClass && mod.Type() != MrbTTModule {
+		return nilValue, false
+	}
+	cls, eqq := mrb.aotReceiverClass(mod), mrb.aotBuiltinModEqq
+	if cls == nil || eqq == (C.mrb_method_t{}) || !mrb.aotCacheMatch(cls, C.mrb_sym(OpSym_eqq), eqq) {
 		return nilValue, false
 	}
 	return mrb.aotKindOf(mrb.aotReceiverClass(exc), mod)

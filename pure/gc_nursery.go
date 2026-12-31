@@ -501,7 +501,6 @@ func (mrb *MrbState) MinorGC() {
 		}
 		markVals(c.stack[:top])
 		markVals(c.enumRoots)
-		markVals(c.masgn[:])
 		for _, pe := range c.freePE {
 			markBasic(&pe.p.RBasic)
 			markBasic(&pe.e.RBasic)

@@ -894,7 +894,7 @@ func (h *RHash) findMixed(mrb *MrbState, k Value, hk hashKey, exact bool) int {
 	if ix.gen == nil {
 		for i := range ents {
 			if ix.hks[i] == hk && !ents[i].k.IsUndef() {
-				if exact || mrb.eql(ents[i].k, k) {
+				if exact || mrb.eql(k, ents[i].k) {
 					return i
 				}
 				if mrb.exc != nil {
@@ -910,7 +910,7 @@ func (h *RHash) findMixed(mrb *MrbState, k Value, hk hashKey, exact bool) int {
 	}
 	for ; i >= 0; i = ix.next[i] {
 		if e := &ents[i]; !e.k.IsUndef() {
-			if exact || mrb.eql(e.k, k) {
+			if exact || mrb.eql(k, e.k) {
 				return int(i)
 			}
 			if mrb.exc != nil {

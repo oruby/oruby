@@ -3179,6 +3179,12 @@ func topLevelExit(line string) bool {
 		strings.HasPrefix(line, "\tenv.Done = true; ") && strings.Contains(line, "; return ")
 }
 
+// definesInScope are the methods that define others with the default
+// visibility of the class body they are called from.
+var definesInScope = map[string]bool{
+	"define_method": true, "attr": true, "attr_reader": true, "attr_writer": true, "attr_accessor": true,
+}
+
 func kindName(k unitKind) string {
 	switch k {
 	case kindMethod:
@@ -4738,6 +4744,12 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		e.w("\t%s\n", e.retStmt("mrb.NilValue()"))
 
 	case OpSEND, OpSSEND, OpSEND0, OpSSEND0, OpSENDB, OpSSENDB:
+		if e.inf.kind == kindClass && ins.Op != OpSEND && ins.Op != OpSEND0 && ins.Op != OpSENDB && definesInScope[e.symAt(uint32(ins.B))] {
+			e.w("\tmrb.AotBodyDef(self)\n")
+			e.emitSend(idx, ins)
+			e.w("\tmrb.AotBodyDefEnd()\n")
+			break
+		}
 		e.emitSend(idx, ins)
 
 	case OpSUPER:
@@ -5111,6 +5123,9 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		e.w("\t{\n\t\t_sc := mrb.AotScopePush(r[%d], false)\n\t\tr[%d], err = %s(mrb, r[%d], nil, mrb.NilValue(), mrb.AotClassCtx(cx, r[%d]), nil)\n\t\tmrb.AotScopePop(_sc)\n\t}\n\t%s\n", a, a, e.childFn(ins.B), a, a, e.errChk(idx))
 
 	case OpEXCEPT:
+		if e.inf.kind == kindClass {
+			e.w("\tmrb.AotBodyDefEnd()\n") // the call that raised
+		}
 		// the exception is taken: err must not hold it on, as code that does
 		// its work without a call (an inlined each, an attribute) leaves err
 		// alone and is followed by the check of it

@@ -31,43 +31,12 @@ typedef struct {
   const char *src;                 /* the source, the locations' base */
   const pm_node_t *alias_dsym[8];  /* dsyms ORB_ALIAS/UNDEF_DYNAMIC render themselves */
   int nalias_dsym;
-  /* multiple assignments whose value nothing uses (ORB_MASGN_VALUE flags 1):
-     statements before the last of a list, the last of a loop body */
-  const pm_node_t **void_masgn;
-  int nvoid, capvoid;
   int in_def; /* scope_visit: defs around the node */
   int in_class; /* scope_visit: directly in a class, module or sclass body */
   const pm_node_t *ret_sclass; /* scope_visit: the class << obj in a def a return leaves */
   int32_t first_stmt; /* the program's first statement (ORB_BEGIN_BLOCK) */
   bool has_using; /* the source calls using (ORB_REFINED_BLOCK_ARG) */
 } orb_scan;
-
-static void
-void_statement(orb_scan *sc, const pm_node_t *n)
-{
-  if (!n || PM_NODE_TYPE(n) != PM_MULTI_WRITE_NODE) return;
-  if (sc->nvoid == sc->capvoid) {
-    int cap = sc->capvoid ? sc->capvoid * 2 : 16;
-    const pm_node_t **v = (const pm_node_t **)realloc(sc->void_masgn, sizeof(*v) * cap);
-    if (!v) return;
-    sc->void_masgn = v;
-    sc->capvoid = cap;
-  }
-  sc->void_masgn[sc->nvoid++] = n;
-}
-
-static bool
-void_masgn_p(const orb_scan *sc, const pm_node_t *n)
-{
-  for (int i = sc->nvoid - 1; i >= 0; i--) if (sc->void_masgn[i] == n) return true;
-  return false;
-}
-
-static void
-void_loop_body(orb_scan *sc, const pm_statements_node_t *st)
-{
-  if (st && st->body.size > 0) void_statement(sc, st->body.nodes[st->body.size - 1]);
-}
 
 static bool is_dsym(const pm_node_t *n);
 
@@ -345,133 +314,6 @@ anon_args(orb_scan *sc, const pm_node_list_t *l)
   }
 }
 
-/* the nested targets ((a, b)) in t, outer ones first */
-static void
-nested_targets(orb_scan *sc, const pm_node_t *t, int32_t s1, int32_t e1)
-{
-  if (!t || PM_NODE_TYPE(t) != PM_MULTI_TARGET_NODE) return;
-  const pm_multi_target_node_t *mt = (const pm_multi_target_node_t *)t;
-  if (mt->lparen_loc.length == 0) return;
-  orb_rec *r = add(sc, ORB_MASGN_NESTED);
-  span(r, 0, t);
-  r->s[1] = s1;
-  r->e[1] = e1;
-  r->s[2] = (int32_t)(mt->lparen_loc.start + mt->lparen_loc.length);
-  r->e[2] = (int32_t)mt->rparen_loc.start;
-  for (size_t i = 0; i < mt->lefts.size; i++) nested_targets(sc, mt->lefts.nodes[i], s1, e1);
-  for (size_t i = 0; i < mt->rights.size; i++) nested_targets(sc, mt->rights.nodes[i], s1, e1);
-}
-
-/* the constant path targets (A::B) among t's targets: mruby's code
-   generator rejects them in a multiple assignment and a for loop */
-static void
-cpath_targets(orb_scan *sc, const pm_node_t *t, int kind, int32_t s1, int32_t e1)
-{
-  if (!t) return;
-  switch (PM_NODE_TYPE(t)) {
-  case PM_CONSTANT_PATH_TARGET_NODE: {
-    orb_rec *r = add(sc, kind);
-    span(r, 0, t);
-    r->s[1] = s1;
-    r->e[1] = e1;
-    break;
-  }
-  case PM_MULTI_TARGET_NODE: {
-    const pm_multi_target_node_t *m = (const pm_multi_target_node_t *)t;
-    for (size_t i = 0; i < m->lefts.size; i++) cpath_targets(sc, m->lefts.nodes[i], kind, s1, e1);
-    cpath_targets(sc, m->rest, kind, s1, e1);
-    for (size_t i = 0; i < m->rights.size; i++) cpath_targets(sc, m->rights.nodes[i], kind, s1, e1);
-    break;
-  }
-  case PM_SPLAT_NODE:
-    cpath_targets(sc, ((const pm_splat_node_t *)t)->expression, kind, s1, e1);
-    break;
-  default:
-    break;
-  }
-}
-
-static pm_visit_result_t
-masgn_operand_layout(const pm_node_t *node, void *data)
-{
-  orb_scan *sc = data;
-  pm_location_t opening = {0};
-  switch (PM_NODE_TYPE(node)) {
-  case PM_SOURCE_LINE_NODE:
-  case PM_DEF_NODE:
-  case PM_LAMBDA_NODE:
-    return PM_VISIT_STOP;
-  case PM_STRING_NODE: opening = ((const pm_string_node_t *)node)->opening_loc; break;
-  case PM_INTERPOLATED_STRING_NODE: opening = ((const pm_interpolated_string_node_t *)node)->opening_loc; break;
-  case PM_X_STRING_NODE: opening = ((const pm_x_string_node_t *)node)->opening_loc; break;
-  case PM_INTERPOLATED_X_STRING_NODE: opening = ((const pm_interpolated_x_string_node_t *)node)->opening_loc; break;
-  default: break;
-  }
-  if (opening.length >= 2 && memcmp(sc->src + opening.start, "<<", 2) == 0) return PM_VISIT_STOP;
-  return PM_VISIT_DESCEND;
-}
-
-static bool
-masgn_operand(orb_scan *sc, const pm_node_t *operand, const pm_node_t *owner)
-{
-  if (!operand || PM_NODE_TYPE(operand) == PM_SELF_NODE) return true;
-  const char *s = sc->src + operand->location.start;
-  size_t n = operand->location.length;
-  if (PM_NODE_TYPE(operand) == PM_LOCAL_VARIABLE_READ_NODE &&
-      n >= 12 && memcmp(s, "__oruby_mop", 11) == 0) return true;
-  /* A new line here could carry a comment or a heredoc; keep its location. */
-  if (memchr(s, '\n', n) || PM_NODE_TYPE(operand) == PM_SPLAT_NODE ||
-      PM_NODE_TYPE(operand) == PM_KEYWORD_HASH_NODE ||
-      PM_NODE_TYPE(operand) == PM_FORWARDING_ARGUMENTS_NODE) return false;
-  if (!pm_visit_node(operand, masgn_operand_layout, sc)) return false;
-  orb_rec *r = add(sc, ORB_MASGN_OPERAND);
-  span(r, 0, operand);
-  span(r, 1, owner);
-  return true;
-}
-
-static bool masgn_operands(orb_scan *, const pm_node_t *, const pm_node_t *);
-
-static bool
-masgn_operand_list(orb_scan *sc, const pm_node_list_t *list, const pm_node_t *owner)
-{
-  for (size_t i = 0; i < list->size; i++) {
-    if (!masgn_operands(sc, list->nodes[i], owner)) return false;
-  }
-  return true;
-}
-
-static bool
-masgn_operands(orb_scan *sc, const pm_node_t *t, const pm_node_t *owner)
-{
-  if (!t) return true;
-  switch (PM_NODE_TYPE(t)) {
-  case PM_CALL_TARGET_NODE:
-    return !safe_nav_target(t) && masgn_operand(sc, ((const pm_call_target_node_t *)t)->receiver, owner);
-  case PM_INDEX_TARGET_NODE: {
-    const pm_index_target_node_t *index = (const pm_index_target_node_t *)t;
-    if (index->block || !masgn_operand(sc, index->receiver, owner)) return false;
-    if (!index->arguments) return true;
-    const pm_node_list_t *args = &index->arguments->arguments;
-    for (size_t i = 0; i < args->size; i++) {
-      if (!masgn_operand(sc, args->nodes[i], owner)) return false;
-    }
-    return true;
-  }
-  case PM_CONSTANT_PATH_TARGET_NODE:
-    return masgn_operand(sc, ((const pm_constant_path_target_node_t *)t)->parent, owner);
-  case PM_MULTI_TARGET_NODE: {
-    const pm_multi_target_node_t *nested = (const pm_multi_target_node_t *)t;
-    return masgn_operand_list(sc, &nested->lefts, owner) && masgn_operands(sc, nested->rest, owner) &&
-      masgn_operand_list(sc, &nested->rights, owner);
-  }
-  case PM_SPLAT_NODE:
-    return masgn_operands(sc, ((const pm_splat_node_t *)t)->expression, owner);
-  default:
-    return true;
-  }
-}
-
 static void
 visit_child(const pm_node_t *node, void *data)
 {
@@ -503,17 +345,6 @@ visit(const pm_node_t *node, void *data)
   orb_scan *sc = (orb_scan *)data;
   orb_rec *r;
   switch (PM_NODE_TYPE(node)) {
-  case PM_STATEMENTS_NODE: {
-    const pm_node_list_t *l = &((const pm_statements_node_t *)node)->body;
-    for (size_t i = 0; i + 1 < l->size; i++) void_statement(sc, l->nodes[i]);
-    break;
-  }
-  case PM_WHILE_NODE:
-    void_loop_body(sc, ((const pm_while_node_t *)node)->statements);
-    break;
-  case PM_UNTIL_NODE:
-    void_loop_body(sc, ((const pm_until_node_t *)node)->statements);
-    break;
   case PM_DEFINED_NODE: {
     // defined?(A::B ||= v) is answered without generating the assignment
     const pm_node_t *v = ((const pm_defined_node_t *)node)->value;
@@ -686,10 +517,6 @@ visit(const pm_node_t *node, void *data)
       span(r, 0, f->index);
       span(r, 1, f->collection);
       lspan(r, 2, f->do_keyword_loc);
-    }
-    {
-      int32_t at = f->statements ? (int32_t)f->statements->base.location.start : (int32_t)f->end_keyword_loc.start;
-      cpath_targets(sc, f->index, ORB_FOR_CPATH, at, at);
     }
     break;
   }
@@ -896,33 +723,6 @@ visit(const pm_node_t *node, void *data)
     walk_pattern(sc, ((const pm_match_required_node_t *)node)->pattern);
     visit_child(((const pm_match_required_node_t *)node)->value, data);
     return PM_VISIT_SKIP;
-  case PM_MULTI_WRITE_NODE: {
-    // a, b = obj: MRI converts a single value with #to_ary
-    const pm_node_t *v = ((const pm_multi_write_node_t *)node)->value;
-    if (v && PM_NODE_TYPE(v) != PM_ARRAY_NODE && PM_NODE_TYPE(v) != PM_SPLAT_NODE) {
-      r = add(sc, ORB_MASGN_VALUE);
-      span(r, 0, v);
-      span(r, 1, node);
-      if (void_masgn_p(sc, node)) r->flags = 1;
-    }
-    {
-      const pm_multi_write_node_t *m = (const pm_multi_write_node_t *)node;
-      int32_t s1 = (int32_t)node->location.start, e1 = (int32_t)(node->location.start + node->location.length);
-      int first_operand = sc->n;
-      if (!masgn_operand_list(sc, &m->lefts, node) || !masgn_operands(sc, m->rest, node) ||
-          !masgn_operand_list(sc, &m->rights, node)) sc->n = first_operand;
-      /* (a, b), c = obj, 1: MRI converts a nested target's value with
-         #to_ary, mruby does not; nested targets are assigned after, outer
-         ones first, then the constant paths among them */
-      for (size_t i = 0; i < m->lefts.size; i++) nested_targets(sc, m->lefts.nodes[i], s1, e1);
-      for (size_t i = 0; i < m->rights.size; i++) nested_targets(sc, m->rights.nodes[i], s1, e1);
-      for (size_t i = 0; i < m->lefts.size; i++) cpath_targets(sc, m->lefts.nodes[i], ORB_MASGN_CPATH, s1, e1);
-      cpath_targets(sc, m->rest, ORB_MASGN_CPATH, s1, e1);
-      for (size_t i = 0; i < m->rights.size; i++) cpath_targets(sc, m->rights.nodes[i], ORB_MASGN_CPATH, s1, e1);
-    }
-    break;
-  }
-
   case PM_MATCH_WRITE_NODE: {
     /* /(?<name>..)/ =~ s assigns the captures to locals: mruby does that for
        a literal receiver only, so the literal stays */
@@ -1240,7 +1040,6 @@ orb_scan_tree(pm_parser_t *parser, const pm_node_t *root, const char *src, size_
     }
     out->msgs = mbuf;
   }
-  free(sc.void_masgn);
   out->recs = sc.recs;
   out->count = sc.n;
 }

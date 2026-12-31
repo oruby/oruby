@@ -1,3 +1,12 @@
+module Kernel
+  # the rest of a #dig: rb_obj_dig calls a private #dig, or method_missing, too
+  def self.__oruby_dig(obj, rest)
+    r = __oruby_check_funcall(obj, :dig, *rest)
+    raise TypeError, "#{__cname(obj)} does not have #dig method" if equal?(r)
+    r
+  end
+end
+
 # Array extensions
 class Array
   def hash
@@ -330,10 +339,9 @@ class Array
 
   def dig(idx, *rest)
     val = self.at(idx)
-    return nil if val.nil?
+    return nil if nil.equal?(val)
     return val if rest.empty?
-    raise TypeError, "#{val.class} does not have #dig method" unless val.respond_to?(:dig)
-    val.dig(*rest)
+    Kernel.__oruby_dig(val, rest)
   end
 
   alias __orig_fill fill

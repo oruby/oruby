@@ -501,12 +501,12 @@ func (mrb *MrbState) initCoreMoreFast() {
 				}
 				cur = v
 			default:
-				if !mrb.RespondTo(cur, symDig) {
-					return mrb.Raisef(mrb.typeError, "%s does not have #dig method", mrb.ClassName(mrb.ObjClass(cur)))
-				}
-				v, err := mrb.FuncallArgv(cur, symDig, args[i:], nil)
+				v, ok, err := mrb.CheckFuncall(cur, symDig, args[i:]...)
 				if err != nil {
 					return mrb.RaiseError(err)
+				}
+				if !ok {
+					return mrb.Raisef(mrb.typeError, "%s does not have #dig method", mrb.ClassName(mrb.ObjClass(cur)))
 				}
 				return v
 			}

@@ -931,15 +931,9 @@ static mrb_value d_e_group_by(mrb_state *mrb, mrb_value self) {
   return h;
 }
 
-/* MRI's rb_cmperr for a <=> that answered nil: b, a special constant (or a
-   Float), by #inspect, else by its class */
-static mrb_noreturn void cmperr_nil(mrb_state *mrb, mrb_value a, mrb_value b) {
-  if (mrb_nil_p(b) || mrb_true_p(b) || mrb_false_p(b) || mrb_integer_p(b) || mrb_float_p(b) || mrb_symbol_p(b)) {
-    mrb_raisef(mrb, E_ARGUMENT_ERROR, "comparison of %C with %!v failed: comparator returned nil", mrb_obj_class(mrb, a), b);
-  }
-  mrb_raisef(mrb, E_ARGUMENT_ERROR, "comparison of %C with %C failed: comparator returned nil", mrb_obj_class(mrb, a),
-             mrb_obj_class(mrb, b));
-}
+/* rb_cmperr for a <=> that answered nil (build-time array.c,
+   mruby_vm_compat.rb) */
+mrb_noreturn void oruby_cmperr(mrb_state *mrb, mrb_value a, mrb_value b);
 
 /* min_by (-1) / max_by (1): the first element of the least/greatest key */
 static mrb_value e_by(mrb_state *mrb, mrb_value self, int dir) {
@@ -959,7 +953,7 @@ static mrb_value e_by(mrb_state *mrb, mrb_value self, int dir) {
     }
     else {
       mrb_value c = mrb_funcall_argv(mrb, k, MRB_OPSYM(cmp), 1, &best_k);
-      if (mrb_nil_p(c)) cmperr_nil(mrb, k, best_k);
+      if (mrb_nil_p(c)) oruby_cmperr(mrb, k, best_k);
       mrb_bool better;
       if (mrb_integer_p(c)) better = dir < 0 ? mrb_integer(c) < 0 : mrb_integer(c) > 0;
       else {
@@ -2943,7 +2937,7 @@ typedef struct { sort_num n; mrb_int at; } sort_ent;
 enum { SORT_CALL, SORT_INT, SORT_FLO, SORT_STR };
 static mrb_func_t sort_cmp_fn[4]; /* the builtin <=> by kind */
 
-static mrb_noreturn void cmperr_nil(mrb_state *mrb, mrb_value a, mrb_value b);
+mrb_noreturn void oruby_cmperr(mrb_state *mrb, mrb_value a, mrb_value b);
 
 static mrb_bool sort_le(mrb_state *mrb, int kind, const mrb_value *keys, const sort_ent *a, const sort_ent *b) {
   switch (kind) {
@@ -2955,7 +2949,7 @@ static mrb_bool sort_le(mrb_state *mrb, int kind, const mrb_value *keys, const s
   int ai = mrb_gc_arena_save(mrb);
   mrb_value c = mrb_funcall_argv(mrb, x, MRB_OPSYM(cmp), 1, &y);
   mrb_bool le;
-  if (mrb_nil_p(c)) cmperr_nil(mrb, x, y);
+  if (mrb_nil_p(c)) oruby_cmperr(mrb, x, y);
   if (mrb_integer_p(c)) le = mrb_integer(c) <= 0;
   else {
     mrb_value zero = mrb_fixnum_value(0);

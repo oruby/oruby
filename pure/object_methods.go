@@ -575,7 +575,7 @@ func objInspect(mrb *MrbState, self Value) Value {
 	if b == nil || self.Type() != MrbTTObject || mrb.obj(self).ivLen == 0 {
 		// a class written in Go may have #to_s alone; #to_s of a Ruby one has
 		// no say here
-		if m, _ := mrb.FindMethod(mrb.ClassOf(self), mrb.Intern("to_s")); b != nil && self.Type() == MrbTTObject && m.rubyCode() {
+		if m, _ := mrb.FindMethod(mrb.ClassOf(self), mrb.Intern("to_s")); b != nil && self.Type() == MrbTTObject && (m.rubyCode() || !m.Defined()) {
 			return mrb.StrNew(mrb.anyToS(self))
 		}
 		s, err := mrb.objAsString(self)
@@ -718,6 +718,9 @@ func objInvokeCopyHook(mrb *MrbState, dup, self Value, hookSym MrbSym, kw Value)
 	if m, _ := find(cls, hookSym); m.Defined() && m.special != methodInitCopyNop {
 		_, err := mrb.FuncallArgvKw(dup, hookSym, []Value{self}, kw, nil)
 		return err
+	} else if m.Defined() && !kw.IsNil() && m.Aspec.key() == 0 && m.Aspec.kdict() == 0 {
+		// initialize_copy under the name initialize_clone takes no freeze:
+		return mrb.argnumErrorRange(2, 1, 1)
 	}
 	if m, _ := find(cls, mrb.sym.initializeCopy); m.Defined() && m.special != methodInitCopyNop {
 		_, err := mrb.FuncallArgv(dup, mrb.sym.initializeCopy, []Value{self}, nil)

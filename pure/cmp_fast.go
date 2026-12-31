@@ -162,20 +162,9 @@ func (mrb *MrbState) sortByKeys(keys, items []Value) ([]Value, error) {
 				sortErr = err
 				return 0
 			}
-			if c.IsNil() {
-				sortErr = mrb.enumCmpFailed(a, b)
-				return 0
-			}
-			if c.IsInt() {
-				return cmp.Compare(0, c.Int())
-			}
-			if yes, err := mrb.enumSign(c, OpGT); yes || err != nil {
-				sortErr = err
-				return -1
-			}
-			yes, err := mrb.enumSign(c, OpLT)
+			n, err := mrb.cmpSign(c, a, b)
 			sortErr = err
-			return boolInt(yes)
+			return -n
 		})
 	case cmpInt:
 		v := make([]int64, n)

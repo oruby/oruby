@@ -1249,8 +1249,26 @@ module ORubyVMCompat
       "    if ((op) != MRB_OPSYM(cmp)) oruby_coerce_failed(mrb, x, operand_);\\\n  }\\\n} while (0)")
   end
 
+  # A <=> written in Ruby may answer a Float, a big Integer or anything that
+  # compares with 0 (MRI's rb_cmpint): mrb_cmp took all but an Integer for
+  # "cannot be compared", so Array#sort and Range raised
+  def self.cmp_sign(source)
+    replace(source, "    if (mrb_nil_p(v) || !mrb_integer_p(v))\n      return -2;\n", <<~'C'.gsub(/^(?=.)/, "    "))
+      if (mrb_nil_p(v)) return -2;
+      if (!mrb_integer_p(v)) {
+        int ai = mrb_gc_arena_save(mrb);
+        mrb_gc_protect(mrb, v);
+        mrb_int sign = mrb_test(mrb_funcall_argv1(mrb, v, MRB_OPSYM(gt), mrb_fixnum_value(0))) ? 1 :
+                       mrb_test(mrb_funcall_argv1(mrb, v, MRB_OPSYM(lt), mrb_fixnum_value(0))) ? -1 : 0;
+        mrb_gc_arena_restore(mrb, ai);
+        return sign;
+      }
+    C
+  end
+
   def self.numeric(source)
     float_divmod(source)
+    cmp_sign(source)
     numeric_coerce_failed(source)
     # Integer#to_s(obj): the radix by #to_int
     replace(source, "    base = mrb_as_int(mrb, mrb_get_arg1(mrb));\n  }\n  else {\n    base = 10;", <<~'C'.chomp.gsub(/^/, "    "))
@@ -2023,6 +2041,25 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   end
 
   def self.const_names(source)
+    # a compiled class body runs in its caller's frame, where its default
+    # visibility is too (go-aot.h): the compiler says which calls are in one
+    replace(source, "static int\ncaller_scope_visibility(mrb_state *mrb, struct RClass *c, mrb_bool *modfunc)\n{\n  const struct mrb_context *ec = mrb->c;\n  mrb_callinfo *ci = ec->ci - 1;\n\n  *modfunc = FALSE;\n  if (ci < ec->cibase) return MRB_METHOD_PUBLIC_FL;\n", <<~'C')
+      struct RClass *oruby_aot_body;
+
+      static int
+      caller_scope_visibility(mrb_state *mrb, struct RClass *c, mrb_bool *modfunc)
+      {
+        const struct mrb_context *ec = mrb->c;
+        mrb_callinfo *ci = ec->ci - 1;
+
+        *modfunc = FALSE;
+        if (ci < ec->cibase) return MRB_METHOD_PUBLIC_FL;
+        if (oruby_aot_body && oruby_aot_body == c) {
+          struct REnv *be = (ci->u.env && ci->u.env->tt == MRB_TT_ENV) ? ci->u.env : NULL;
+          *modfunc = be ? MRB_ENV_MODFUNC_P(be) : MRB_CI_MODFUNC_P(ci);
+          return (int)((be ? MRB_ENV_VISIBILITY(be) : MRB_CI_VISIBILITY(ci)) << 25);
+        }
+    C
     method_cache_groups(source)
     mt_binary_search(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <prism/internal/encoding.h>")
@@ -2122,6 +2159,9 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   # one gained later refreshes those below it. "Has a singleton of its own" is
   # therefore o->c's __attached__ being o, not o->c being a singleton class.
   def self.metaclass_class(source)
+    # Module#define_method without a body: CRuby's message
+    replace(source, "    mrb_raise(mrb, E_ARGUMENT_ERROR, \"no block given\");\n  }\n#ifdef MRB_USE_REFINEMENTS\n",
+            "    mrb_raise(mrb, E_ARGUMENT_ERROR, \"tried to create Proc object without a block\");\n  }\n#ifdef MRB_USE_REFINEMENTS\n")
     replace(source, "/* Prepares and creates a singleton class for an object */\nstatic void\nprepare_singleton_class(", <<~'C'.chomp)
       mrb_bool
       oruby_own_sclass_p(mrb_state *mrb, const struct RBasic *o)
@@ -3059,7 +3099,37 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     C
   end
 
+  # a, b = obj and (a, b), c = obj, 1 convert with #to_ary as MRI does, by
+  # mruby's own MRC_CALL_TO_ARY, calling ORuby's hidden Kernel method in place
+  # of Object.__masgn_ary, which only MRB_USE_TO_ARY defines. Set here and not
+  # in the build configurations: the mrbc that compiles mruby's own mrblib is
+  # built from the unpatched source with the same defines
+  def self.masgn_to_ary(source)
+    replace(source, "#ifdef MRC_CALL_TO_ARY\n/* Leave the array", "#define MRC_CALL_TO_ARY\n#ifdef MRC_CALL_TO_ARY\n/* Leave the array")
+    replace(source, '  static const char mid[] = "__masgn_ary";', <<~'C'.chomp.gsub(/^/, "  "))
+      const char *mid = nested ? "__oruby_ary_of" : "__oruby_masgn_ary"; /* 43_source_range.rb tells them apart */
+      static const char mod[] = "Kernel";
+    C
+    replace(source, "  genop_1(s, OP_OCLASS, reg);\n  push();\n  gen_move(s, cursp(), rhs, 1);", <<~'C'.chomp.gsub(/^/, "  "))
+      genop_1(s, OP_OCLASS, reg);
+      genop_2(s, OP_GETMCNST, reg, new_sym(s, nsym(s->c->p, (const uint8_t*)mod, sizeof(mod)-1)));
+      push();
+      gen_move(s, cursp(), rhs, 1);
+    C
+    replace(source, "gen_masgn_ary(mrc_codegen_scope *s, int rhs)\n", "gen_masgn_ary(mrc_codegen_scope *s, int rhs, mrc_bool nested)\n")
+    replace(source, "new_sym(s, nsym(s->c->p, (const uint8_t*)mid, sizeof(mid)-1)), 1);", "new_sym(s, nsym(s->c->p, (const uint8_t*)mid, strlen(mid))), 1);")
+    # an Array literal (its assignment's value is used) needs no call
+    replace(source, "  gen_masgn_ary(s, rhs);\n  base = cursp();\n  push(); held = 1;             /* kept until the targets are filled */\n", <<~'C'.gsub(/^(?=.)/, "  "))
+      if (nint(tree) != PM_MULTI_WRITE_NODE || nint(cast->value) != PM_ARRAY_NODE) {
+        gen_masgn_ary(s, rhs, nint(tree) != PM_MULTI_WRITE_NODE);
+        base = cursp();
+        push(); held = 1;             /* kept until the targets are filled */
+      }
+    C
+  end
+
   def self.implicit_rest(source)
+    masgn_to_ary(source)
     literal_splat(source)
     large_branches(source)
     regexp_encoding_arg(source)
@@ -4161,7 +4231,28 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     C
   end
 
+  # a pair without an order: CRuby's message, which names the second
+  # one by #inspect if it is a special constant
+  def self.cmperr(source)
+    replace(source, 'mrb_raisef(mrb, E_ARGUMENT_ERROR, "comparison of %T with %T failed", a, b);', "extern mrb_noreturn void oruby_cmperr(mrb_state*, mrb_value, mrb_value);\n    oruby_cmperr(mrb, a, b);")
+  end
+
   def self.array_splat(source)
+    replace(source, "/* A comparison block answers with whatever object", <<~'C'.chomp)
+      /* MRI's rb_cmperr for a <=> that answered nil: b, a special constant (or a
+         Float), by #inspect, else by its class */
+      mrb_noreturn void oruby_cmperr(mrb_state *mrb, mrb_value a, mrb_value b) {
+        if (mrb_nil_p(b) || mrb_true_p(b) || mrb_false_p(b) || mrb_integer_p(b) || mrb_float_p(b) || mrb_symbol_p(b)) {
+          mrb_raisef(mrb, E_ARGUMENT_ERROR, "comparison of %C with %!v failed: comparator returned nil", mrb_obj_class(mrb, a), b);
+        }
+        mrb_raisef(mrb, E_ARGUMENT_ERROR, "comparison of %C with %C failed: comparator returned nil", mrb_obj_class(mrb, a),
+                   mrb_obj_class(mrb, b));
+      }
+
+      /* A comparison block answers with whatever object
+    C
+    cmperr(source)
+    replace(source, 'mrb_raise(mrb, E_ARGUMENT_ERROR, "comparison failed");', "extern mrb_noreturn void oruby_cmperr(mrb_state*, mrb_value, mrb_value);\n      oruby_cmperr(mrb, a_val, b_val);")
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <mruby/variable.h>")
     replace(source, '  if (!mrb_respond_to(mrb, v, MRB_SYM(to_a))) {', <<~'C'.chomp.gsub(/^/, "  "))
       if (mrb_nil_p(v)) return mrb_ary_new(mrb);
@@ -4445,6 +4536,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       ["mruby-fiber", "fiber.c", :fiber_root_transfer],
       ["mruby-method", "method.c", :method_lookup],
       ["mruby-coerce", "coerce.c", :coerce_missing],
+      ["mruby-array-ext", "array.c", :cmperr],
+      ["mruby-enum-ext", "enum.c", :cmperr],
       ["mruby-eval", "eval.c", :eval_source],
       ["mruby-metaprog", "metaprog.c", :metaclass_singleton_methods]
     ].each do |name, file, patch|
@@ -4453,7 +4546,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     end
     [
       "mruby-objectspace-weakmap", "mruby-objectspace", "mruby-compiler", "mruby-string-ext",
-      "mruby-fiber", "mruby-method", "mruby-eval", "mruby-metaprog", "mruby-coerce"
+      "mruby-fiber", "mruby-method", "mruby-eval", "mruby-metaprog", "mruby-coerce",
+      "mruby-array-ext", "mruby-enum-ext"
     ].each do |name|
       relative = File.join("mrbgems", name, "src")
       gem_output = File.join(build.build_dir, relative)

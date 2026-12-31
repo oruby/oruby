@@ -297,7 +297,7 @@ func DataOffset(src []byte) int {
 // hiddenParam is a fresh hidden local for a nested block parameter
 // (ORB_BLOCK_PARAMS); Proc#parameters names none (go-mrb.c param_pair)
 func hiddenParam() string {
-	return "__oruby_bp" + strconv.FormatUint(atomic.AddUint64(&masgnSiteCounter, 1), 10)
+	return "__oruby_bp" + strconv.FormatUint(atomic.AddUint64(&hiddenSiteCounter, 1), 10)
 }
 
 // destructureParam appends the statements that destructure the nested
@@ -426,7 +426,7 @@ func mayNeedRewrite(src []byte, opts *PreprocessOptions) bool {
 	if atomic.LoadInt32(&frozenStringDefault) == 1 || opts != nil && opts.SourceEncoding != "" {
 		return true
 	}
-	if hasMultiAssign(src) || hasRegexpEncFlag(src) || hasCaseIn(src) {
+	if hasRegexpEncFlag(src) || hasCaseIn(src) {
 		return true
 	}
 	// eval'd code may forward anonymous parameters (ORB_ANON_ARG), or
@@ -560,7 +560,6 @@ var readonlyGvars = map[string]bool{
 	"$*": true,
 }
 
-// hasMultiAssign: a line with a comma before a lone "=" may be a, b = v
 // hasRegexpEncFlag: an interpolation and what may close a regexp with an
 // encoding flag (/n, }u, ...)
 func hasRegexpEncFlag(src []byte) bool {
@@ -581,52 +580,6 @@ func hasRegexpEncFlag(src []byte) bool {
 		}
 	}
 	return false
-}
-
-func hasMultiAssign(src []byte) bool {
-	complexTarget := bytes.IndexAny(src, ".[") >= 0 || bytes.Contains(src, []byte("::"))
-	for _, line := range bytes.Split(src, []byte("\n")) {
-		c := bytes.IndexByte(line, ',')
-		if c < 0 {
-			continue
-		}
-		rest := line[c:]
-		for i := 0; i < len(rest); i++ {
-			if rest[i] == '=' && (i+1 >= len(rest) || rest[i+1] != '=' && rest[i+1] != '>' && rest[i+1] != '~') &&
-				(i == 0 || bytes.IndexByte([]byte("=!<>+-*/%&|^"), rest[i-1]) < 0) {
-				if complexTarget {
-					return true
-				}
-				// a, b = x, y or a, b = [..] needs no conversion: only a
-				// single value that is not an Array literal does
-				rhs := bytes.TrimSpace(rest[i+1:])
-				if end := bytes.IndexAny(rhs, ";)"); end >= 0 {
-					rhs = rhs[:end]
-				}
-				if len(rhs) > 0 && rhs[0] != '[' && rhs[0] != '*' && bytes.IndexByte(rhs, ',') < 0 {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// masgnPost: the assignments that follow a multiple assignment whose
-// targets mruby cannot assign itself (constant paths, nested targets that
-// need #to_ary); the expression is still the assignment's value
-type masgnPost struct {
-	posts []func(*rewriter) string
-}
-
-func (w *masgnPost) closer(v string) func(*rewriter) string {
-	return func(r *rewriter) string {
-		parts := make([]string, len(w.posts))
-		for i, p := range w.posts {
-			parts[i] = p(r)
-		}
-		return "); " + strings.Join(parts, "; ") + "; " + v + ")"
-	}
 }
 
 // hasArrayKwHash: a line where a "[" is followed, before its "]", by a
@@ -749,7 +702,7 @@ func PreprocessRubyBytes(src []byte) []byte {
 	return PreprocessRubyWith(src, nil)
 }
 
-var endSiteCounter, masgnSiteCounter, regexpSiteCounter uint64
+var endSiteCounter, hiddenSiteCounter, regexpSiteCounter uint64
 
 // sitePrefix computes a deterministic non-zero 38-bit prefix (placed in bits
 // 24..61 of a 62-bit positive integer) from the file identity and source
@@ -791,18 +744,6 @@ func preprocessRuby(mrb *MrbState, src []byte, opts *PreprocessOptions) ([]byte,
 
 func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs []prismRec, encName string, ok bool) ([]byte, error) {
 	prefix := sitePrefix(src, opts)
-	for ok {
-		prepared := prepareMasgnOperands(src, recs)
-		if prepared == nil {
-			break
-		}
-		next, encoding, valid := prismScan(mrb, prepared, opts)
-		if !valid {
-			break
-		}
-		src = prepared
-		recs, encName = next, encoding
-	}
 	if !ok || len(recs) == 0 {
 		return src, nil
 	}
@@ -837,7 +778,6 @@ func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs [
 			}
 		}
 	}
-	cpathWraps := map[[2]int]*masgnPost{}   // an assignment's writes after it (ORB_MASGN_CPATH, _NESTED)
 	sclassReturnTags := map[[2]int]string{} // class << obj with returns: its catch tag (ORB_SCLASS_RETURN)
 	beginAfter := -1                        // the end of a BEGIN that is the first statement (ORB_BEGIN_BLOCK)
 	var parseWarns []string                 // ORB_PARSE_WARN, printed by one call at the first statement
@@ -987,7 +927,7 @@ func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs [
 		case C.ORB_CASE_IN:
 			// case v / in ... / end -> case (__oruby_pmN = (v)) ... else
 			// ::Kernel.__oruby_nomatch(__oruby_pmN) end
-			id := strconv.FormatUint(atomic.AddUint64(&masgnSiteCounter, 1), 10)
+			id := strconv.FormatUint(atomic.AddUint64(&hiddenSiteCounter, 1), 10)
 			tmp := "__oruby_pm" + id
 			r.addWrap(s[0], e[0], func(*rewriter) string { return "(" + tmp + " = (" },
 				func(*rewriter) string { return "))" })
@@ -1021,7 +961,7 @@ func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs [
 			}
 		case C.ORB_REFINED_BLOCK_ARG:
 			// &x -> &(t = (x); ::NilClass === t || ::Proc === t ? t : t.to_proc)
-			t := "__oruby_ba" + strconv.FormatUint(nextSiteID(prefix, &masgnSiteCounter), 10)
+			t := "__oruby_ba" + strconv.FormatUint(nextSiteID(prefix, &hiddenSiteCounter), 10)
 			r.addWrap(s[0], e[0], func(*rewriter) string { return "(" + t + " = (" },
 				func(*rewriter) string {
 					return "); ::NilClass === " + t + " || ::Proc === " + t + " ? " + t + " : " + t + ".to_proc)"
@@ -1038,7 +978,7 @@ func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs [
 			key := [2]int{s[1], e[1]}
 			tag, ok := sclassReturnTags[key]
 			if !ok {
-				tag = "__oruby_sr" + strconv.FormatUint(nextSiteID(prefix, &masgnSiteCounter), 10)
+				tag = "__oruby_sr" + strconv.FormatUint(nextSiteID(prefix, &hiddenSiteCounter), 10)
 				sclassReturnTags[key] = tag
 				t := tag
 				r.addWrap(s[1], e[1], func(*rewriter) string { return "(" + t + " = ::Kernel.catch(:" + t + ") { [" },
@@ -1078,43 +1018,6 @@ func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs [
 			r.addWrap(s[0], e[0], func(*rewriter) string { return "^(" }, func(*rewriter) string { return ")" })
 		case C.ORB_PAT_ANON_REST:
 			r.add(s[0], e[0], func(*rewriter) string { return "" })
-		case C.ORB_MASGN_VALUE:
-			// a, b = v -> __oruby_masgn(id, (a, b = __oruby_to_ary(id, (v)))):
-			// the value is converted, the expression still returns v. The
-			// inserts are zero-width, so the code inside is rewritten as usual.
-			// Where nothing uses the expression's value (a statement before
-			// the last, a loop body's last) one C call converts v:
-			// a, b = __oruby_masgn_ary((v))
-			if rc.flags&1 != 0 {
-				r.addWrap(s[0], e[0], func(*rewriter) string { return "::Kernel.__oruby_masgn_ary((" },
-					func(*rewriter) string { return "))" })
-				break
-			}
-			id := strconv.FormatUint(nextSiteID(prefix, &masgnSiteCounter), 10)
-			r.addWrap(s[1], e[1], func(*rewriter) string { return "::Kernel.__oruby_masgn(" + id + ", (" },
-				func(*rewriter) string { return "))" })
-			r.addWrap(s[0], e[0], func(*rewriter) string { return "::Kernel.__oruby_to_ary(" + id + ", (" },
-				func(*rewriter) string { return "))" })
-		case C.ORB_MASGN_NESTED:
-			// (a, b), c = obj, 1: the nested target gets a local, destructured
-			// with #to_ary after the assignment
-			id := strconv.FormatUint(atomic.AddUint64(&masgnSiteCounter, 1), 10)
-			tmp := "__oruby_mt" + id
-			inner := s[2]
-			innerEnd := e[2]
-			r.add(s[0], e[0], func(*rewriter) string { return tmp })
-			post := func(r *rewriter) string {
-				return r.render(inner, innerEnd) + " = ::Kernel.__oruby_ary_of(" + tmp + ")"
-			}
-			key := [2]int{s[1], e[1]}
-			if w, ok := cpathWraps[key]; ok {
-				w.posts = append(w.posts, post)
-				break
-			}
-			w := &masgnPost{posts: []func(*rewriter) string{post}}
-			cpathWraps[key] = w
-			v := "__oruby_cpv" + id
-			r.addWrap(s[1], e[1], func(*rewriter) string { return "(" + v + " = (" }, w.closer(v))
 		case C.ORB_PARSE_WARN:
 			line := 1 + bytes.Count(src[:s[1]], []byte("\n"))
 			parseWarns = append(parseWarns, "["+strconv.Itoa(line)+", "+strconv.FormatBool(rc.flags&1 != 0)+", "+rubySingleQuoted(rc.msg)+"]")
@@ -1126,7 +1029,7 @@ func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs [
 			// The guard is a local test in a frame mruby spread already;
 			// __oruby_bta? (go-mrb.c) passes a frame given one non-Array
 			// object, not a lambda's, and __oruby_ary_of is a, b = obj's #to_ary
-			// as MRI's (ORB_MASGN_NESTED)
+			// as MRI's
 			type param struct {
 				s, e, kind int
 				name       string
@@ -1180,29 +1083,6 @@ func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs [
 		case C.ORB_IT_BLOCK:
 			// dead code: the local exists in the block's table, the line never runs
 			r.add(s[0], s[0], func(*rewriter) string { return " __oruby_it = nil if false;" })
-		case C.ORB_MASGN_CPATH, C.ORB_FOR_CPATH:
-			// A::B, c = v (and for A::B in v): mruby's code generator
-			// rejects a constant path target, so it is a local and the
-			// constant is assigned from it after the assignment (at the start
-			// of the loop body)
-			id := strconv.FormatUint(atomic.AddUint64(&masgnSiteCounter, 1), 10)
-			tmp := "__oruby_cpt" + id
-			target := r.text(s[0], e[0])
-			r.add(s[0], e[0], func(*rewriter) string { return tmp })
-			if rc.kind == C.ORB_FOR_CPATH {
-				r.add(s[1], s[1], func(*rewriter) string { return "; " + target + " = " + tmp + "; " })
-				break
-			}
-			post := func(*rewriter) string { return target + " = " + tmp }
-			key := [2]int{s[1], e[1]}
-			if w, ok := cpathWraps[key]; ok {
-				w.posts = append(w.posts, post)
-				break
-			}
-			w := &masgnPost{posts: []func(*rewriter) string{post}}
-			cpathWraps[key] = w
-			v := "__oruby_cpv" + id
-			r.addWrap(s[1], e[1], func(*rewriter) string { return "(" + v + " = (" }, w.closer(v))
 		case C.ORB_ARRAY_KWHASH:
 			if rc.flags&1 != 0 {
 				// [**h]: [] for an empty h, as MRI
@@ -1353,37 +1233,6 @@ func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs [
 		return src, nil
 	}
 	return r.output(), nil
-}
-
-// prepareMasgnOperands moves receiver and index expressions before the
-// multiple assignment. The normal rewrite pass then handles its targets.
-func prepareMasgnOperands(src []byte, records []prismRec) []byte {
-	prefixes := make(map[[2]int]*strings.Builder)
-	r := &rewriter{src: src}
-	for _, rec := range records {
-		if rec.kind != C.ORB_MASGN_OPERAND {
-			continue
-		}
-		owner := [2]int{rec.s[1], rec.e[1]}
-		prefix := prefixes[owner]
-		if prefix == nil {
-			prefix = new(strings.Builder)
-			prefixes[owner] = prefix
-			r.addWrap(owner[0], owner[1],
-				func(*rewriter) string { return "(" + prefix.String() },
-				func(*rewriter) string { return ")" })
-		}
-		tmp := "__oruby_mop" + strconv.FormatUint(atomic.AddUint64(&masgnSiteCounter, 1), 10)
-		for bytes.Contains(src, []byte(tmp)) {
-			tmp = "__oruby_mop" + strconv.FormatUint(atomic.AddUint64(&masgnSiteCounter, 1), 10)
-		}
-		prefix.WriteString(tmp + " = (" + r.text(rec.s[0], rec.e[0]) + "); ")
-		r.add(rec.s[0], rec.e[0], func(*rewriter) string { return tmp })
-	}
-	if len(prefixes) == 0 {
-		return nil
-	}
-	return r.output()
 }
 
 // output is the source with the edits applied

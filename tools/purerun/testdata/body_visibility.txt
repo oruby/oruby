@@ -1,0 +1,7 @@
+private => "[:a, :b, :e, :q, :r, :r=, :s, :s=]"
+protected => "[:c, :w=]"
+public => "[:d, :from_macro, :from_reader]"
+singleton private => "[:s2, :s3]"
+singleton public => "[:macro, :reader, :s1]"
+module_function => "[[:w, :z], [:w, :x, :z]]"
+a new body is public => "true"

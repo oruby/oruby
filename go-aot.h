@@ -249,7 +249,13 @@ _aot_op_impl(mrb_state *mrb, int op, mrb_value a, mrb_value b, mrb_value c, mrb_
       default:
         mrb_raise(mrb, E_TYPE_ERROR, "class or module required for rescue clause");
       }
-      result = mrb_bool_value(mrb_obj_is_kind_of(mrb, a, mrb_class_ptr(b)));
+      if (mrb_func_basic_p(mrb, b, MRB_OPSYM(eqq), mrb_mod_eqq)) {
+        result = mrb_bool_value(mrb_obj_is_kind_of(mrb, a, mrb_class_ptr(b)));
+      }
+      else {
+        /* a class or module with a === of its own picks what it rescues */
+        result = mrb_bool_value(mrb_test(mrb_funcall_argv(mrb, b, MRB_OPSYM(eqq), 1, &a)));
+      }
     );
     break;
   case AOT_OP_GV_SET:
@@ -892,6 +898,12 @@ _aot_scope_pop(mrb_state *mrb, struct aot_scope *s)
     ci->vis = s->vis;
   }
 }
+
+/* The class whose compiled body is calling define_method or attr_* (class.c,
+   mruby_vm_compat.rb); NULL after the call. */
+extern struct RClass *oruby_aot_body;
+static void _aot_body_def(mrb_value c) { oruby_aot_body = mrb_class_ptr(c); }
+static void _aot_body_def_end(void) { oruby_aot_body = NULL; }
 
 /*
 ** Fast path for calls between compiled methods: if recv.mid resolves to a

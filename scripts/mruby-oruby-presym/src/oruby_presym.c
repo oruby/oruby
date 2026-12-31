@@ -1449,6 +1449,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "_name");
   (void)mrb_intern_lit(mrb, "_owner");
   (void)mrb_intern_lit(mrb, "_pipe");
+  (void)mrb_intern_lit(mrb, "_place");
   (void)mrb_intern_lit(mrb, "_proc");
   (void)mrb_intern_lit(mrb, "_read");
   (void)mrb_intern_lit(mrb, "_recv");
@@ -2703,6 +2704,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "signature_algorithm");
   (void)mrb_intern_lit(mrb, "signm");
   (void)mrb_intern_lit(mrb, "signo");
+  (void)mrb_intern_lit(mrb, "singleton_method");
   (void)mrb_intern_lit(mrb, "singleton_method_added");
   (void)mrb_intern_lit(mrb, "size");
   (void)mrb_intern_lit(mrb, "size?");
@@ -2853,7 +2855,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "transaction");
   (void)mrb_intern_lit(mrb, "transaction_active?");
   (void)mrb_intern_lit(mrb, "transaction_status");
-  (void)mrb_intern_lit(mrb, "transform_keys!");
   (void)mrb_intern_lit(mrb, "translate");
   (void)mrb_intern_lit(mrb, "trap");
   (void)mrb_intern_lit(mrb, "trim_mode");

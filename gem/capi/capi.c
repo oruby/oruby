@@ -4648,8 +4648,14 @@ void rb_backtrace(void) {
 }
 /* ruby_finalize: at_exit handlers run and IO buffers are written, before
    an extension ends the process itself */
+#ifdef ORB_CAPI_LINK_LIB
+/* lib/liboruby-capi.a (Makefile, capi-lib): only mkmf's link tests link with
+   it, and it has none of the Go functions */
+void ruby_finalize(void) {}
+#else
 extern void orb_capi_finalize(void);
 void ruby_finalize(void) { orb_capi_finalize(); }
+#endif
 
 /* ------------------------------------------------------------------ */
 /* ruby/digest.h: a plugin's metadata, run by Digest::Base             */

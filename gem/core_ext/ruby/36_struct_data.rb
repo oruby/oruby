@@ -87,9 +87,8 @@ class Struct
     rescue NameError, IndexError
       nil
     end
-    return n if args.empty? || n.nil?
-    raise TypeError, "#{n.class} does not have #dig method" unless n.respond_to?(:dig)
-    n.dig(*args)
+    return n if args.empty? || nil.equal?(n)
+    Kernel.__oruby_dig(n, args)
   end
 
   def deconstruct_keys(keys)

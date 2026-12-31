@@ -112,17 +112,30 @@ func TestAOTCaseFiles(t *testing.T) {
 		return strings.ReplaceAll(string(b), "\r\n", "\n")
 	}
 	prelude := read("_prelude.rb")
-	for _, name := range []string{"ensure_errinfo", "masgn_order", "def_visibility"} {
-		t.Run(name, func(t *testing.T) {
-			got := strings.Split(aotRun(t, prelude+read(name+".rb"), 0), "\n")
-			for i, want := range strings.Split(read(name+".txt"), "\n") {
-				if i >= len(got) {
-					t.Fatalf("no line %q", want)
-				}
-				if got[i] != want {
-					t.Errorf("got  %s\nwant %s", got[i], want)
-				}
+	compare := func(t *testing.T, name, out string) {
+		t.Helper()
+		got := strings.Split(out, "\n")
+		for i, want := range strings.Split(read(name+".txt"), "\n") {
+			if i >= len(got) {
+				t.Fatalf("no line %q", want)
 			}
+			if got[i] != want {
+				t.Errorf("got  %s\nwant %s", got[i], want)
+			}
+		}
+	}
+	for _, name := range []string{"ensure_errinfo", "masgn_order", "def_visibility", "rescue_backtrace", "super_method", "masgn_to_ary", "cmp_sign", "hash_derived", "method_objects", "body_visibility"} {
+		t.Run(name, func(t *testing.T) {
+			compare(t, name, aotRun(t, prelude+read(name+".rb"), 0))
+		})
+	}
+	for _, name := range []string{"body_visibility"} {
+		t.Run("pure_"+name, func(t *testing.T) {
+			opts := compiler.Options{PackageName: "main", Standalone: true, ModulePath: "aotbehavior", Runtime: compiler.RuntimePure}
+			// this program has no gems: no $stdout, no Regexp
+			src := "def t(name)\n  puts \"#{name} => #{yield.inspect.inspect}\"\nrescue StandardError => e\n  puts \"#{name} => #{\"#{e.class}: #{e.message}\".inspect}\"\nend\n" + read(name+".rb")
+			files := map[string]string{"app.rb": src}
+			compare(t, name, aotRunProjectWith(t, files, opts, nil, nil, nil, nil))
 		})
 	}
 }

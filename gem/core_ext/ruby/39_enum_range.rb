@@ -568,6 +568,27 @@ module Enumerable
     __orig_enum_zip(*coerced, &block)
   end
 
+  alias __oruby_minmax minmax
+  def minmax(&block)
+    return __oruby_minmax unless block
+    lo = hi = nil
+    first = true
+    each_entry do |v|
+      if first
+        lo = hi = v
+        first = false
+      else
+        c = block.call(v, hi)
+        Comparable.__cmperr(v, hi) if c.nil?
+        hi = v if c > 0
+        c = block.call(v, lo)
+        Comparable.__cmperr(v, lo) if c.nil?
+        lo = v if c < 0
+      end
+    end
+    [lo, hi]
+  end
+
   alias __oruby_max2 max
   def max(n = nil, &block)
     if n.nil?
@@ -580,7 +601,7 @@ module Enumerable
           found = true
         else
           c = yield(v, best)
-          raise ArgumentError, "comparison of #{v.class} with #{best.class} failed" if c.nil?
+          Comparable.__cmperr(v, best) if c.nil?
           cmp = Integer === c ? c : (c > 0 ? 1 : (c < 0 ? -1 : 0))
           best = v if cmp > 0
         end
@@ -602,7 +623,7 @@ module Enumerable
           found = true
         else
           c = yield(v, best)
-          raise ArgumentError, "comparison of #{v.class} with #{best.class} failed" if c.nil?
+          Comparable.__cmperr(v, best) if c.nil?
           cmp = Integer === c ? c : (c > 0 ? 1 : (c < 0 ? -1 : 0))
           best = v if cmp < 0
         end
@@ -704,7 +725,7 @@ class Range
 
     if !min_v.nil? && !max_v.nil?
       c = min_v <=> max_v
-      raise ArgumentError, "comparison of #{min_v.class} with #{max_v.class} failed" if c.nil?
+      Comparable.__cmperr(min_v, max_v) if c.nil?
       raise ArgumentError, "min argument must be smaller than max argument" if c > 0
     end
 
@@ -715,7 +736,7 @@ class Range
     # Check compatibility between self and bounds
     cmp_val = lambda do |x, y|
       c = x <=> y
-      raise ArgumentError, "comparison of #{x.class} with #{y.class} failed" if c.nil?
+      Comparable.__cmperr(x, y) if c.nil?
       c
     end
 

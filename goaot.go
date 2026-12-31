@@ -1833,6 +1833,14 @@ func (mrb *MrbState) AotScopePush(class Value, private bool) *AotScope {
 	return s
 }
 
+// AotBodyDef says that the compiled body of class is about to call
+// define_method or attr_*, whose methods take the body's default visibility;
+// AotBodyDefEnd that the call is over.
+func (mrb *MrbState) AotBodyDef(class Value) { C._aot_body_def(class.v) }
+
+// AotBodyDefEnd ends AotBodyDef.
+func (mrb *MrbState) AotBodyDefEnd() { C._aot_body_def_end() }
+
 // AotScopePop restores method definition scope
 func (mrb *MrbState) AotScopePop(s *AotScope) {
 	C._aot_scope_pop(mrb.p, &s.s)

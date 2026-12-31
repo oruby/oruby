@@ -724,9 +724,6 @@ func defineJSONState(mrb *pure.MrbState, mod *pure.RClass) {
 				}
 				mrb.HashSet(h, key, p)
 			}
-			if _, err := mrb.Funcall(h, "transform_keys!", pure.SymbolValue(mrb.Intern("to_sym"))); err != nil {
-				return mrb.RaiseError(err)
-			}
 		}
 		return self
 	}

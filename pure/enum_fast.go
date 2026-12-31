@@ -22,6 +22,7 @@ package pure
 
 import (
 	"bytes"
+	"cmp"
 	"math"
 	"math/big"
 )
@@ -360,6 +361,22 @@ func (c *enumCmp) cmp(a, b Value) (Value, error) {
 func (mrb *MrbState) enumCmpFailed(a, b Value) error {
 	return mrb.errorf(mrb.argumentError, "comparison of %s with %s failed: comparator returned nil",
 		mrb.ClassName(mrb.ObjClass(a)), mrb.cmpErrDesc(b))
+}
+
+// cmpSign is MRI's rb_cmpint: the sign of r, what a <=> or a block answered
+// for a and b. An answer other than an Integer is compared with 0.
+func (mrb *MrbState) cmpSign(r, a, b Value) (int, error) {
+	switch {
+	case r.IsInt():
+		return cmp.Compare(r.Int(), 0), nil
+	case r.IsNil():
+		return 0, mrb.enumCmpFailed(a, b)
+	}
+	if yes, err := mrb.enumSign(r, OpGT); yes || err != nil {
+		return boolInt(yes), err
+	}
+	yes, err := mrb.enumSign(r, OpLT)
+	return -boolInt(yes), err
 }
 
 // enumSign is `cmp > 0` (op OpGT) or `cmp < 0` (op OpLT), as the VM runs it.

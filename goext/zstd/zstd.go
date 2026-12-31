@@ -23,7 +23,7 @@ import (
 //go:embed zstdruby.rb
 var zstdrubyRb []byte
 
-//go:generate sh -c "for f in zstdruby lib/zstd-ruby lib/zstd-ruby/version lib/zstd-ruby/stream_writer lib/zstd-ruby/stream_reader; do ../../mruby/build/host/bin/mrbc -o $f.mrb $f.rb; done"
+//go:generate sh -c "for f in zstdruby lib/zstd-ruby lib/zstd-ruby/version lib/zstd-ruby/stream_writer lib/zstd-ruby/stream_reader; do ../../mruby/build/host/bin/mrbc -o ${DOLLAR}f.mrb ${DOLLAR}f.rb; done"
 
 //go:embed zstdruby.mrb
 var zstdrubyMrb []byte

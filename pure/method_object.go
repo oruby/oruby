@@ -18,6 +18,9 @@ type unboundMethodData struct {
 	// table is the class that has the method, for an alias of an inherited
 	// one; owner is then the class it is from
 	table *RClass
+	// at is the module's place among the ancestors that super_method found
+	// it at (an iclass), or nil: a module can be there more than once
+	at *RClass
 }
 
 func (u *unboundMethodData) gcMark(mark func(Value)) {
@@ -30,6 +33,9 @@ func (u *unboundMethodData) gcMark(mark func(Value)) {
 	if u.from != nil {
 		mark(u.from.Value())
 	}
+	if u.at != nil {
+		mark(u.at.Value())
+	}
 	if u.m.Proc != nil {
 		mark(u.m.Proc.Value())
 	}
@@ -41,6 +47,7 @@ type boundMethodData struct {
 	mid   MrbSym
 	m     Method
 	table *RClass // as unboundMethodData.table
+	at    *RClass // as unboundMethodData.at
 }
 
 func (b *boundMethodData) gcMark(mark func(Value)) {
@@ -51,9 +58,47 @@ func (b *boundMethodData) gcMark(mark func(Value)) {
 	if b.owner != nil {
 		mark(b.owner.Value())
 	}
+	if b.at != nil {
+		mark(b.at.Value())
+	}
 	if b.m.Proc != nil {
 		mark(b.m.Proc.Value())
 	}
+}
+
+// methodPlace is where a super in a method of owner goes on from: at, if it
+// is among recv's ancestors, else owner's first place there.
+func (mrb *MrbState) methodPlace(recv Value, owner, at *RClass) *RClass {
+	if owner == nil {
+		return nil
+	}
+	if owner.tt != MrbTTModule {
+		return originClass(owner)
+	}
+	var first *RClass
+	for c := mrb.ClassOf(recv); c != nil; c = c.super {
+		if at != nil && c == at {
+			return at
+		}
+		if first == nil && c.tt == MrbTTIClass && c.Class() == owner {
+			first = c
+			if at == nil {
+				break
+			}
+		}
+	}
+	if first == nil {
+		return originClass(owner)
+	}
+	return first
+}
+
+// placeOf is owner, where a method lookup ended, if that is a module's place.
+func placeOf(owner *RClass) *RClass {
+	if owner != nil && owner.tt == MrbTTIClass {
+		return owner
+	}
+	return nil
 }
 
 // procMethod is the method a Method#to_proc proc calls.
@@ -81,6 +126,11 @@ func (m *Method) aotBodySig() *AotSig {
 }
 
 func methodArity(mrb *MrbState, m Method) int64 {
+	if m.Proc != nil {
+		if of, ok := procMethod(mrb, m.Proc); ok {
+			return methodArity(mrb, of) // define_method(name, &method.to_proc)
+		}
+	}
 	var as MrbAspec
 	body := m.aotBodySig()
 	if m.Proc != nil && m.Proc.irep != nil {
@@ -178,6 +228,11 @@ func irepKeywords(mrb *MrbState, ir *Irep, n int) []Value {
 }
 
 func methodParameters(mrb *MrbState, m Method) Value {
+	if m.Proc != nil {
+		if of, ok := procMethod(mrb, m.Proc); ok {
+			return methodParameters(mrb, of)
+		}
+	}
 	if m.aot != nil && m.aot.sigKnown {
 		return aotParameters(mrb, m.aot.params)
 	}
@@ -273,11 +328,33 @@ func (mrb *MrbState) initMethodObject() {
 	MrbSetInstanceTT(umCls, MrbTTCData)
 	mCls := mrb.DefineClass("Method", mrb.objectClass)
 	MrbSetInstanceTT(mCls, MrbTTCData)
+	for _, c := range []*RClass{umCls, mCls} {
+		mrb.UndefMethod(mrb.singletonClassOf(&c.RBasic), mrb.sym.new)
+		c.DefineClassMethodV("allocate", func(mrb *MrbState, self Value) Value {
+			return mrb.Raisef(mrb.typeError, "allocator undefined for %s", mrb.ClassName(self.class()))
+		}, ArgsNone())
+	}
 
 	newUnboundFrom := func(owner *RClass, mid MrbSym, m Method, from *RClass) Value {
 		obj := mrb.allocObject(umCls)
 		mrb.DataSetInterface(obj, &unboundMethodData{owner: owner, mid: mid, m: m, from: from, table: from.aliasTable(owner, mid)})
 		return obj
+	}
+	// getM and getUM are the data of a bound and an unbound method
+	getM := func(self Value) *boundMethodData {
+		d, _ := mrb.DataGetInterface(self).(*boundMethodData)
+		return d
+	}
+	getUM := func(self Value) *unboundMethodData {
+		d, _ := mrb.DataGetInterface(self).(*unboundMethodData)
+		return d
+	}
+	// newUnboundAt and newBoundAt are a method that a lookup found in owner,
+	// a class or a module's place, where its super goes on from
+	newUnboundAt := func(owner *RClass, mid MrbSym, m Method, from *RClass) Value {
+		u := newUnboundFrom(realOwner(owner), mid, m, from)
+		getUM(u).at = placeOf(owner)
+		return u
 	}
 	newUnbound := func(owner *RClass, mid MrbSym, m Method) Value {
 		return newUnboundFrom(owner, mid, m, nil)
@@ -286,6 +363,12 @@ func (mrb *MrbState) initMethodObject() {
 		obj := mrb.allocObject(mCls)
 		mrb.DataSetInterface(obj, &boundMethodData{recv: recv, owner: owner, mid: mid, m: m, table: mrb.ClassOf(recv).aliasTable(owner, mid)})
 		return obj
+	}
+
+	newBoundAt := func(recv Value, owner *RClass, mid MrbSym, m Method) Value {
+		b := newBound(recv, realOwner(owner), mid, m)
+		getM(b).at = placeOf(owner)
+		return b
 	}
 
 	// Module#instance_method, Module#public_instance_method
@@ -299,7 +382,7 @@ func (mrb *MrbState) initMethodObject() {
 		if !m.Defined() {
 			return mrb.RaiseError(mrb.undefinedMethodErr(self.class(), mid))
 		}
-		return newUnboundFrom(realOwner(owner), mid, m, self.class())
+		return newUnboundAt(owner, mid, m, self.class())
 	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "public_instance_method", func(mrb *MrbState, self Value) Value {
 		mid, ok := mrb.nameArg(mrb.GetArgsFirst())
@@ -313,7 +396,7 @@ func (mrb *MrbState) initMethodObject() {
 		if m.Vis != VisPublic {
 			return mrb.RaiseError(mrb.inaccessibleMethodErr(self.class(), mid, m.Vis))
 		}
-		return newUnboundFrom(realOwner(owner), mid, m, self.class())
+		return newUnboundAt(owner, mid, m, self.class())
 	}, ArgsReq(1))
 
 	// a method that only respond_to_missing? knows: calls go to method_missing
@@ -360,7 +443,7 @@ func (mrb *MrbState) initMethodObject() {
 		if !m.Defined() {
 			return missing(mrb, self, mid, true)
 		}
-		return newBound(self, realOwner(owner), mid, m)
+		return newBoundAt(self, owner, mid, m)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "public_method", func(mrb *MrbState, self Value) Value {
 		mid, ok := mrb.nameArg(mrb.GetArgsFirst())
@@ -374,14 +457,39 @@ func (mrb *MrbState) initMethodObject() {
 		if m.Vis != VisPublic {
 			return mrb.RaiseError(mrb.inaccessibleMethodErr(namedClass(self), mid, m.Vis))
 		}
-		return newBound(self, realOwner(owner), mid, m)
+		return newBoundAt(self, owner, mid, m)
 	}, ArgsReq(1))
 
-	// UnboundMethod methods
-	getUM := func(self Value) *unboundMethodData {
-		d, _ := mrb.DataGetInterface(self).(*unboundMethodData)
-		return d
+	// Kernel#singleton_method: a method of the singleton class or of a module
+	// the object was extended with, not a superclass's
+	mrb.DefineMethodV(k, "singleton_method", func(mrb *MrbState, self Value) Value {
+		mid, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
+		if sc := mrb.ClassOf(self); sc.tt == MrbTTSClass {
+			m, owner := mrb.FindMethod(sc, mid)
+			for c := sc; m.Defined() && c != nil && (c == sc || c.tt == MrbTTIClass); c = c.super {
+				if c == owner {
+					return newBoundAt(self, owner, mid, m)
+				}
+			}
+		}
+		return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined singleton method '%s' for '%s'", mrb.Name(mid), mrb.inspectString(self)))
+	}, ArgsReq(1))
+
+	// bindError is the TypeError of binding um to obj, or nil
+	bindError := func(mrb *MrbState, um *unboundMethodData, obj Value) error {
+		if um.owner == nil || um.owner.tt == MrbTTModule || mrb.IsKindOf(obj, um.owner) {
+			return nil
+		}
+		if um.owner.tt == MrbTTSClass {
+			return mrb.errorf(mrb.typeError, "singleton method called for a different object")
+		}
+		return mrb.errorf(mrb.typeError, "bind argument must be an instance of %s", mrb.ClassName(um.owner))
 	}
+
+	// UnboundMethod methods
 	umCls.DefineMethodV("name", func(mrb *MrbState, self Value) Value {
 		return SymbolValue(getUM(self).mid)
 	}, ArgsNone())
@@ -406,10 +514,12 @@ func (mrb *MrbState) initMethodObject() {
 	umCls.DefineMethodV("bind", func(mrb *MrbState, self Value) Value {
 		um := getUM(self)
 		obj := mrb.GetArgsFirst()
-		if um.owner != nil && um.owner.tt == MrbTTClass && !mrb.IsKindOf(obj, um.owner) {
-			return mrb.Raisef(mrb.typeError, "bind argument must be an instance of %s", mrb.ClassName(um.owner))
+		if err := bindError(mrb, um, obj); err != nil {
+			return mrb.RaiseError(err)
 		}
-		return newBound(obj, um.owner, um.mid, um.m)
+		b := newBound(obj, um.owner, um.mid, um.m)
+		getM(b).at = placeOf(mrb.methodPlace(obj, um.owner, um.at))
+		return b
 	}, ArgsReq(1))
 	umCls.DefineMethodV("bind_call", func(mrb *MrbState, self Value) Value {
 		um := getUM(self)
@@ -418,15 +528,15 @@ func (mrb *MrbState) initMethodObject() {
 			return mrb.RaiseError(mrb.argnumErrorRange(0, 1, -1))
 		}
 		obj := args[0]
-		if um.owner != nil && um.owner.tt == MrbTTClass && !mrb.IsKindOf(obj, um.owner) {
-			return mrb.Raisef(mrb.typeError, "bind argument must be an instance of %s", mrb.ClassName(um.owner))
+		if err := bindError(mrb, um, obj); err != nil {
+			return mrb.RaiseError(err)
 		}
 		var blk *RProc
 		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 			blk = b.proc()
 		}
 		// keywords stay keywords (GetArgs would make them a positional Hash)
-		v, err := mrb.callFoundMethodKw(obj, um.mid, um.m, originClass(um.owner), args[1:], mrb.GetArgsKw(), blk)
+		v, err := mrb.callFoundMethodKw(obj, um.mid, um.m, mrb.methodPlace(obj, um.owner, um.at), args[1:], mrb.GetArgsKw(), blk)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -439,10 +549,7 @@ func (mrb *MrbState) initMethodObject() {
 	mrb.AliasMethod(umCls, mrb.Intern("to_s"), mrb.Intern("inspect"))
 
 	// Method methods
-	getM := func(self Value) *boundMethodData {
-		d, _ := mrb.DataGetInterface(self).(*boundMethodData)
-		return d
-	}
+
 	// the same method: the same code, whatever name it was looked up by
 	// (a Go function is its closure: the accessors of two attributes differ)
 	codeOf := func(m Method) unsafe.Pointer {
@@ -510,7 +617,9 @@ func (mrb *MrbState) initMethodObject() {
 	}, ArgsNone())
 	mCls.DefineMethodV("unbind", func(mrb *MrbState, self Value) Value {
 		bm := getM(self)
-		return newUnbound(bm.owner, bm.mid, bm.m)
+		u := newUnbound(bm.owner, bm.mid, bm.m)
+		getUM(u).at = bm.at
+		return u
 	}, ArgsNone())
 	callBound := func(mrb *MrbState, self Value) Value {
 		bm := getM(self)
@@ -519,7 +628,7 @@ func (mrb *MrbState) initMethodObject() {
 			blk = b.proc()
 		}
 		// keywords stay keywords (GetArgs would make them a positional Hash)
-		v, err := mrb.callFoundMethodKw(bm.recv, bm.mid, bm.m, originClass(bm.owner), mrb.positionalArgs(), mrb.GetArgsKw(), blk)
+		v, err := mrb.callFoundMethodKw(bm.recv, bm.mid, bm.m, mrb.methodPlace(bm.recv, bm.owner, bm.at), mrb.positionalArgs(), mrb.GetArgsKw(), blk)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -531,11 +640,11 @@ func (mrb *MrbState) initMethodObject() {
 	// super_method: the method super would call from this one, or nil
 	mCls.DefineMethodV("super_method", func(mrb *MrbState, self Value) Value {
 		bm := getM(self)
-		m, owner, ok := mrb.superMethodFrom(mrb.ClassOf(bm.recv), bm.owner, bm.mid)
+		m, owner, ok := mrb.superMethodFrom(mrb.ClassOf(bm.recv), bm.owner, bm.at, bm.mid)
 		if !ok {
 			return nilValue
 		}
-		return newBound(bm.recv, realOwner(owner), bm.mid, m)
+		return newBoundAt(bm.recv, owner, bm.mid, m)
 	}, ArgsNone())
 	umCls.DefineMethodV("super_method", func(mrb *MrbState, self Value) Value {
 		um := getUM(self)
@@ -543,15 +652,15 @@ func (mrb *MrbState) initMethodObject() {
 		if from == nil {
 			from = um.owner
 		}
-		m, owner, ok := mrb.superMethodFrom(from, um.owner, um.mid)
+		m, owner, ok := mrb.superMethodFrom(from, um.owner, um.at, um.mid)
 		if !ok {
 			return nilValue
 		}
-		return newUnboundFrom(realOwner(owner), um.mid, m, from)
+		return newUnboundAt(owner, um.mid, m, from)
 	}, ArgsNone())
 	// callM is the bound method called from Go
 	callM := func(mrb *MrbState, bm *boundMethodData, args []Value, kw Value, blk *RProc) (Value, error) {
-		return mrb.callFoundMethodKw(bm.recv, bm.mid, bm.m, originClass(bm.owner), args, kw, blk)
+		return mrb.callFoundMethodKw(bm.recv, bm.mid, bm.m, mrb.methodPlace(bm.recv, bm.owner, bm.at), args, kw, blk)
 	}
 	argsBlock := func(mrb *MrbState) *RProc {
 		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
@@ -588,10 +697,13 @@ func (mrb *MrbState) initMethodObject() {
 	curry = func(mrb *MrbState, self Value, n int, given []Value) Value {
 		return lambda(mrb, append([]Value{self}, given...), func(mrb *MrbState, _ Value) Value {
 			args := append(slices.Clone(given), mrb.positionalArgs()...)
+			if kw := mrb.GetArgsKw(); kw.Type() == MrbTTHash && kw.hash().size() > 0 {
+				args = append(args, mrb.hashDup(kw)) // keywords arrive as a Hash
+			}
 			if len(args) < n {
 				return curry(mrb, self, n, args)
 			}
-			v, err := callM(mrb, getM(self), args, mrb.GetArgsKw(), argsBlock(mrb))
+			v, err := callM(mrb, getM(self), args, nilValue, argsBlock(mrb))
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -605,6 +717,7 @@ func (mrb *MrbState) initMethodObject() {
 		if arity < 0 {
 			lo = -arity - 1
 			n, hi = lo, 0
+			kw := 0 // keywords, as a Hash, are one more optional argument
 			for _, p := range methodParameters(mrb, m).ary().slice() {
 				switch mrb.Name(p.ary().slice()[0].Sym()) {
 				case "rest":
@@ -613,7 +726,12 @@ func (mrb *MrbState) initMethodObject() {
 					if hi >= 0 {
 						hi++
 					}
+				case "key", "keyreq", "keyrest":
+					kw = 1
 				}
+			}
+			if hi >= 0 {
+				hi += kw
 			}
 		}
 		if args := mrb.positionalArgs(); len(args) > 0 && !args[0].IsNil() {
@@ -624,13 +742,6 @@ func (mrb *MrbState) initMethodObject() {
 			if n = int(i.Int()); n < lo || hi >= 0 && n > hi {
 				return mrb.RaiseError(mrb.argnumErrorRange(n, lo, hi))
 			}
-		}
-		if n == 0 {
-			v, err := callM(mrb, getM(self), nil, nilValue, nil)
-			if err != nil {
-				return mrb.RaiseError(err)
-			}
-			return v
 		}
 		return curry(mrb, self, n, nil)
 	}, ArgsOpt(1))
@@ -684,8 +795,13 @@ func (c *RClass) aliasTable(owner *RClass, mid MrbSym) *RClass {
 }
 
 // superMethodFrom finds, in from's lookup chain, the class or included
-// module owner and then mid above it (Method#super_method).
-func (mrb *MrbState) superMethodFrom(from, owner *RClass, mid MrbSym) (Method, *RClass, bool) {
+// module owner (at its place at, if known) and then mid above it
+// (Method#super_method).
+func (mrb *MrbState) superMethodFrom(from, owner, at *RClass, mid MrbSym) (Method, *RClass, bool) {
+	if at != nil && at.super != nil {
+		m, o := mrb.FindMethod(at.super, mid)
+		return m, o, m.Defined()
+	}
 	for c := from; c != nil; c = c.super {
 		if c != owner && realOwner(c) != owner {
 			continue

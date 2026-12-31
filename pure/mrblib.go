@@ -136,7 +136,7 @@ func (mrb *MrbState) missingHelper(c *RClass, ir *Irep) string {
 		found := false
 		// on the receiver's class, or on another core class (enum-ext calls
 		// x.__svalue on a block's Array), or Integer.__ensure, Enumerable.__grep
-		for _, k := range []*RClass{c, mrb.arrayClass, mrb.hashClass, mrb.stringClass, mrb.objectClass, mrb.ClassOf(mrb.integerClass.Value()), mrb.ClassOf(mrb.rangeClass.Value()), mrb.ClassOf(mrb.enumerableModule.Value())} {
+		for _, k := range []*RClass{c, mrb.arrayClass, mrb.hashClass, mrb.stringClass, mrb.objectClass, mrb.ClassOf(mrb.integerClass.Value()), mrb.ClassOf(mrb.rangeClass.Value()), mrb.ClassOf(mrb.enumerableModule.Value()), mrb.ClassOf(mrb.kernelModule.Value())} {
 			if m, _ := mrb.FindMethod(k, sym); m.Defined() {
 				found = true
 				break

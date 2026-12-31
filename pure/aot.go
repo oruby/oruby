@@ -167,6 +167,8 @@ type AotScope struct {
 	ctx   *Context
 	ci    int
 	vis   uint8
+	// the body itself is calling define_method or attr_* (AotBodyDef)
+	defining bool
 }
 
 // aotMethod is a compiled method: what a Method of kind "compiled" calls.
@@ -637,6 +639,22 @@ func (mrb *MrbState) AotScopePush(class Value, private bool) *AotScope {
 	mrb.aot.scopePrivate = private
 	mrb.aot.scope = s
 	return s
+}
+
+// AotBodyDef says that the compiled body of class is about to call
+// define_method or attr_*, whose methods take the body's default visibility
+// (callerDefaultVis); AotBodyDefEnd that the call is over.
+func (mrb *MrbState) AotBodyDef(class Value) {
+	if s := mrb.aot.scope; s != nil && s.class.Identical(class) {
+		s.defining = true
+	}
+}
+
+// AotBodyDefEnd ends AotBodyDef.
+func (mrb *MrbState) AotBodyDefEnd() {
+	if s := mrb.aot.scope; s != nil {
+		s.defining = false
+	}
 }
 
 // AotScopePop restores the definition scope.

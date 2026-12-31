@@ -8,6 +8,8 @@ import (
 	rt "github.com/oruby/oruby/rt"
 )
 
+//go:generate ../../bin/orubyc -o nokogiri.mrb nokogiri.rb
+
 //go:embed nokogiri.mrb
 var nokogiriMrb []byte
 

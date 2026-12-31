@@ -71,12 +71,7 @@ type Context struct {
 	aotFrames  []aotSourceFrame
 	// values Go code keeps between the steps of an #each it walks
 	// (enum_fast.go): roots that an #each's own arena restore does not drop
-	enumRoots []Value
-	// masgn holds the Hash of the values of this thread's or fiber's
-	// multiple assignments in progress, by site (kernelMasgnTable): one
-	// per Context, as another thread may run the same assignment between
-	// its two steps
-	masgn      [1]Value
+	enumRoots  []Value
 	ci         int // index of the current frame
 	prev       *Context
 	status     FiberState

@@ -962,8 +962,6 @@ func (mrb *MrbState) initKernel() {
 		return trueValue
 	}, ArgsAny())
 	mrb.DefineClassMethodV(k, "__oruby_masgn_ary", kernelOrubyMasgnAry, ArgsReq(1))
-	mrb.DefineClassMethodV(k, "__oruby_to_ary", kernelOrubyToAry, ArgsReq(2))
-	mrb.DefineClassMethodV(k, "__oruby_masgn", kernelOrubyMasgn, ArgsReq(2))
 	ks := mrb.singletonClassOf(&k.RBasic)
 	mrb.DefineMethodRaw(ks, mrb.Intern("__oruby_relit"), Method{Func: kernelOrubyRelit, Aspec: ArgsReq(1), special: methodOrubyRelit})
 	mrb.DefineClassMethodV(k, "__oruby_relit_set", kernelOrubyRelitSet, ArgsReq(2))
@@ -1494,7 +1492,7 @@ func (mrb *MrbState) aryOf(obj Value) Value {
 		}
 		if res.Type() != MrbTTArray {
 			return mrb.Raisef(mrb.typeError, "can't convert %s into Array (%s#to_ary gives %s)",
-				mrb.ClassName(mrb.ClassOf(obj)), mrb.ClassName(mrb.ClassOf(obj)), mrb.ClassName(mrb.ClassOf(res)))
+				mrb.ClassName(mrb.ObjClass(obj)), mrb.ClassName(mrb.ObjClass(obj)), mrb.ClassName(mrb.ObjClass(res)))
 		}
 		return res
 	}
@@ -1507,44 +1505,6 @@ func kernelOrubyMasgnAry(mrb *MrbState, self Value) Value {
 		return obj
 	}
 	return kernelOrubyAryOf(mrb, self)
-}
-
-// kernelMasgnTable is the running thread's or fiber's Hash of multiple
-// assignments in progress (Context.masgn).
-func kernelMasgnTable(mrb *MrbState) Value {
-	c := mrb.c
-	if c.masgn[0] == 0 {
-		c.masgn[0] = mrb.HashNew().Value()
-	}
-	return c.masgn[0]
-}
-
-func kernelOrubyToAry(mrb *MrbState, self Value) Value {
-	site, obj := mrb.GetArgs2()
-	mrb.HashSet(kernelMasgnTable(mrb), site, obj)
-	if obj.Type() == MrbTTArray {
-		return obj
-	}
-	if res, ok, err := mrb.CheckFuncall(obj, mrb.Intern("to_ary")); ok || err != nil {
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-		if res.IsNil() {
-			return mrb.AryNewFromValues(obj)
-		}
-		if res.Type() != MrbTTArray {
-			cn := mrb.ClassName(mrb.ClassOf(obj))
-			return mrb.Raisef(mrb.typeError, "can't convert %s into Array (%s#to_ary gives %s)",
-				cn, cn, mrb.ClassName(mrb.ClassOf(res)))
-		}
-		return res
-	}
-	return mrb.AryNewFromValues(obj)
-}
-
-func kernelOrubyMasgn(mrb *MrbState, self Value) Value {
-	site, _ := mrb.GetArgs2()
-	return mrb.HashDeleteKey(kernelMasgnTable(mrb), site)
 }
 
 func kernelRelitTable(mrb *MrbState) Value {
