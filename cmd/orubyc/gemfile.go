@@ -79,6 +79,7 @@ var orubyNativeGems = map[string]bool{
 	"monitor":         true,
 	"objspace":        true,
 	"oj":              true,
+	"openssl":         true,
 	"pp":              true,
 	"prettyprint":     true,
 	"prism":           true,

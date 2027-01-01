@@ -142,14 +142,20 @@ module Digest
     include Instance
 
     def self.digest(*args)
+      if args.size == 1 && (algo = Digest.__plain(self)) && (r = Base.__sum(algo, args[0], false))
+        return r
+      end
       raise ArgumentError, "no data given" if args.empty?
       str = args.shift
       raise TypeError, "no implicit conversion of nil into String" if str.nil?
       new(*args).digest(str)
     end
 
-    def self.hexdigest(str, *args)
-      Digest.hexencode(digest(str, *args))
+    def self.hexdigest(*args)
+      if args.size == 1 && (algo = Digest.__plain(self)) && (r = Base.__sum(algo, args[0], true))
+        return r
+      end
+      Digest.hexencode(digest(*args))
     end
 
     def self.base64digest(str, *args)
@@ -180,6 +186,28 @@ module Digest
     klass = ::Class.new(Base)
     klass.define_singleton_method(:__algorithm) { algo }
     const_set(algo, klass)
+  end
+
+  # The algorithm of one of the classes above, whose class methods digest and
+  # hexdigest are then one call into Go; nil for any other class, and for all
+  # of them once a program defines an instance method in one of these (MRI's
+  # class methods call #update, #finish and so on).
+  @plain = {MD5 => "MD5", SHA1 => "SHA1", SHA256 => "SHA256", SHA384 => "SHA384", SHA512 => "SHA512"}
+  def self.__plain(klass) = @plain[klass]
+  def self.__redefined(mod)
+    @plain = {} if mod == Instance || mod == Class || mod == Base || @plain.key?(mod)
+  end
+  class Class
+    def self.method_added(name)
+      Digest.__redefined(self)
+      super
+    end
+  end
+  module Instance
+    def self.method_added(name)
+      Digest.__redefined(self)
+      super
+    end
   end
 
   class SHA2 < Class

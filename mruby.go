@@ -1042,6 +1042,15 @@ func (mrb *MrbState) InstallFastPaths() {
 	C._orb_fast_install(mrb.p)
 }
 
+// InstallFastPath does so for one method, String#encode say, that a gem
+// defined after core_ext.
+func (mrb *MrbState) InstallFastPath(class, name string) {
+	c, n := C.CString(class), C.CString(name)
+	defer C.free(unsafe.Pointer(c))
+	defer C.free(unsafe.Pointer(n))
+	C._orb_fast_install_method(mrb.p, c, n)
+}
+
 // orubyInternalRb is the Ruby half of what MrbOpen sets up
 //
 //go:embed oruby_internal.rb

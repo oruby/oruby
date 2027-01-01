@@ -4744,7 +4744,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		e.w("\t%s\n", e.retStmt("mrb.NilValue()"))
 
 	case OpSEND, OpSSEND, OpSEND0, OpSSEND0, OpSENDB, OpSSENDB:
-		if e.inf.kind == kindClass && ins.Op != OpSEND && ins.Op != OpSEND0 && ins.Op != OpSENDB && definesInScope[e.symAt(uint32(ins.B))] {
+		if (e.inf.kind == kindClass || e.inf.kind == kindBlock) && ins.Op != OpSEND && ins.Op != OpSEND0 && ins.Op != OpSENDB && definesInScope[e.symAt(uint32(ins.B))] {
 			e.w("\tmrb.AotBodyDef(self)\n")
 			e.emitSend(idx, ins)
 			e.w("\tmrb.AotBodyDefEnd()\n")

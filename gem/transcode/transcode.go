@@ -64,6 +64,7 @@ func initTranscode(mrb *oruby.MrbState) interface{} {
 	rb.LoadRuby(mrb, "converter.rb", converterRb)
 	if !rt.Pure {
 		rb.LoadRuby(mrb, "transcode.rb", transcodeRb)
+		installFast(mrb) // String#encode, defined anew above
 	}
 	return nil
 }

@@ -2781,8 +2781,51 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       "  if (obj->tt == MRB_TT_PROC) {\n    uint16_t *n = giv_proc_slot(mrb, obj);\n    if (*n != ORUBY_GIV_PROC_STUCK) --*n;\n  }\n")
   end
 
+  # Adding an instance variable looks for its shape among the children of the
+  # object's shape, a linked list. The root's holds one shape per first ivar name
+  # of the program (346 in a Rails app), so each new object walked it. A
+  # direct-mapped cache of the transitions taken is allocated with the root shape
+  # (one per mrb_state); shapes live as long as the state, so an entry is never stale.
+  def self.shape_transition_cache(source)
+    replace(source, "static mrb_iv_shape*\nshape_root(mrb_state *mrb)\n{\n" \
+      "  mrb_iv_shape *s = (mrb_iv_shape*)mrb_calloc(mrb, 1, sizeof(mrb_iv_shape));\n  return s;\n}\n", <<~'C')
+      #define ORUBY_SHAPE_CACHE 4096 /* a power of 2 */
+      struct oruby_shape_edge {
+        mrb_iv_shape *from, *to;
+        mrb_sym sym;
+      };
+      struct oruby_shape_root {
+        mrb_iv_shape shape; /* The pointer stored in mrb->root_shape. */
+        struct oruby_shape_edge edges[ORUBY_SHAPE_CACHE];
+      };
+      static mrb_iv_shape*
+      shape_root(mrb_state *mrb)
+      {
+        return &((struct oruby_shape_root*)mrb_calloc(mrb, 1, sizeof(struct oruby_shape_root)))->shape;
+      }
+      static inline struct oruby_shape_edge*
+      shape_edge_slot(mrb_state *mrb, mrb_iv_shape *shape, mrb_sym sym)
+      {
+        uint32_t h = (uint32_t)((uintptr_t)shape >> 4) * 31 ^ ((uint32_t)sym * 2654435761u) >> 12;
+        return &((struct oruby_shape_root*)mrb->root_shape)->edges[h & (ORUBY_SHAPE_CACHE - 1)];
+      }
+    C
+    replace(source, "  mrb_iv_shape *child = shape_find_child(shape, sym);\n  if (child) return child;\n", <<~'C'.gsub(/^/, "  "))
+      struct oruby_shape_edge *edge = shape_edge_slot(mrb, shape, sym);
+      if (edge->from == shape && edge->sym == sym) return edge->to;
+      mrb_iv_shape *child = shape_find_child(shape, sym);
+      if (child) {
+        edge->from = shape;
+        edge->sym = sym;
+        edge->to = child;
+        return child;
+      }
+    C
+  end
+
   def self.variable(source)
     giv_compaction(source)
+    shape_transition_cache(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include \"oruby-vm-compat.h\"")
     replace(source, "  mrb_funcall_argv(mrb, mrb_obj_value(c), MRB_SYM(const_added), 1, &name);", <<~'C'.chomp.gsub(/^/, "  "))
       mrb_value mod = mrb_obj_value(c);

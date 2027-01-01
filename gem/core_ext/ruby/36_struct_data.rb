@@ -226,6 +226,8 @@ class Data
         end
       end
       c.singleton_class.__send__(:alias_method, :[], :new)
+      # the same in C (go-fast.c) when every member is given
+      Data.__oruby_fast_new(c)
     end
   end
 

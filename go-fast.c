@@ -1273,6 +1273,12 @@ static mrb_value d_ary_count(mrb_state *mrb, mrb_value self) {
   return mrb_fixnum_value(n);
 }
 
+#define ORB_ENC_UTF8 0
+#define ORB_ENC_BINARY 1
+static mrb_bool str_tagged(mrb_state *mrb, mrb_value s);
+static mrb_bool str_tagged_us_ascii(mrb_state *mrb, mrb_value s);
+static mrb_bool ascii_only(mrb_value s);
+
 /* Array#uniq without a block: the first of each eql? group (as MRI, by a Hash) */
 /* elements whose #hash and #eql? mruby's Hash uses as MRI's would */
 static mrb_bool plain_key(mrb_state *mrb, mrb_value v) {
@@ -1280,7 +1286,8 @@ static mrb_bool plain_key(mrb_state *mrb, mrb_value v) {
   case MRB_TT_FALSE: case MRB_TT_TRUE: case MRB_TT_INTEGER: case MRB_TT_FLOAT: case MRB_TT_SYMBOL:
     return TRUE;
   case MRB_TT_STRING:
-    return mrb_obj_class(mrb, v) == mrb->string_class;
+    /* mruby's Hash compares the bytes alone: "é" is not eql? to "é".b */
+    return mrb_obj_class(mrb, v) == mrb->string_class && (RSTR_ENCODING(mrb_str_ptr(v)) != ORB_ENC_BINARY || ascii_only(v));
   default:
     return FALSE;
   }
@@ -1297,6 +1304,97 @@ static mrb_value d_ary_uniq(mrb_state *mrb, mrb_value self) {
     if (!mrb_hash_key_p(mrb, h, e)) mrb_hash_set(mrb, h, e, e);
   }
   return mrb_hash_values(mrb, h);
+}
+
+/* Array#| of two Arrays: the first of each eql? group. Floats go to Ruby: a
+   NaN is eql? only to itself, which a Hash does not see. */
+static mrb_bool p_ary_or(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  if (argc != 1 || !mrb_nil_p(blk) || !mrb_array_p(argv[0])) return FALSE;
+  for (int k = 0; k < 2; k++) {
+    mrb_value a = k ? argv[0] : self;
+    for (mrb_int i = 0; i < RARRAY_LEN(a); i++) {
+      mrb_value e = RARRAY_PTR(a)[i];
+      if (mrb_float_p(e) || !plain_key(mrb, e)) return FALSE;
+    }
+  }
+  return TRUE;
+}
+static mrb_value d_ary_or(mrb_state *mrb, mrb_value self) {
+  mrb_value other = mrb_get_argv(mrb)[0];
+  mrb_value h = mrb_hash_new(mrb), out = mrb_ary_new_capa(mrb, RARRAY_LEN(self) + RARRAY_LEN(other));
+  int ai = mrb_gc_arena_save(mrb);
+  for (int k = 0; k < 2; k++) {
+    mrb_value a = k ? other : self;
+    for (mrb_int i = 0; i < RARRAY_LEN(a); i++) {
+      mrb_value e = RARRAY_PTR(a)[i];
+      if (mrb_hash_key_p(mrb, h, e)) continue;
+      mrb_hash_set(mrb, h, e, mrb_true_value());
+      mrb_ary_push(mrb, out, e); /* the element itself, not the key's copy */
+      mrb_gc_arena_restore(mrb, ai);
+    }
+  }
+  return out;
+}
+
+/* Array#concat of one other Array */
+static mrb_bool p_ary_concat(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return argc == 1 && mrb_array_p(argv[0]) && !mrb_obj_eq(mrb, argv[0], self) && !mrb_frozen_p(mrb_basic_ptr(self));
+}
+static mrb_value d_ary_concat(mrb_state *mrb, mrb_value self) {
+  mrb_ary_concat(mrb, self, mrb_get_argv(mrb)[0]);
+  return self;
+}
+
+/* Array#fetch(Integer), Hash#fetch(key): with a default or a block, not
+   both (a warning); a miss without either raises in Ruby */
+static mrb_bool p_fetch(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  if (mrb_nil_p(blk)) return argc == 1 || argc == 2;
+  return argc == 1 && mrb_proc_p(blk) && root_fiber(mrb);
+}
+static mrb_value fetch_miss(mrb_state *mrb, mrb_value key) {
+  mrb_value blk = cur_blk(mrb);
+  if (!mrb_nil_p(blk)) return mrb_yield(mrb, blk, key);
+  return mrb_get_argc(mrb) == 2 ? mrb_get_argv(mrb)[1] : mrb_undef_value();
+}
+static mrb_bool p_ary_fetch(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return p_fetch(mrb, self, argc, argv, blk) && mrb_integer_p(argv[0]);
+}
+static mrb_value d_ary_fetch(mrb_state *mrb, mrb_value self) {
+  mrb_value idx = mrb_get_argv(mrb)[0];
+  mrb_int i = mrb_integer(idx), len = RARRAY_LEN(self);
+  if (i < 0) i += len;
+  if (i >= 0 && i < len) return RARRAY_PTR(self)[i];
+  return fetch_miss(mrb, idx);
+}
+static mrb_value d_hash_fetch(mrb_state *mrb, mrb_value self) {
+  mrb_value key = mrb_get_argv(mrb)[0];
+  mrb_value v = mrb_hash_fetch(mrb, self, key, mrb_undef_value());
+  return mrb_undef_p(v) ? fetch_miss(mrb, mrb_get_argv(mrb)[0]) : v;
+}
+
+/* Array#flat_map: what the block returns, an Array's elements one by one (as
+   they are then: the block may go on filling the same Array) */
+static mrb_value d_ary_flat_map(mrb_state *mrb, mrb_value self) {
+  mrb_value blk = cur_blk(mrb);
+  mrb_sym sym = blk_sym(blk);
+  mrb_value out = mrb_ary_new_capa(mrb, RARRAY_LEN(self));
+  int ai = mrb_gc_arena_save(mrb);
+  for (mrb_int i = 0; i < RARRAY_LEN(self); i++) {
+    mrb_value v = yield1(mrb, blk, sym, RARRAY_PTR(self)[i]);
+    if (!mrb_array_p(v)) {
+      mrb_value a = plain_key(mrb, v) ? mrb_nil_value()
+        : mrb_funcall_id(mrb, mrb_obj_value(mrb->array_class), MRB_SYM(__check_to_ary), 1, v);
+      if (mrb_nil_p(a)) {
+        mrb_ary_push(mrb, out, v);
+        mrb_gc_arena_restore(mrb, ai);
+        continue;
+      }
+      v = a;
+    }
+    mrb_ary_concat(mrb, out, v);
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return out;
 }
 
 /* Enumerable#tally / #group_by of an Array */
@@ -1484,92 +1582,109 @@ static mrb_value enum_sum(mrb_state *mrb, mrb_value self, int kind) {
 static mrb_value d_ary_sum(mrb_state *mrb, mrb_value self) { return enum_sum(mrb, self, EK_ARY); }
 static mrb_value d_e_sum(mrb_state *mrb, mrb_value self) { return enum_sum(mrb, self, enum_kind(mrb, self)); }
 
-#define ORB_ENC_UTF8 0
-#define ORB_ENC_BINARY 1
 #define RSTR_SET_ENCODING_FLAG_FOR(s, e) RSTR_ENCODING_SET(mrb_str_ptr(s), (e))
-static mrb_bool str_tagged(mrb_state *mrb, mrb_value s);
-static mrb_bool ascii_only(mrb_value s);
 
 /* Array#+ of two Arrays */
 static mrb_bool p_ary_plus(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
   return argc == 1 && mrb_array_p(argv[0]) && mrb_obj_class(mrb, self) == mrb->array_class;
 }
 
-/* Array#join of Strings, Integers, Symbols, nil, true and false, by a String
-   or no separator: MRI's (array.c rb_ary_join). The result is US-ASCII,
-   takes the encoding of a String first element, and that of the first
-   non-ASCII piece after ASCII-only ones; two non-ASCII encodings, $, set,
-   Floats, nested Arrays and other objects go to core_ext's Ruby. */
-static mrb_bool join_piece_p(mrb_state *mrb, mrb_value v) {
-  switch (mrb_type(v)) {
-  case MRB_TT_FALSE: case MRB_TT_TRUE: case MRB_TT_INTEGER: case MRB_TT_SYMBOL:
-    return TRUE;
-  case MRB_TT_STRING:
-    return !str_tagged(mrb, v);
-  default:
-    return FALSE;
+/* Array#join of Strings, Integers, Symbols, nil, true, false and Arrays of
+   them, by a String or no separator: MRI's (array.c rb_ary_join). The result
+   is US-ASCII, takes the encoding of a String first element, and that of the
+   first non-ASCII piece after ASCII-only ones; two non-ASCII encodings, $,
+   set, Floats, recursive Arrays and other objects go to core_ext's Ruby. */
+#define JOIN_DEPTH 16
+static mrb_bool join_str_p(mrb_state *mrb, mrb_value v) {
+  return !str_tagged(mrb, v) || str_tagged_us_ascii(mrb, v);
+}
+static mrb_bool join_pieces_p(mrb_state *mrb, mrb_value ary, int depth) {
+  for (mrb_int i = 0; i < RARRAY_LEN(ary); i++) {
+    mrb_value v = RARRAY_PTR(ary)[i];
+    switch (mrb_type(v)) {
+    case MRB_TT_FALSE: case MRB_TT_TRUE: case MRB_TT_INTEGER: case MRB_TT_SYMBOL:
+      break;
+    case MRB_TT_STRING:
+      if (!join_str_p(mrb, v)) return FALSE;
+      break;
+    case MRB_TT_ARRAY:
+      if (depth >= JOIN_DEPTH || !join_pieces_p(mrb, v, depth + 1)) return FALSE;
+      break;
+    default:
+      return FALSE;
+    }
   }
+  return TRUE;
 }
 static mrb_bool p_ary_join(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
   if (!mrb_nil_p(blk) || argc > 1) return FALSE;
   if (argc == 1) {
-    if (!mrb_string_p(argv[0]) || str_tagged(mrb, argv[0])) return FALSE;
+    if (!mrb_string_p(argv[0]) || !join_str_p(mrb, argv[0])) return FALSE;
   }
   else if (!mrb_nil_p(mrb_gv_get(mrb, mrb_intern_lit(mrb, "$,")))) {
     return FALSE;
   }
-  for (mrb_int i = 0; i < RARRAY_LEN(self); i++) if (!join_piece_p(mrb, RARRAY_PTR(self)[i])) return FALSE;
-  return TRUE;
+  return join_pieces_p(mrb, self, 0);
 }
 #define ORB_ENC_US_ASCII 2
-static mrb_value d_ary_join(mrb_state *mrb, mrb_value self) {
-  mrb_value sep = mrb_get_argc(mrb) == 1 ? mrb_get_argv(mrb)[0] : mrb_nil_value();
-  mrb_int len = RARRAY_LEN(self);
-  mrb_value out = mrb_str_new_capa(mrb, len * 4);
-  int enc = ORB_ENC_US_ASCII;
-  mrb_bool ascii = TRUE; /* the result so far */
-  int ai = mrb_gc_arena_save(mrb);
-  for (mrb_int i = 0; i < len && i < RARRAY_LEN(self); i++) {
-    mrb_value e = RARRAY_PTR(self)[i];
-    for (int part = 0; part < 2; part++) {
-      mrb_value piece;
-      if (part == 0) {
-        if (i == 0 || mrb_nil_p(sep)) continue;
-        piece = sep;
-      }
-      else {
-        switch (mrb_type(e)) {
-        case MRB_TT_STRING: piece = e; break;
-        case MRB_TT_INTEGER: piece = mrb_integer_to_str(mrb, e, 10); break;
-        case MRB_TT_SYMBOL: piece = mrb_sym_str(mrb, mrb_symbol(e)); break;
-        case MRB_TT_TRUE: piece = mrb_str_new_lit(mrb, "true"); break;
-        case MRB_TT_FALSE:
-          if (mrb_nil_p(e)) continue;
-          piece = mrb_str_new_lit(mrb, "false");
-          break;
-        default: return mrb_funcall_id(mrb, self, MRB_SYM(__oruby_slow_join), 1, sep);
-        }
-      }
-      int penc = RSTR_ENCODING(mrb_str_ptr(piece));
-      mrb_bool pascii = ascii_only(piece);
-      if (i == 0 && part == 1 && mrb_string_p(e)) {
-        enc = penc;
-      }
-      else if (!pascii) {
-        if (ascii) enc = penc;
-        else if (penc != enc && !(penc != ORB_ENC_BINARY && enc != ORB_ENC_BINARY)) {
-          return mrb_funcall_id(mrb, self, MRB_SYM(__oruby_slow_join), 1, sep);
-        }
-      }
-      ascii = ascii && pascii;
-      mrb_str_cat(mrb, out, RSTRING_PTR(piece), RSTRING_LEN(piece));
-      mrb_gc_arena_restore(mrb, ai);
-    }
+struct join_buf {
+  mrb_value out, sep;
+  int enc;
+  mrb_bool ascii; /* the result so far */
+  mrb_bool first; /* no element yet: a String gives the result its encoding */
+};
+/* FALSE: two non-ASCII encodings, for Ruby to refuse */
+static mrb_bool join_piece(mrb_state *mrb, struct join_buf *b, mrb_value piece, mrb_bool str) {
+  int penc = str_tagged(mrb, piece) ? ORB_ENC_US_ASCII : RSTR_ENCODING(mrb_str_ptr(piece));
+  mrb_bool pascii = ascii_only(piece);
+  if (b->first && str) {
+    b->enc = penc;
   }
+  else if (!pascii) {
+    if (b->ascii) b->enc = penc;
+    else if (penc != b->enc && !(penc != ORB_ENC_BINARY && b->enc != ORB_ENC_BINARY)) return FALSE;
+  }
+  b->ascii = b->ascii && pascii;
+  mrb_str_cat(mrb, b->out, RSTRING_PTR(piece), RSTRING_LEN(piece));
+  return TRUE;
+}
+static mrb_bool join_ary(mrb_state *mrb, struct join_buf *b, mrb_value ary) {
+  int ai = mrb_gc_arena_save(mrb);
+  for (mrb_int i = 0; i < RARRAY_LEN(ary); i++) {
+    mrb_value e = RARRAY_PTR(ary)[i], piece;
+    if (i > 0 && !mrb_nil_p(b->sep) && !join_piece(mrb, b, b->sep, FALSE)) return FALSE;
+    switch (mrb_type(e)) {
+    case MRB_TT_STRING: piece = e; break;
+    case MRB_TT_INTEGER: piece = mrb_integer_to_str(mrb, e, 10); break;
+    case MRB_TT_SYMBOL: piece = mrb_sym_str(mrb, mrb_symbol(e)); break;
+    case MRB_TT_TRUE: piece = mrb_str_new_lit(mrb, "true"); break;
+    case MRB_TT_FALSE:
+      if (mrb_nil_p(e)) piece = mrb_str_new_lit(mrb, "");
+      else piece = mrb_str_new_lit(mrb, "false");
+      break;
+    case MRB_TT_ARRAY:
+      b->first = FALSE; /* the Strings in it do not count */
+      if (!join_ary(mrb, b, e)) return FALSE;
+      continue;
+    default: return FALSE;
+    }
+    if (!join_piece(mrb, b, piece, mrb_string_p(e))) return FALSE;
+    b->first = FALSE;
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return TRUE;
+}
+static mrb_value d_ary_join(mrb_state *mrb, mrb_value self) {
+  struct join_buf b;
+  b.sep = mrb_get_argc(mrb) == 1 ? mrb_get_argv(mrb)[0] : mrb_nil_value();
+  b.out = mrb_str_new_capa(mrb, RARRAY_LEN(self) * 4);
+  b.enc = ORB_ENC_US_ASCII;
+  b.ascii = b.first = TRUE;
+  if (!join_ary(mrb, &b, self)) return mrb_funcall_id(mrb, self, MRB_SYM(__oruby_slow_join), 1, b.sep);
   /* US-ASCII with non-ASCII bytes is UTF-8 (both are flag 0 or 2 here) */
-  if (enc == ORB_ENC_US_ASCII && !ascii) enc = ORB_ENC_UTF8;
-  RSTR_SET_ENCODING_FLAG_FOR(out, enc);
-  return out;
+  if (b.enc == ORB_ENC_US_ASCII && !b.ascii) b.enc = ORB_ENC_UTF8;
+  RSTR_SET_ENCODING_FLAG_FOR(b.out, b.enc);
+  return b.out;
 }
 
 /* ---- String / Symbol ---- */
@@ -1578,6 +1693,14 @@ static mrb_bool str_tagged(mrb_state *mrb, mrb_value s) {
   /* an encoding other than UTF-8, BINARY or US-ASCII: a binary string with
      the hidden tag (go-mrb.c) */
   return RSTR_ENCODING(mrb_str_ptr(s)) == ORB_ENC_BINARY && mrb_iv_defined(mrb, s, MRB_SYM(__encoding));
+}
+
+/* one tagged US-ASCII (force_encoding, an ASCII literal's encode) that is
+   ASCII: the same as a String with the US-ASCII flag */
+static mrb_bool str_tagged_us_ascii(mrb_state *mrb, mrb_value s) {
+  if (!str_tagged(mrb, s) || !ascii_only(s)) return FALSE;
+  mrb_value enc = mrb_obj_value(mrb_class_get_id(mrb, MRB_SYM(Encoding)));
+  return mrb_obj_eq(mrb, mrb_iv_get(mrb, s, MRB_SYM(__encoding)), mrb_const_get(mrb, enc, MRB_SYM(US_ASCII)));
 }
 
 /* the answer is left on the String for the next to ask, as mruby's own
@@ -1590,6 +1713,26 @@ static mrb_bool ascii_only(mrb_value s) {
   for (mrb_int i = 0; i < n; i++) if (p[i] & 0x80) return FALSE;
   RSTR_CODERANGE_SET(str, MRB_STR_CODERANGE_7BIT);
   return TRUE;
+}
+
+/* String#encode("UTF-8" or Encoding::UTF_8) of a UTF-8 or ASCII String: a
+   copy (MRI's str_transcode0 has nothing to convert) */
+static mrb_bool p_str_encode(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  if (argc != 1 || !mrb_nil_p(blk) || mrb_obj_class(mrb, self) != mrb->string_class) return FALSE;
+  if (mrb_string_p(argv[0])) {
+    if (RSTRING_LEN(argv[0]) != 5 || memcmp(RSTRING_PTR(argv[0]), "UTF-8", 5) != 0 || str_tagged(mrb, argv[0])) return FALSE;
+  }
+  else {
+    mrb_value enc = mrb_obj_value(mrb_class_get_id(mrb, MRB_SYM(Encoding)));
+    if (!mrb_obj_eq(mrb, argv[0], mrb_const_get(mrb, enc, MRB_SYM(UTF_8)))) return FALSE;
+  }
+  if (mrb_obj_ptr(self)->flags & MRB_FL_HAS_GIV) return FALSE; /* a tag, or ivars of its own */
+  return RSTR_ENCODING(mrb_str_ptr(self)) == ORB_ENC_UTF8 || ascii_only(self);
+}
+static mrb_value d_str_encode(mrb_state *mrb, mrb_value self) {
+  mrb_value s = mrb_str_dup(mrb, self);
+  RSTR_SET_ENCODING_FLAG_FOR(s, ORB_ENC_UTF8);
+  return s;
 }
 
 /* the two compare as bytes: same flag, or one of them ASCII */
@@ -2074,6 +2217,21 @@ static hash_stack *hash_stack_of(mrb_state *mrb) {
   return free_one;
 }
 
+/* #hash of Kernel, Integer, Float and String: the builtin ^ Kernel.__hash_salt
+   (34_hash_salt.rb) */
+static mrb_func_t obj_hash_builtin, int_hash_builtin, flo_hash_builtin, str_hash_builtin;
+static mrb_value salted_hash(mrb_state *mrb, mrb_value self, mrb_func_t f) {
+  if (!f) return mrb_undef_value();
+  mrb_value h = f(mrb, self);
+  mrb_value salt = mrb_iv_get(mrb, mrb_obj_value(mrb->kernel_module), mrb_intern_lit(mrb, "@__hash_salt"));
+  if (!mrb_integer_p(h) || !mrb_integer_p(salt)) return mrb_undef_value();
+  return mrb_int_value(mrb, mrb_integer(h) ^ mrb_integer(salt));
+}
+static mrb_value d_obj_hash(mrb_state *mrb, mrb_value self) { return salted_hash(mrb, self, obj_hash_builtin); }
+static mrb_value d_int_hash(mrb_state *mrb, mrb_value self) { return salted_hash(mrb, self, int_hash_builtin); }
+static mrb_value d_flo_hash(mrb_state *mrb, mrb_value self) { return salted_hash(mrb, self, flo_hash_builtin); }
+static mrb_value d_str_hash(mrb_state *mrb, mrb_value self) { return salted_hash(mrb, self, str_hash_builtin); }
+
 /* the low 30 bits of an element's #hash, or -1 for :cycle */
 static int64_t elem_hash(mrb_state *mrb, mrb_value e) {
   mrb_value h = mrb_funcall_id(mrb, e, MRB_SYM(hash), 0);
@@ -2201,6 +2359,104 @@ static mrb_value struct_new_c(mrb_state *mrb, mrb_value klass) {
   }
   mrb_funcall_with_block(mrb, obj, MRB_SYM(initialize), RARRAY_LEN(args), RARRAY_PTR(args), blk);
   return obj;
+}
+
+/* Data (36_struct_data.rb): new and #initialize with every member given,
+   positional or by Symbol keywords; anything else (errors, String keys)
+   runs the Ruby definitions, kept as __oruby_slow_* */
+#define DATA_MEMBERS 32
+static mrb_value data_init_c(mrb_state *mrb, mrb_value self);
+
+static mrb_value data_slow(mrb_state *mrb, mrb_value self, mrb_sym mid) {
+  struct RClass *c = mrb_class(mrb, self);
+  mrb_method_t m = mrb_method_search_vm(mrb, &c, mid);
+  if (MRB_METHOD_UNDEF_P(m) || MRB_METHOD_FUNC_P(m)) mrb_raisef(mrb, E_NOTIMP_ERROR, "%n: no Ruby definition", mid);
+  mrb->c->ci->u.target_class = c;
+  return mrb_exec_irep(mrb, self, MRB_METHOD_PROC(m));
+}
+static mrb_value data_members_of(mrb_state *mrb, struct RClass *c) {
+  for (; c; c = c->super) {
+    if (c->tt != MRB_TT_CLASS) continue;
+    mrb_value m = mrb_iv_get(mrb, mrb_obj_value(c), MRB_SYM(__members__));
+    if (mrb_array_p(m)) return m;
+  }
+  return mrb_nil_value();
+}
+/* the keywords of the call, nil without any */
+static mrb_value ci_kwargs(mrb_callinfo *ci) {
+  if (!ci->kw) return mrb_nil_value();
+  mrb_value kw = ci->stack[ci->n == 15 ? 2 : ci->n + 1];
+  return mrb_hash_p(kw) ? kw : mrb_nil_value();
+}
+/* the members' values in order from kw, when those are its keys exactly */
+static mrb_bool data_kw_values(mrb_state *mrb, mrb_value mems, mrb_value kw, mrb_value *vals) {
+  mrb_int n = RARRAY_LEN(mems);
+  if (n > DATA_MEMBERS || mrb_hash_size(mrb, kw) != n) return FALSE;
+  for (mrb_int i = 0; i < n; i++) {
+    vals[i] = mrb_hash_fetch(mrb, kw, RARRAY_PTR(mems)[i], mrb_undef_value());
+    if (mrb_undef_p(vals[i])) return FALSE;
+  }
+  return TRUE;
+}
+static void data_fill(mrb_state *mrb, mrb_value data, mrb_int n, const mrb_value *vals) {
+  mrb_ary_resize(mrb, data, n);
+  for (mrb_int i = 0; i < n; i++) mrb_ary_set(mrb, data, i, vals[i]);
+  mrb_obj_freeze(mrb, data);
+}
+static mrb_value data_new_c(mrb_state *mrb, mrb_value klass) {
+  mrb_callinfo *ci = mrb->c->ci;
+  struct RClass *kc = mrb_class_ptr(klass), *ic = kc;
+  mrb_int argc = mrb_get_argc(mrb);
+  mrb_value mems = data_members_of(mrb, kc), kw = ci_kwargs(ci), vals[DATA_MEMBERS];
+  if (mrb_nil_p(mems)) return data_slow(mrb, klass, MRB_SYM(__oruby_slow_new));
+  mrb_int n = RARRAY_LEN(mems);
+  mrb_method_t im = mrb_method_search_vm(mrb, &ic, MRB_SYM(initialize));
+  mrb_bool own = !MRB_METHOD_UNDEF_P(im) && MRB_METHOD_FUNC_P(im) && MRB_METHOD_FUNC(im) == data_init_c;
+  mrb_bool pos = !ci->kw && argc > 0;
+  if (own && (pos ? argc == n : argc == 0 && !mrb_nil_p(kw) && data_kw_values(mrb, mems, kw, vals))) {
+    mrb_value obj = mrb_obj_value(mrb_obj_alloc(mrb, MRB_TT_STRUCT, kc));
+    data_fill(mrb, obj, n, pos ? mrb_get_argv(mrb) : vals);
+    return obj;
+  }
+  return data_slow(mrb, klass, MRB_SYM(__oruby_slow_new));
+}
+static mrb_value data_init_c(mrb_state *mrb, mrb_value self) {
+  mrb_callinfo *ci = mrb->c->ci;
+  mrb_value vals[DATA_MEMBERS], kw = ci_kwargs(ci);
+  if (!mrb_nil_p(kw) && mrb_get_argc(mrb) == 0 && !mrb_frozen_p(mrb_basic_ptr(self))) {
+    mrb_value mems = data_members_of(mrb, mrb_obj_class(mrb, self));
+    if (mrb_array_p(mems) && data_kw_values(mrb, mems, kw, vals)) {
+      data_fill(mrb, self, RARRAY_LEN(mems), vals);
+      return self;
+    }
+  }
+  return data_slow(mrb, self, MRB_SYM(__oruby_slow_initialize));
+}
+/* Data.__oruby_fast_new(klass): the C new above for klass */
+static mrb_value data_fast_new_m(mrb_state *mrb, mrb_value self) {
+  mrb_value klass = mrb_get_arg1(mrb);
+  if (!mrb_class_p(klass)) return mrb_nil_value();
+  struct RClass *dc = mrb_class_ptr(self), *owner = dc;
+  mrb_method_t im = mrb_method_search_vm(mrb, &owner, MRB_SYM(initialize));
+  if (!MRB_METHOD_UNDEF_P(im) && !MRB_METHOD_FUNC_P(im) && owner == dc &&
+      !mrb_iv_defined(mrb, self, MRB_SYM(__oruby_fast_init))) {
+    mrb_iv_set(mrb, self, MRB_SYM(__oruby_fast_init), mrb_true_value()); /* once: not over a later redefinition */
+    mrb_method_t slow = im, m;
+    MRB_METHOD_SET_VISIBILITY(slow, MRB_METHOD_PRIVATE_FL);
+    mrb_define_method_raw(mrb, dc, MRB_SYM(__oruby_slow_initialize), slow);
+    MRB_METHOD_FROM_FUNC(m, data_init_c);
+    m.flags |= MRB_ARGS_ANY();
+    MRB_METHOD_SET_VISIBILITY(m, MRB_METHOD_PRIVATE_FL);
+    mrb_define_method_raw(mrb, dc, MRB_SYM(initialize), m);
+  }
+  struct RClass *sc = mrb_class_ptr(mrb_singleton_class(mrb, klass));
+  owner = sc;
+  mrb_method_t cur = mrb_method_search_vm(mrb, &owner, MRB_SYM(new));
+  if (MRB_METHOD_UNDEF_P(cur) || MRB_METHOD_FUNC_P(cur)) return mrb_nil_value();
+  mrb_define_method_raw(mrb, sc, MRB_SYM(__oruby_slow_new), cur);
+  mrb_define_method(mrb, sc, "new", data_new_c, MRB_ARGS_ANY());
+  mrb_alias_method(mrb, sc, MRB_OPSYM(aref), MRB_SYM(new));
+  return mrb_nil_value();
 }
 
 /* Struct.__oruby_fast_new(klass, n): the C new above for klass, its Ruby
@@ -3374,6 +3630,7 @@ static const fast_def fast_defs[] = {
   {"Range", 0, "each_cons", p_e_n, d_e_each_cons, -1},
   /* String, Symbol */
   {"Kernel", 0, "Integer", p_kernel_int, d_kernel_int, -1},
+  {"String", 0, "encode", p_str_encode, d_str_encode, -1},
   {"String", 0, "-@", p_str_dedup, d_str_dedup, -1},
   {"String", 0, "force_encoding", p_str_force_enc, d_str_force_enc, -1},
   {"String", 0, "slice!", p_str_slice_bang, d_str_slice_bang, -1},
@@ -3405,6 +3662,15 @@ static const fast_def fast_defs[] = {
   {"Hash", 0, "reject", p_hash_blk, d_hash_reject, -1},
   {"Hash", 0, "hash", p_none, d_hash_hash, -1},
   {"Array", 0, "hash", p_none, d_ary_hash, -1},
+  {"Kernel", 0, "hash", p_none, d_obj_hash, -1},
+  {"Integer", 0, "hash", p_none, d_int_hash, -1},
+  {"Float", 0, "hash", p_none, d_flo_hash, -1},
+  {"String", 0, "hash", p_none, d_str_hash, -1},
+  {"Hash", 0, "fetch", p_fetch, d_hash_fetch, -1},
+  {"Array", 0, "fetch", p_ary_fetch, d_ary_fetch, -1},
+  {"Array", 0, "|", p_ary_or, d_ary_or, -1},
+  {"Array", 0, "concat", p_ary_concat, d_ary_concat, -1},
+  {"Array", 0, "flat_map", p_blk0_proc, d_ary_flat_map, -1},
   {"Struct", 0, "hash", p_none, d_struct_hash, -1},
   {"Struct", 0, "each", p_blk0, d_struct_each, -1},
   /* Set */
@@ -3446,6 +3712,7 @@ static const struct { const char *cls, *alias, *name; } fast_aliases[] = {
   {"Kernel", "format", "sprintf"},
   {"Array", "slice", "[]"},
   {"Array", "collect", "map"},
+  {"Array", "collect_concat", "flat_map"},
   {"String", "dedup", "-@"},
   {"Array", "filter", "select"},
   {"Array", "detect", "find"},
@@ -3554,12 +3821,12 @@ static mrb_value fast_call(mrb_state *mrb, mrb_value self, int n) {
 #define FW(b, k) static mrb_value fw_##b##_##k(mrb_state *mrb, mrb_value self) { return fast_call(mrb, self, (b) * 8 + (k)); }
 #define FW8(b) FW(b, 0) FW(b, 1) FW(b, 2) FW(b, 3) FW(b, 4) FW(b, 5) FW(b, 6) FW(b, 7)
 FW8(0) FW8(1) FW8(2) FW8(3) FW8(4) FW8(5) FW8(6) FW8(7) FW8(8) FW8(9) FW8(10) FW8(11)
-FW8(12) FW8(13) FW8(14) FW8(15) FW8(16) FW8(17) FW8(18) FW8(19) FW8(20) FW8(21)
+FW8(12) FW8(13) FW8(14) FW8(15) FW8(16) FW8(17) FW8(18) FW8(19) FW8(20) FW8(21) FW8(22) FW8(23)
 #define FR(b, k) fw_##b##_##k
 #define FR8(b) FR(b, 0), FR(b, 1), FR(b, 2), FR(b, 3), FR(b, 4), FR(b, 5), FR(b, 6), FR(b, 7)
 static const mrb_func_t fast_fns[] = {FR8(0), FR8(1), FR8(2), FR8(3), FR8(4), FR8(5), FR8(6), FR8(7),
                                       FR8(8), FR8(9), FR8(10), FR8(11), FR8(12), FR8(13), FR8(14), FR8(15),
-                                      FR8(16), FR8(17), FR8(18), FR8(19), FR8(20), FR8(21)};
+                                      FR8(16), FR8(17), FR8(18), FR8(19), FR8(20), FR8(21), FR8(22), FR8(23)};
 _Static_assert(FAST_N <= (int)(sizeof(fast_fns) / sizeof(fast_fns[0])), "fast_defs has more entries than fast_fns: add FW8 blocks");
 
 static struct RClass *fast_class(mrb_state *mrb, const fast_def *d) {
@@ -3598,6 +3865,15 @@ void _orb_fast_capture(mrb_state *mrb) {
     mrb_method_t m = mrb_method_search_vm(mrb, &pc, MRB_SYM(arity));
     if (!MRB_METHOD_UNDEF_P(m) && MRB_METHOD_FUNC_P(m)) proc_arity_builtin = MRB_METHOD_FUNC(m);
   }
+  const struct { mrb_func_t *fn; struct RClass *c; } hashes[] = {
+    {&obj_hash_builtin, mrb->kernel_module}, {&int_hash_builtin, mrb->integer_class},
+    {&flo_hash_builtin, mrb->float_class}, {&str_hash_builtin, mrb->string_class}};
+  for (int i = 0; i < 4; i++) {
+    if (*hashes[i].fn) continue;
+    struct RClass *hc = hashes[i].c;
+    mrb_method_t m = mrb_method_search_vm(mrb, &hc, MRB_SYM(hash));
+    if (!MRB_METHOD_UNDEF_P(m) && MRB_METHOD_FUNC_P(m)) *hashes[i].fn = MRB_METHOD_FUNC(m);
+  }
   if (!sprintf_builtin) {
     struct RClass *kc = mrb->kernel_module;
     mrb_method_t m = mrb_method_search_vm(mrb, &kc, MRB_SYM(sprintf));
@@ -3619,52 +3895,62 @@ static mrb_aspec method_aspec(mrb_method_t m) {
   return MRB_ARGS_NONE();
 }
 
+/* entry n: the C method in place of the Ruby one */
+static void fast_install_one(mrb_state *mrb, int n) {
+  const fast_def *d = &fast_defs[n];
+  if (!d->direct && !fast_builtin[n]) return;
+  struct RClass *c = fast_class(mrb, d);
+  if (!c) return;
+  mrb_sym mid = mrb_intern_cstr(mrb, d->name);
+  struct RClass *owner = c;
+  mrb_method_t cur = mrb_method_search_vm(mrb, &owner, mid);
+  if (MRB_METHOD_UNDEF_P(cur)) return;
+  if (MRB_METHOD_FUNC_P(cur) && MRB_METHOD_FUNC(cur) == fast_fns[n]) return;
+  /* the builtin itself is still the method: nothing to speed up, unless
+     there is a C version of ours */
+  if (!d->direct && MRB_METHOD_FUNC_P(cur) && MRB_METHOD_FUNC(cur) == fast_builtin[n]) return;
+  char buf[96];
+  snprintf(buf, sizeof(buf), "__oruby_slow_%s", d->name);
+  mrb_sym slow = mrb_intern_cstr(mrb, buf);
+  /* kept where it is defined, so that super from it goes on from there */
+  mrb_method_t slow_m = cur;
+  MRB_METHOD_SET_VISIBILITY(slow_m, MRB_METHOD_PRIVATE_FL);
+  mrb_define_method_raw(mrb, owner, slow, slow_m);
+  mrb_method_t m;
+  MRB_METHOD_FROM_FUNC(m, fast_fns[n]);
+  m.flags |= method_aspec(cur);
+  MRB_METHOD_SET_VISIBILITY(m, MRB_METHOD_VISIBILITY(cur));
+  mrb_define_method_raw(mrb, c, mid, m);
+  if (d->slot >= 0) mrb_idx_op_rearm(mrb, (enum mrb_idx_op_slot)d->slot);
+  if (d->direct == d_ary_each) ary_each_fn = fast_fns[n];
+  if (d->direct == d_hash_each) hash_each_fn = fast_fns[n];
+  if (d->direct == d_range_each) range_each_fn = fast_fns[n];
+  if (d->direct == d_set_add) set_add_fn = fast_fns[n];
+  if (d->direct == d_int_times) int_times_fn = fast_fns[n];
+  if (d->direct == d_ary_map) ary_map_fn = fast_fns[n];
+  if (strcmp(d->cls, "Array") == 0) {
+    if (strcmp(d->name, "each_slice") == 0) ary_each_slice_fn = fast_fns[n];
+    else if (strcmp(d->name, "each_cons") == 0) ary_each_cons_fn = fast_fns[n];
+    else if (strcmp(d->name, "first") == 0) { ary_first_fn = fast_fns[n]; ary_first_builtin = fast_builtin[n]; }
+    else if (strcmp(d->name, "last") == 0) { ary_last_fn = fast_fns[n]; ary_last_builtin = fast_builtin[n]; }
+  }
+  else if (strcmp(d->cls, "Range") == 0) {
+    if (strcmp(d->name, "map") == 0) range_map_fn = fast_fns[n];
+    else if (strcmp(d->name, "each_slice") == 0) range_each_slice_fn = fast_fns[n];
+    else if (strcmp(d->name, "each_cons") == 0) range_each_cons_fn = fast_fns[n];
+  }
+}
+
+/* one method that a gem defined anew after core_ext */
+void _orb_fast_install_method(mrb_state *mrb, const char *cls, const char *name) {
+  for (int n = 0; n < FAST_N; n++) {
+    if (!fast_defs[n].single && strcmp(fast_defs[n].cls, cls) == 0 && strcmp(fast_defs[n].name, name) == 0) fast_install_one(mrb, n);
+  }
+}
+
 /* after core_ext: the C methods in place of the Ruby ones */
 void _orb_fast_install(mrb_state *mrb) {
-  for (int n = 0; n < FAST_N && n < (int)(sizeof(fast_fns) / sizeof(fast_fns[0])); n++) {
-    const fast_def *d = &fast_defs[n];
-    if (!d->direct && !fast_builtin[n]) continue;
-    struct RClass *c = fast_class(mrb, d);
-    if (!c) continue;
-    mrb_sym mid = mrb_intern_cstr(mrb, d->name);
-    struct RClass *owner = c;
-    mrb_method_t cur = mrb_method_search_vm(mrb, &owner, mid);
-    if (MRB_METHOD_UNDEF_P(cur)) continue;
-    if (MRB_METHOD_FUNC_P(cur) && MRB_METHOD_FUNC(cur) == fast_fns[n]) continue;
-    /* the builtin itself is still the method: nothing to speed up, unless
-       there is a C version of ours */
-    if (!d->direct && MRB_METHOD_FUNC_P(cur) && MRB_METHOD_FUNC(cur) == fast_builtin[n]) continue;
-    char buf[96];
-    snprintf(buf, sizeof(buf), "__oruby_slow_%s", d->name);
-    mrb_sym slow = mrb_intern_cstr(mrb, buf);
-    /* kept where it is defined, so that super from it goes on from there */
-    mrb_method_t slow_m = cur;
-    MRB_METHOD_SET_VISIBILITY(slow_m, MRB_METHOD_PRIVATE_FL);
-    mrb_define_method_raw(mrb, owner, slow, slow_m);
-    mrb_method_t m;
-    MRB_METHOD_FROM_FUNC(m, fast_fns[n]);
-    m.flags |= method_aspec(cur);
-    MRB_METHOD_SET_VISIBILITY(m, MRB_METHOD_VISIBILITY(cur));
-    mrb_define_method_raw(mrb, c, mid, m);
-    if (d->slot >= 0) mrb_idx_op_rearm(mrb, (enum mrb_idx_op_slot)d->slot);
-    if (d->direct == d_ary_each) ary_each_fn = fast_fns[n];
-    if (d->direct == d_hash_each) hash_each_fn = fast_fns[n];
-    if (d->direct == d_range_each) range_each_fn = fast_fns[n];
-    if (d->direct == d_set_add) set_add_fn = fast_fns[n];
-    if (d->direct == d_int_times) int_times_fn = fast_fns[n];
-    if (d->direct == d_ary_map) ary_map_fn = fast_fns[n];
-    if (strcmp(d->cls, "Array") == 0) {
-      if (strcmp(d->name, "each_slice") == 0) ary_each_slice_fn = fast_fns[n];
-      else if (strcmp(d->name, "each_cons") == 0) ary_each_cons_fn = fast_fns[n];
-      else if (strcmp(d->name, "first") == 0) { ary_first_fn = fast_fns[n]; ary_first_builtin = fast_builtin[n]; }
-      else if (strcmp(d->name, "last") == 0) { ary_last_fn = fast_fns[n]; ary_last_builtin = fast_builtin[n]; }
-    }
-    else if (strcmp(d->cls, "Range") == 0) {
-      if (strcmp(d->name, "map") == 0) range_map_fn = fast_fns[n];
-      else if (strcmp(d->name, "each_slice") == 0) range_each_slice_fn = fast_fns[n];
-      else if (strcmp(d->name, "each_cons") == 0) range_each_cons_fn = fast_fns[n];
-    }
-  }
+  for (int n = 0; n < FAST_N; n++) fast_install_one(mrb, n);
   if (mrb_class_defined(mrb, "Enumerator")) {
     struct RClass *c = mrb_class_get(mrb, "Enumerator"), *ec = c;
     mrb_method_t em = mrb_method_search_vm(mrb, &ec, MRB_SYM(each));
@@ -3903,6 +4189,9 @@ void _orb_fast_init(mrb_state *mrb) {
   mrb_define_module_function(mrb, mrb->kernel_module, "__oruby_relit_set", relit_set_m, MRB_ARGS_REQ(2));
   if (mrb_class_defined(mrb, "Struct")) {
     mrb_define_class_method(mrb, mrb_class_get(mrb, "Struct"), "__oruby_fast_new", struct_fast_new_m, MRB_ARGS_REQ(2));
+  }
+  if (mrb_class_defined(mrb, "Data")) {
+    mrb_define_class_method(mrb, mrb_class_get(mrb, "Data"), "__oruby_fast_new", data_fast_new_m, MRB_ARGS_REQ(1));
   }
   mrb_define_private_method(mrb, mrb->module_class, "__oruby_implicit_c", mod_implicit_c, MRB_ARGS_REQ(2));
   mrb_define_private_method(mrb, mrb->string_class, "__oruby_fold", str_fold_m, MRB_ARGS_NONE());

@@ -710,32 +710,34 @@ class Array
     res
   end
 
-  def self.__resolve_encoding(strings)
-    enc = nil
-    has_high_utf8 = false
-    has_high_binary = false
-    strings.each do |s|
-      next unless s.is_a?(String)
+  # MRI's encoding of a join: the first element's (US-ASCII for an Array),
+  # then that of the first piece which is not ASCII only; another such one is
+  # incompatible with it.
+  def self.__join_encoding(parts, sep, first_ary)
+    enc = Encoding::US_ASCII
+    ascii = true
+    check = ->(s) {
       e = s.encoding
-      e_name = (e.respond_to?(:name) ? e.name : e.to_s).upcase
-      is_binary = (e_name == 'BINARY' || e_name == 'ASCII-8BIT')
-      is_utf8 = (e_name == 'UTF-8' || e_name == 'UTF8')
-      has_high = s.bytes.any? { |b| b > 127 }
-      if is_binary && has_high
-        has_high_binary = true
-      elsif is_utf8 && has_high
-        has_high_utf8 = true
-      end
-      if has_high_binary && has_high_utf8
-        raise Encoding::CompatibilityError, "incompatible character encodings: UTF-8 and ASCII-8BIT"
-      end
-      if enc.nil?
+      next if s.empty? || e.equal?(enc) && ascii && s.ascii_only?
+      if (ascii || e.equal?(enc)) && e.ascii_compatible? == enc.ascii_compatible?
+        next if s.ascii_only?
         enc = e
-      elsif (enc.name == 'US-ASCII' rescue enc.to_s == 'US-ASCII') && (is_utf8 && has_high)
-        enc = e
+        ascii = false
+      elsif !(s.ascii_only? && enc.ascii_compatible?)
+        name = ->(x) { x.equal?(Encoding::BINARY) ? "BINARY (ASCII-8BIT)" : x.name }
+        raise Encoding::CompatibilityError, "incompatible character encodings: #{name[enc]} and #{name[e]}"
+      end
+    }
+    parts.each_with_index do |s, i|
+      if i == 0
+        ascii = s.ascii_only?
+        enc = s.encoding unless first_ary && ascii
+      else
+        check[sep]
+        check[s]
       end
     end
-    enc || (defined?(Encoding::UTF_8) ? Encoding::UTF_8 : "UTF-8")
+    enc
   end
 
   alias __orig_join join
@@ -754,11 +756,17 @@ class Array
     end
     seen[object_id] = true
 
+    first = true
+    first_ary = false
     begin
       parts = map do |x|
+        was_first, first = first, false
         case x
         when String then x
         when nil, Symbol, Integer, Float, true, false then x.to_s
+        when Array # its elements, whatever #join a subclass has
+          first_ary = true if was_first
+          x.__send__(:__array_join, sep)
         else
           # MRI's ary_join_1: #to_str, #to_ary, and only then #to_s
           r = Kernel.__oruby_check_funcall(x, :to_str)
@@ -766,8 +774,9 @@ class Array
             r
           elsif !nil.equal?(r) && !Kernel.equal?(r)
             Kernel.__implicit(x, String) # not a String: its TypeError
-          elsif (ary = Array === x ? x : Kernel.__check_implicit(x, Array))
-            ary.join(sep)
+          elsif (ary = Kernel.__check_implicit(x, Array))
+            first_ary = true if was_first
+            ary.__send__(:__array_join, sep)
           else
             x.to_s
           end
@@ -777,11 +786,11 @@ class Array
       seen.delete(object_id)
     end
 
-    target_enc = Array.__resolve_encoding(parts + (sep_str.empty? ? [] : [sep_str]))
-    res = parts.__orig_join(sep_str)
-    res.force_encoding(target_enc) if target_enc && res.respond_to?(:force_encoding)
-    res
+    target_enc = Array.__join_encoding(parts, sep_str, first_ary)
+    parts.__orig_join(sep_str).force_encoding(target_enc)
   end
+  alias __array_join join
+  private :__array_join
 
   def flatten(level = nil)
     r = __oruby_flatten_fast(level)

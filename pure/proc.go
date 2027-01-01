@@ -564,7 +564,16 @@ func (mrb *MrbState) CallProcUnderKw(p *RProc, self Value, tc *RClass, args []Va
 		q.flags |= procEvalTarget
 	}
 	q.tc = tc
+	var sc *AotScope
+	if q.aot != nil && tc != nil && self.Class() == tc {
+		// class_eval, Class.new & co. of a compiled block: a body of tc, with
+		// a default visibility of its own (a bare private, module_function);
+		// it runs in the frame the call pushes
+		sc = mrb.AotScopePush(self, false)
+		sc.ci++
+	}
 	v, err := mrb.CallProcKw(q, self, args, kw, nil)
+	mrb.AotScopePop(sc)
 	if q.flags&procEscaped == 0 && len(mrb.freeProcs) < 512 {
 		*q = RProc{}
 		mrb.freeProcs = append(mrb.freeProcs, q)

@@ -112,6 +112,82 @@ func civilFixnums(a rt.RArgs, from, n, mode int) (time.Time, bool) {
 	return time.Date(int(y), time.Month(mon), int(d), int(h), int(mi), int(s), int(us)*1000, loc), true
 }
 
+// digits2 is the number in s[i:i+2], -1 when those are not two digits.
+func digits2(s string, i int) int {
+	if i+2 > len(s) || s[i] < '0' || s[i] > '9' || s[i+1] < '0' || s[i+1] > '9' {
+		return -1
+	}
+	return int(s[i]-'0')*10 + int(s[i+1]-'0')
+}
+
+// parseZone is the location of a zone written "UTC", "Z" or "+HH:MM"; false
+// for the other forms, and for "-00:00" (UTC in MRI).
+func parseZone(z string) (*time.Location, bool) {
+	if z == "UTC" || z == "Z" {
+		return time.UTC, true
+	}
+	if len(z) != 6 || z[0] != '+' && z[0] != '-' || z[3] != ':' || z == "-00:00" {
+		return nil, false
+	}
+	h, m := digits2(z, 1), digits2(z, 4)
+	if h < 0 || h > 23 || m < 0 || m > 59 {
+		return nil, false
+	}
+	off := h*3600 + m*60
+	if z[0] == '-' {
+		off = -off
+	}
+	return time.FixedZone("", off), true
+}
+
+// parseCivil reads "YYYY-MM-DD HH:MM:SS[.frac][ zone]" (or with a T), a
+// fraction of up to 9 digits, in the zone it names, else in zone when given,
+// else in the local one. It is false for anything else, which MRI may take
+// (a longer year or fraction) or refuse with its own message.
+func parseCivil(s, zone string, given bool) (time.Time, bool) {
+	if len(s) < 19 || s[4] != '-' || s[7] != '-' || s[10] != ' ' && s[10] != 'T' || s[13] != ':' || s[16] != ':' {
+		return time.Time{}, false
+	}
+	y1, y2, mon, d := digits2(s, 0), digits2(s, 2), digits2(s, 5), digits2(s, 8)
+	h, mi, sec := digits2(s, 11), digits2(s, 14), digits2(s, 17)
+	if y1 < 0 || y2 < 0 || mon < 1 || mon > 12 || d < 1 || d > 31 || h < 0 || h > 24 || mi < 0 || mi > 59 ||
+		sec < 0 || sec > 60 || h == 24 && (mi != 0 || sec != 0) {
+		return time.Time{}, false
+	}
+	rest, ns := s[19:], 0
+	if rest != "" && rest[0] == '.' {
+		n := 1
+		for ; n < len(rest) && rest[n] >= '0' && rest[n] <= '9'; n++ {
+			if n > 9 {
+				return time.Time{}, false
+			}
+			ns = ns*10 + int(rest[n]-'0')
+		}
+		if n == 1 {
+			return time.Time{}, false
+		}
+		for i := n; i < 10; i++ {
+			ns *= 10
+		}
+		rest = rest[n:]
+	}
+	if z := strings.TrimLeft(rest, " "); z != "" {
+		zone, given = z, true
+	} else if rest != "" {
+		return time.Time{}, false
+	}
+	loc := (*time.Location)(nil)
+	if given {
+		ok := false
+		if loc, ok = parseZone(zone); !ok {
+			return time.Time{}, false
+		}
+	} else {
+		loc = localLocation()
+	}
+	return time.Date(y1*100+y2, time.Month(mon), d, h, mi, sec, ns, loc), true
+}
+
 // timeKind returns 0 for UTC, 1 for local and 2 for a fixed offset
 func timeKind(t time.Time) int {
 	switch l := t.Location(); {
@@ -247,6 +323,22 @@ func initTZ(mrb *rt.MrbState, t rt.RClass) {
 		setTime(mrb, self, tm)
 		return self
 	}, mrb.ArgsAny())
+
+	// time.__parse_set(str, zone): Time.new("2000-12-31 23:59:59.5 +09:00",
+	// in: zone) in self; nil for what parseCivil leaves to 26_time.rb
+	t.DefineMethodV("__parse_set", func(mrb *rt.MrbState, self rt.Value) rt.Value {
+		a := mrb.GetArgs()
+		zone, given := "", !a.Item(1).IsNil()
+		if given {
+			zone = a.Item(1).String()
+		}
+		tm, ok := parseCivil(a.Item(0).String(), zone, given)
+		if !ok {
+			return mrb.NilValue()
+		}
+		setTime(mrb, self, tm)
+		return self
+	}, mrb.ArgsReq(2))
 
 	// Time.__now: Time.now in the local zone, as __make(sec, nsec, 1, 0)
 	// builds it (Round(0) drops the monotonic reading __make's times lack)

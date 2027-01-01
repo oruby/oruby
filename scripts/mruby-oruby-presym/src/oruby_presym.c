@@ -101,6 +101,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@__fname_cache");
   (void)mrb_intern_lit(mrb, "@__functions");
   (void)mrb_intern_lit(mrb, "@__h");
+  (void)mrb_intern_lit(mrb, "@__hash_salt");
   (void)mrb_intern_lit(mrb, "@__i");
   (void)mrb_intern_lit(mrb, "@__instances__");
   (void)mrb_intern_lit(mrb, "@__int_enc");
@@ -972,6 +973,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__check_implicit");
   (void)mrb_intern_lit(mrb, "__check_key");
   (void)mrb_intern_lit(mrb, "__check_level");
+  (void)mrb_intern_lit(mrb, "__check_to_ary");
   (void)mrb_intern_lit(mrb, "__checkout");
   (void)mrb_intern_lit(mrb, "__cipher_list");
   (void)mrb_intern_lit(mrb, "__ciphers");
@@ -1141,6 +1143,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_events=");
   (void)mrb_intern_lit(mrb, "__oruby_execute_aot_entry__");
   (void)mrb_intern_lit(mrb, "__oruby_expire");
+  (void)mrb_intern_lit(mrb, "__oruby_fast_init");
   (void)mrb_intern_lit(mrb, "__oruby_fast_new");
   (void)mrb_intern_lit(mrb, "__oruby_fatal__");
   (void)mrb_intern_lit(mrb, "__oruby_fcntl");
@@ -1296,6 +1299,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_signal__");
   (void)mrb_intern_lit(mrb, "__oruby_slow_current");
   (void)mrb_intern_lit(mrb, "__oruby_slow_hash");
+  (void)mrb_intern_lit(mrb, "__oruby_slow_initialize");
   (void)mrb_intern_lit(mrb, "__oruby_slow_join");
   (void)mrb_intern_lit(mrb, "__oruby_slow_new");
   (void)mrb_intern_lit(mrb, "__oruby_slow_to_proc");
@@ -1405,6 +1409,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__starts?");
   (void)mrb_intern_lit(mrb, "__state");
   (void)mrb_intern_lit(mrb, "__storage__");
+  (void)mrb_intern_lit(mrb, "__sum");
   (void)mrb_intern_lit(mrb, "__sync");
   (void)mrb_intern_lit(mrb, "__sync_point");
   (void)mrb_intern_lit(mrb, "__take");
@@ -2211,7 +2216,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "lchmod");
   (void)mrb_intern_lit(mrb, "lchown");
   (void)mrb_intern_lit(mrb, "ldexp");
-  (void)mrb_intern_lit(mrb, "left");
   (void)mrb_intern_lit(mrb, "left_shift_operator");
   (void)mrb_intern_lit(mrb, "length");
   (void)mrb_intern_lit(mrb, "less_equal_operator");

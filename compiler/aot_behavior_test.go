@@ -1974,3 +1974,83 @@ end
 		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// The default visibility in a compiled block that is a class body of its own
+// (Module.new, Class.new, class_eval & co.): a bare module_function, private
+// or protected, and what define_method and attr_* take from it.
+func TestAOTBlockBodyVisibility(t *testing.T) {
+	files := map[string]string{"app.rb": `
+class Resource
+  ClassHash = Module.new do
+    module_function
+    def []=(k, v); Resource.const_set(:"T#{k}", v); end
+    def foo = 1
+  end
+end
+Resource::ClassHash[1] = 2
+p Resource::T1, Resource::ClassHash.foo, Resource::ClassHash.singleton_methods.sort
+p Resource::ClassHash.private_instance_methods(false).sort
+
+C = Class.new do
+  def a = 1
+  private
+  def b = 2
+  attr_reader :c
+  define_method(:d) { 4 }
+  protected
+  def e = 5
+  public
+  def f = [b, c, d, e]
+end
+def vis(c) = [c.public_instance_methods(false).sort, c.protected_instance_methods(false).sort, c.private_instance_methods(false).sort]
+p vis(C), C.new.f
+C.class_eval do
+  def g = 6
+  private
+  def h = 7
+end
+C.class_exec(1) { |x| def i = 8 }
+p vis(C)
+
+# the scope ends with its block, by an exception too
+class D
+  private
+  def a = 1
+  begin
+    E = Class.new { public; def x = 1; raise "out" }
+  rescue => e
+    p e.message
+  end
+  def b = 2
+  F = Class.new { def y = 1 }
+  def c = 3
+end
+p vis(D), vis(D::F)
+Object.class_eval { def at_object = 1 }
+p 1.at_object
+`}
+	want := `2
+1
+[:[]=, :foo]
+[:[]=, :foo]
+[[:a, :f], [:e], [:b, :c, :d]]
+[2, nil, 4, 5]
+[[:a, :f, :g, :i], [:e], [:b, :c, :d, :h]]
+"out"
+[[], [], [:a, :b, :c]]
+[[:y], [], []]
+1
+`
+	for _, runtime := range []string{compiler.RuntimePure, ""} {
+		name := runtime
+		if name == "" {
+			name = "standalone"
+		}
+		t.Run(name, func(t *testing.T) {
+			opts := compiler.Options{PackageName: "main", Standalone: true, ModulePath: "aotbehavior", Runtime: runtime}
+			if got := aotRunProjectWith(t, files, opts, nil, nil, nil, nil); got != want {
+				t.Errorf("output differs\n got:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}

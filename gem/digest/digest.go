@@ -9,6 +9,7 @@ import (
 	"crypto/sha512"
 	_ "embed"
 	"encoding"
+	"encoding/hex"
 	"hash"
 
 	"github.com/oruby/oruby/gem/rb"
@@ -46,6 +47,7 @@ func init() {
 		base.DefineMethod("reset", digestReset, mrb.ArgsNone())
 		base.DefineMethod("digest_length", digestLength, mrb.ArgsNone())
 		base.DefineMethod("block_length", digestBlockLength, mrb.ArgsNone())
+		base.DefineClassMethod("__sum", digestSum, mrb.ArgsReq(3))
 		rb.LoadRuby(mrb, "digest.rb", digestRb)
 		return nil
 	})
@@ -71,6 +73,26 @@ func digestSetup(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	rb.Set(mrb, self, &state{name: name, h: newFn()})
 	return self
+}
+
+// digestSum is Digest::Base.__sum(algorithm, str, hex): the digest of str,
+// in hex or binary, or nil when str is no String.
+func digestSum(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	args := mrb.GetArgs()
+	if args.Item(1).Type() != oruby.MrbTTString {
+		return mrb.NilValue()
+	}
+	b, err := rb.Bytes(mrb, args.Item(1))
+	if err != nil {
+		return rb.TypeError(mrb, err)
+	}
+	h := algorithms[args.Item(0).String()]()
+	h.Write(b)
+	if sum := h.Sum(nil); !args.Item(2).Bool() {
+		return binary(mrb, sum)
+	} else {
+		return mrb.StrNewUSASCII(hex.EncodeToString(sum))
+	}
 }
 
 func digestCopy(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {

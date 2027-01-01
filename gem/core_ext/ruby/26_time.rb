@@ -372,6 +372,12 @@ class Time
   end
 
   def initialize(year = (no_year = true; nil), mon = nil, day = nil, hour = nil, min = nil, sec = nil, zone = nil, **kw)
+    # Time.new("2000-12-31 23:59:59", in: "UTC"): Go
+    if String === year && mon.nil? && day.nil? && hour.nil? && min.nil? && sec.nil? && zone.nil? &&
+       (kw.empty? || kw.size == 1 && kw.key?(:in)) && (nil.equal?(z = kw[:in]) || String === z) &&
+       !@__tz && !@__roff && !@__subsec && __parse_set(year, z)
+      return self
+    end
     Time.__kw(kw, [:in, :precision])
     z = kw[:in]
     precision = kw.fetch(:precision, 9)

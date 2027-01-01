@@ -10,7 +10,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "63e2328418dc32ec"
+const presymTable = "795fcb61df09d00d"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -61,6 +61,7 @@ const (
 	IvSym___fname_cache                       MrbSym = C.MRB_IVSYM____fname_cache                       // "@__fname_cache"
 	IvSym___functions                         MrbSym = C.MRB_IVSYM____functions                         // "@__functions"
 	IvSym___h                                 MrbSym = C.MRB_IVSYM____h                                 // "@__h"
+	IvSym___hash_salt                         MrbSym = C.MRB_IVSYM____hash_salt                         // "@__hash_salt"
 	IvSym___i                                 MrbSym = C.MRB_IVSYM____i                                 // "@__i"
 	IvSym___instances__                       MrbSym = C.MRB_IVSYM____instances__                       // "@__instances__"
 	IvSym___int_enc                           MrbSym = C.MRB_IVSYM____int_enc                           // "@__int_enc"
@@ -1240,6 +1241,7 @@ const (
 	Sym___check_implicit                      MrbSym = C.MRB_SYM____check_implicit                      // "__check_implicit"
 	Sym___check_key                           MrbSym = C.MRB_SYM____check_key                           // "__check_key"
 	Sym___check_level                         MrbSym = C.MRB_SYM____check_level                         // "__check_level"
+	Sym___check_to_ary                        MrbSym = C.MRB_SYM____check_to_ary                        // "__check_to_ary"
 	Sym___checkout                            MrbSym = C.MRB_SYM____checkout                            // "__checkout"
 	Sym___cipher_list                         MrbSym = C.MRB_SYM____cipher_list                         // "__cipher_list"
 	Sym___ciphers                             MrbSym = C.MRB_SYM____ciphers                             // "__ciphers"
@@ -1392,6 +1394,7 @@ const (
 	Sym___oruby_eval                          MrbSym = C.MRB_SYM____oruby_eval                          // "__oruby_eval"
 	Sym___oruby_execute_aot_entry__           MrbSym = C.MRB_SYM____oruby_execute_aot_entry__           // "__oruby_execute_aot_entry__"
 	Sym___oruby_expire                        MrbSym = C.MRB_SYM____oruby_expire                        // "__oruby_expire"
+	Sym___oruby_fast_init                     MrbSym = C.MRB_SYM____oruby_fast_init                     // "__oruby_fast_init"
 	Sym___oruby_fast_new                      MrbSym = C.MRB_SYM____oruby_fast_new                      // "__oruby_fast_new"
 	Sym___oruby_fatal__                       MrbSym = C.MRB_SYM____oruby_fatal__                       // "__oruby_fatal__"
 	Sym___oruby_fcntl                         MrbSym = C.MRB_SYM____oruby_fcntl                         // "__oruby_fcntl"
@@ -1539,6 +1542,7 @@ const (
 	Sym___oruby_signal__                      MrbSym = C.MRB_SYM____oruby_signal__                      // "__oruby_signal__"
 	Sym___oruby_slow_current                  MrbSym = C.MRB_SYM____oruby_slow_current                  // "__oruby_slow_current"
 	Sym___oruby_slow_hash                     MrbSym = C.MRB_SYM____oruby_slow_hash                     // "__oruby_slow_hash"
+	Sym___oruby_slow_initialize               MrbSym = C.MRB_SYM____oruby_slow_initialize               // "__oruby_slow_initialize"
 	Sym___oruby_slow_join                     MrbSym = C.MRB_SYM____oruby_slow_join                     // "__oruby_slow_join"
 	Sym___oruby_slow_new                      MrbSym = C.MRB_SYM____oruby_slow_new                      // "__oruby_slow_new"
 	Sym___oruby_slow_to_proc                  MrbSym = C.MRB_SYM____oruby_slow_to_proc                  // "__oruby_slow_to_proc"
@@ -1638,6 +1642,7 @@ const (
 	Sym___split                               MrbSym = C.MRB_SYM____split                               // "__split"
 	Sym___state                               MrbSym = C.MRB_SYM____state                               // "__state"
 	Sym___storage__                           MrbSym = C.MRB_SYM____storage__                           // "__storage__"
+	Sym___sum                                 MrbSym = C.MRB_SYM____sum                                 // "__sum"
 	Sym___sync                                MrbSym = C.MRB_SYM____sync                                // "__sync"
 	Sym___sync_point                          MrbSym = C.MRB_SYM____sync_point                          // "__sync_point"
 	Sym___take                                MrbSym = C.MRB_SYM____take                                // "__take"
@@ -2315,7 +2320,6 @@ const (
 	Sym_lchmod                                MrbSym = C.MRB_SYM__lchmod                                // "lchmod"
 	Sym_lchown                                MrbSym = C.MRB_SYM__lchown                                // "lchown"
 	Sym_ldexp                                 MrbSym = C.MRB_SYM__ldexp                                 // "ldexp"
-	Sym_left                                  MrbSym = C.MRB_SYM__left                                  // "left"
 	Sym_left_shift_operator                   MrbSym = C.MRB_SYM__left_shift_operator                   // "left_shift_operator"
 	Sym_length                                MrbSym = C.MRB_SYM__length                                // "length"
 	Sym_less_equal_operator                   MrbSym = C.MRB_SYM__less_equal_operator                   // "less_equal_operator"

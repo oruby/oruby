@@ -653,8 +653,91 @@ static int str_unit_len(const uint8_t *p, mrb_int len, mrb_bool single_byte, int
   return utf8_decode_one(p, len, &cp);
 }
 
+/* a String in UTF-8 or US-ASCII without a tag or ivars: its bytes are all
+   there is to know (flag 1 is BINARY) */
+static mrb_bool str_plain_utf8(mrb_value s) {
+  return !(mrb_basic_ptr(s)->flags & MRB_FL_HAS_GIV) && !RSTR_BINARY_P(mrb_str_ptr(s));
+}
+
+/* self gets the bytes of from, in the encoding it has */
+static void str_set_bytes(mrb_state *mrb, mrb_value self, mrb_value from) {
+  mrb_str_modify(mrb, mrb_str_ptr(self));
+  mrb_str_resize(mrb, self, RSTRING_LEN(from));
+  memcpy(RSTRING_PTR(self), RSTRING_PTR(from), RSTRING_LEN(from));
+  mrb_str_ptr(self)->flags &= ~MRB_STR_CODERANGE_MASK;
+}
+
+/* tr(hash) of a UTF-8 String by up to 32 one-character UTF-8 keys, in one
+   pass: ActiveSupport escapes all its JSON so. FALSE: str_tr_hash goes on */
+#define TR_KEYS 32
+static mrb_bool str_tr_hash_utf8(mrb_state *mrb, mrb_value self, mrb_value h, mrb_bool bang, mrb_value *res) {
+  mrb_int nk = mrb_hash_size(mrb, h);
+  if (nk == 0 || nk > TR_KEYS || !str_plain_utf8(self) || RSTR_ENCODING(mrb_str_ptr(self)) != 0) return FALSE;
+  mrb_value keys = mrb_hash_keys(mrb, h), vals[TR_KEYS];
+  uint8_t first[256] = {0};
+  uint32_t cp;
+  for (mrb_int i = 0; i < nk; i++) {
+    mrb_value k = RARRAY_PTR(keys)[i], v = mrb_hash_fetch(mrb, h, k, mrb_nil_value());
+    if (!mrb_string_p(k) || !mrb_string_p(v) || !str_plain_utf8(k) || !str_plain_utf8(v)) return FALSE;
+    const uint8_t *kp = (const uint8_t *)RSTRING_PTR(k);
+    if (RSTRING_LEN(k) == 0 || utf8_decode_one(kp, RSTRING_LEN(k), &cp) != RSTRING_LEN(k)) return FALSE;
+    first[kp[0]] = 1;
+    vals[i] = v;
+  }
+  const uint8_t *p = (const uint8_t *)RSTRING_PTR(self);
+  mrb_int len = RSTRING_LEN(self), i = 0, last = 0;
+  mrb_value out = mrb_nil_value();
+  while (i < len) {
+    if (p[i] < 0x80 && !first[p[i]]) {
+      i++;
+      continue;
+    }
+    int n = utf8_decode_one(p + i, len - i, &cp);
+    if (n <= 0) return FALSE; /* invalid: refused there */
+    if (first[p[i]]) {
+      for (mrb_int j = 0; j < nk; j++) {
+        mrb_value k = RARRAY_PTR(keys)[j];
+        if (RSTRING_LEN(k) != n || memcmp(RSTRING_PTR(k), p + i, n) != 0) continue;
+        if (mrb_nil_p(out)) out = mrb_str_new_capa(mrb, len + 16);
+        mrb_str_cat(mrb, out, (const char *)(p + last), i - last);
+        mrb_str_cat(mrb, out, RSTRING_PTR(vals[j]), RSTRING_LEN(vals[j]));
+        last = i + n;
+        break;
+      }
+    }
+    i += n;
+  }
+  if (mrb_nil_p(out)) {
+    *res = bang ? out : mrb_str_dup(mrb, self);
+    return TRUE;
+  }
+  mrb_str_cat(mrb, out, (const char *)(p + last), len - last);
+  if (bang) str_set_bytes(mrb, self, out);
+  *res = bang ? self : out;
+  return TRUE;
+}
+
+/* tr!(from, to) with nothing to replace: ASCII all three, from a plain list
+   of characters (no range, escape or negation) */
+static mrb_bool str_tr_no_match(mrb_value self, mrb_value from, mrb_value to) {
+  if (!mrb_string_p(from) || !mrb_string_p(to) || !str_plain_utf8(self) || !str_plain_utf8(from) || !str_plain_utf8(to)) return FALSE;
+  uint8_t set[256] = {0};
+  const uint8_t *p = (const uint8_t *)RSTRING_PTR(to);
+  for (mrb_int i = 0; i < RSTRING_LEN(to); i++) if (p[i] >= 0x80 || p[i] == '-' || p[i] == '\\') return FALSE;
+  p = (const uint8_t *)RSTRING_PTR(from);
+  for (mrb_int i = 0; i < RSTRING_LEN(from); i++) {
+    if (p[i] >= 0x80 || p[i] == '-' || p[i] == '\\' || p[i] == '^') return FALSE;
+    set[p[i]] = 1;
+  }
+  p = (const uint8_t *)RSTRING_PTR(self);
+  for (mrb_int i = 0; i < RSTRING_LEN(self); i++) if (p[i] >= 0x80 || set[p[i]]) return FALSE;
+  return TRUE;
+}
+
 static mrb_value str_tr_hash(mrb_state *mrb, mrb_value self, mrb_value h, mrb_bool bang) {
   if (bang) str_check_frozen(mrb, self);
+  mrb_value fast;
+  if (mrb_hash_p(h) && str_tr_hash_utf8(mrb, self, h, bang, &fast)) return fast;
   if (!mrb_hash_p(h)) {
     mrb_value cv[2] = {h, mrb_obj_value(mrb->hash_class)};
     h = mrb_funcall_argv(mrb, mrb_obj_value(mrb->kernel_module), MRB_SYM(__implicit), 2, cv);
@@ -742,9 +825,13 @@ static mrb_value str_tr_hash(mrb_state *mrb, mrb_value self, mrb_value h, mrb_bo
     i += n;
   }
 
+  if (!modified) { /* in its own encoding, whatever the values are in */
+    if (bang) return mrb_nil_value();
+    str_copy_enc(mrb, self, out);
+    return out;
+  }
   mrb_funcall_id(mrb, out, MRB_SYM(force_encoding), 1, res_enc);
   if (bang) {
-    if (!modified) return mrb_nil_value();
     mrb_str_modify(mrb, mrb_str_ptr(self));
     mrb_str_resize(mrb, self, RSTRING_LEN(out));
     memcpy(RSTRING_PTR(self), RSTRING_PTR(out), RSTRING_LEN(out));
@@ -764,7 +851,10 @@ static mrb_value str_tr_impl(mrb_state *mrb, mrb_value self, mrb_bool squeeze, m
   if (argc != 2) {
     mrb_raisef(mrb, E_ARGUMENT_ERROR, "wrong number of arguments (given %i, expected 2)", argc);
   }
-  if (bang) str_check_frozen(mrb, self);
+  if (bang) {
+    str_check_frozen(mrb, self);
+    if (str_tr_no_match(self, argv[0], argv[1])) return mrb_nil_value();
+  }
 
   mrb_value from_v = str_implicit_to_str(mrb, argv[0]);
   mrb_value to_v = str_implicit_to_str(mrb, argv[1]);

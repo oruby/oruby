@@ -136,6 +136,7 @@ static void injector(struct mrb_state* mrb, const struct mrb_irep *irep, const m
 
 void _orb_trace_close(mrb_state *mrb);
 void _orb_fast_install(mrb_state *mrb);
+void _orb_fast_install_method(mrb_state *mrb, const char *cls, const char *name);
 void _orb_string_install(mrb_state *mrb);
 int _orb_str_binary_p(mrb_value s);
 void _orb_str_set_us_ascii(mrb_value s);
