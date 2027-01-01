@@ -19,7 +19,7 @@ package pure
 //     agreed is compiled by Go alone afterwards. This checks the mechanism,
 //     not a cache: every query's SQL is built anew.
 //
-// Port of: activerecord 8.1 lib/arel/visitors/{visitor,to_sql}.rb and
+// Port of: activerecord 8.1 and 8.2 lib/arel/visitors/{visitor,to_sql}.rb and
 // lib/arel/collectors/{composite,sql_string,bind}.rb. Other versions of
 // ActiveRecord run in Ruby.
 
@@ -127,6 +127,7 @@ type arelClass struct {
 	node       bool // Arel.arel_node?
 	unbound    bool // responds to unboundable?
 	ownNil     bool // has a nil? of its own
+	comparison bool // responds to comparison_expression (Rails 8.2)
 	serial     uint32
 	id         uint32 // in the shape
 	text       string
@@ -165,7 +166,7 @@ type arelState struct {
 	left, right, expr, children, cores, orders, limit, offset, lock, with, expressions, distinct,
 	projections, wheres, groups, havings, windows, source, setQuantifier, hints, comment,
 	name, tableAlias, relation, attrName, value, retryable, preparable, str, bindIndex, bindsIV, connection,
-	placeholders, positional, named, typ, in, bindBlock MrbSym
+	placeholders, positional, named, typ, in, bindBlock, comparison, leftName, callName MrbSym
 }
 
 const arelMaxShapes = 4096
@@ -198,6 +199,7 @@ func (st *arelState) refresh(mrb *MrbState) {
 			{&st.retryable, "@retryable"}, {&st.preparable, "@preparable"}, {&st.str, "@str"}, {&st.bindIndex, "@bind_index"},
 			{&st.bindsIV, "@binds"}, {&st.connection, "@connection"}, {&st.placeholders, "@sql_with_placeholders"},
 			{&st.positional, "@positional_binds"}, {&st.named, "@named_binds"}, {&st.typ, "@type"}, {&st.in, "in"}, {&st.bindBlock, "bind_block"},
+			{&st.comparison, "comparison_expression"}, {&st.leftName, "left"}, {&st.callName, "call"},
 		})
 	}
 	if st.constSerial == mrb.constSerial {
@@ -264,6 +266,7 @@ func (st *arelState) classOf(mrb *MrbState, v Value) *arelClass {
 	c.unbound = mrb.RespondTo(v, st.unboundable) && (!um.Defined() || um.Vis == VisPublic)
 	m, _ := mrb.FindMethod(cls, st.nilQ)
 	c.ownNil = m.special != methodObjNilP
+	c.comparison = mrb.RespondTo(v, st.comparison)
 	for _, k := range mrb.Ancestors(realClass(cls)) {
 		if strings.HasPrefix(mrb.ClassName(k), "Arel::") && classPatched(k) {
 			st.classes[cls] = c
@@ -499,7 +502,8 @@ func (w *arelWalk) visitKind(v Value, c *arelClass) bool {
 		}
 		return w.list(right, "", " ")
 	case arelTable:
-		if !w.quoted(w.iv(v, st.name), w.tables, st.quoteTable) {
+		name, ok := w.tableName(v)
+		if !ok || !w.quoted(name, w.tables, st.quoteTable) {
 			return false
 		}
 		if a := w.iv(v, st.tableAlias); w.mixIf(a.Truthy()) {
@@ -521,7 +525,10 @@ func (w *arelWalk) visitKind(v Value, c *arelClass) bool {
 		switch relc.kind {
 		case arelTable:
 			if table = w.iv(rel, st.tableAlias); !w.mixIf(table.Truthy()) {
-				table = w.iv(rel, st.name)
+				var ok bool
+				if table, ok = w.tableName(rel); !ok {
+					return false
+				}
 			}
 		case arelTableAlias:
 			w.mix(9)
@@ -611,7 +618,11 @@ func (w *arelWalk) visitKind(v Value, c *arelClass) bool {
 	case arelHomogeneousIn:
 		return w.homogeneousIn(v)
 	case arelNary:
-		return w.list(w.iv(v, st.children), "", c.text)
+		children := w.iv(v, st.children)
+		if children.Type() != MrbTTArray || len(children.ary().slice()) == 0 {
+			return false // an empty OR is 1=0 since Rails 8.2
+		}
+		return w.list(children, "", c.text)
 	case arelGrouping:
 		e := w.iv(v, st.expr)
 		if w.mixIf(st.classOf(mrb, e).kind == arelGrouping) {
@@ -721,12 +732,22 @@ func (w *arelWalk) selectCore(v Value) bool {
 		w.list(w.iv(v, st.havings), " HAVING ", " AND ")
 }
 
+// tableName is an Arel::Table's name. Since Rails 8.2 a model's table has none
+// of its own: the method asks the model.
+func (w *arelWalk) tableName(table Value) (Value, bool) {
+	if n := w.iv(table, w.st.name); !n.IsNil() {
+		return n, true
+	}
+	return w.call(table, w.st.attrName)
+}
+
 func (w *arelWalk) homogeneousIn(v Value) bool {
 	st := w.st
 	w.literal = true
 	// left is the attribute; an accessor, so read as Ruby does
-	left, ok := w.call(v, w.mrb.Intern("left"))
-	if !ok || !w.visit(left) {
+	left, ok := w.call(v, st.leftName)
+	// an attribute that wraps every value in SQL is Ruby's
+	if !ok || st.classOf(w.mrb, left).comparison || !w.visit(left) {
 		return false
 	}
 	if t := w.iv(v, st.typ); w.mixIf(t.IsSym() && t.Sym() == st.in) {
@@ -742,9 +763,8 @@ func (w *arelWalk) homogeneousIn(v Value) bool {
 	if !ok || pr.Type() != MrbTTProc {
 		return false
 	}
-	call := w.mrb.Intern("call")
 	for i := 0; i < len(vals.ary().slice()); i++ {
-		b, ok := w.call(pr, call, vals.ary().slice()[i])
+		b, ok := w.call(pr, st.callName, vals.ary().slice()[i])
 		if !ok {
 			return false
 		}

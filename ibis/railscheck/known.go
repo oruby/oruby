@@ -7,933 +7,1163 @@ import . "github.com/oruby/oruby/ibis/railsparts"
 // i18n 1.14.0-1.15.2; the comments name the first and last release of a run.
 var known = map[string]map[string]Variant{
 	"arel/visitors/to_sql.rb#initialize": {
-		"1ae4d4580b76": 0, // 8.1.0-8.1.4.1
+		"1ae4d4580b76": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#compile": {
-		"0c5378d82b1a": 0, // 8.1.0-8.1.4.1
+		"0c5378d82b1a": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_SelectStatement": {
 		"6dce160786aa": 0, // 8.1.0-8.1.4.1
+		"7e7b3dc42544": 0, // 8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_SelectOptions": {
-		"71d9a9f4dfbd": 0, // 8.1.0-8.1.4.1
+		"71d9a9f4dfbd": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_SelectCore": {
-		"969c8a72bf05": 0, // 8.1.0-8.1.4.1
+		"969c8a72bf05": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_OptimizerHints": {
-		"7da53ceec3c4": 0, // 8.1.0-8.1.4.1
+		"7da53ceec3c4": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#collect_optimizer_hints": {
-		"e16b1848ab53": 0, // 8.1.0-8.1.4.1
+		"e16b1848ab53": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Comment": {
-		"2bf0e1a82d6b": 0, // 8.1.0-8.1.4.1
+		"2bf0e1a82d6b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#collect_nodes_for": {
-		"5dc5feaddf89": 0, // 8.1.0-8.1.4.1
+		"5dc5feaddf89": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_JoinSource": {
-		"cb7a93477c3d": 0, // 8.1.0-8.1.4.1
+		"cb7a93477c3d": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Table": {
-		"559b37fa1c3e": 0, // 8.1.0-8.1.4.1
+		"559b37fa1c3e": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_TableAlias": {
-		"60851f06dafa": 0, // 8.1.0-8.1.4.1
+		"60851f06dafa": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Attributes_Attribute": {
-		"4bce4fba7c88": 0, // 8.1.0-8.1.4.1
+		"4bce4fba7c88": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_SqlLiteral": {
-		"33adc72e7540": 0, // 8.1.0-8.1.4.1
+		"33adc72e7540": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_BoundSqlLiteral": {
-		"ce9463b78b60": 0, // 8.1.0-8.1.4.1
+		"ce9463b78b60": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Equality": {
-		"971c7fb06938": 0, // 8.1.0-8.1.4.1
+		"971c7fb06938": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_NotEqual": {
-		"ad7bbd2d6deb": 0, // 8.1.0-8.1.4.1
+		"ad7bbd2d6deb": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_As": {
-		"e8ef6df4b79c": 0, // 8.1.0-8.1.4.1
+		"e8ef6df4b79c": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Between": {
-		"001974542089": 0, // 8.1.0-8.1.4.1
+		"001974542089": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_In": {
-		"17cd1dbfe680": 0, // 8.1.0-8.1.4.1
+		"17cd1dbfe680": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_NotIn": {
-		"6c5fe3152d12": 0, // 8.1.0-8.1.4.1
+		"6c5fe3152d12": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_HomogeneousIn": {
 		"952658f2cd14": 0, // 8.1.0-8.1.4.1
+		"05c70e295566": 0, // 8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_And": {
-		"6ab5bec98625": 0, // 8.1.0-8.1.4.1
+		"6ab5bec98625": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Or": {
 		"b78b87760618": 0, // 8.1.0-8.1.4.1
+		"a4da64ec005e": 0, // 8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Grouping": {
-		"e6d17d2ca3e5": 0, // 8.1.0-8.1.4.1
+		"e6d17d2ca3e5": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_On": {
-		"1653ff6bdcfc": 0, // 8.1.0-8.1.4.1
+		"1653ff6bdcfc": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Limit": {
-		"bb12c04e280f": 0, // 8.1.0-8.1.4.1
+		"bb12c04e280f": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Offset": {
-		"26eca91fac1d": 0, // 8.1.0-8.1.4.1
+		"26eca91fac1d": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Lock": {
-		"9de4237b0466": 0, // 8.1.0-8.1.4.1
+		"9de4237b0466": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Group": {
-		"074537b8f637": 0, // 8.1.0-8.1.4.1
+		"074537b8f637": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Ascending": {
-		"8f4ee6e154bc": 0, // 8.1.0-8.1.4.1
+		"8f4ee6e154bc": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Descending": {
-		"bf57addc52a2": 0, // 8.1.0-8.1.4.1
+		"bf57addc52a2": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_NullsFirst": {
-		"92694ec81610": 0, // 8.1.0-8.1.4.1
+		"92694ec81610": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_NullsLast": {
-		"3acbf6333160": 0, // 8.1.0-8.1.4.1
+		"3acbf6333160": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_InnerJoin": {
-		"3442b946af94": 0, // 8.1.0-8.1.4.1
+		"3442b946af94": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_OuterJoin": {
-		"e4d24fb706fb": 0, // 8.1.0-8.1.4.1
+		"e4d24fb706fb": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_RightOuterJoin": {
-		"7abb700f717f": 0, // 8.1.0-8.1.4.1
+		"7abb700f717f": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_FullOuterJoin": {
-		"821423becf34": 0, // 8.1.0-8.1.4.1
+		"821423becf34": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Count": {
-		"0418a3f6d21d": 0, // 8.1.0-8.1.4.1
+		"0418a3f6d21d": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Sum": {
-		"2a86dfbc46b5": 0, // 8.1.0-8.1.4.1
+		"2a86dfbc46b5": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Max": {
-		"c5b8851d62dd": 0, // 8.1.0-8.1.4.1
+		"c5b8851d62dd": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Min": {
-		"b5cec4a299c5": 0, // 8.1.0-8.1.4.1
+		"b5cec4a299c5": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Avg": {
-		"571a95335c72": 0, // 8.1.0-8.1.4.1
+		"571a95335c72": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_Distinct": {
-		"6caf3cbd645a": 0, // 8.1.0-8.1.4.1
+		"6caf3cbd645a": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_True": {
-		"1f1275b9c225": 0, // 8.1.0-8.1.4.1
+		"1f1275b9c225": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_False": {
-		"60172ef036c1": 0, // 8.1.0-8.1.4.1
+		"60172ef036c1": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Arel_Nodes_BindParam": {
-		"e8b8ce5f7b67": 0, // 8.1.0-8.1.4.1
+		"e8b8ce5f7b67": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_ActiveModel_Attribute": {
-		"1d3d7b26ec4c": 0, // 8.1.0-8.1.4.1
+		"1d3d7b26ec4c": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Integer": {
-		"ac096d0d17b7": 0, // 8.1.0-8.1.4.1
+		"ac096d0d17b7": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#visit_Array": {
-		"9a10fe5ae138": 0, // 8.1.0-8.1.4.1
+		"9a10fe5ae138": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#quote": {
-		"07733064bea7": 0, // 8.1.0-8.1.4.1
+		"07733064bea7": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#quote_table_name": {
-		"07598872f09d": 0, // 8.1.0-8.1.4.1
+		"07598872f09d": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#quote_column_name": {
-		"7faee3e418be": 0, // 8.1.0-8.1.4.1
+		"7faee3e418be": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#sanitize_as_sql_comment": {
-		"1bf7e456239a": 0, // 8.1.0-8.1.4.1
+		"1bf7e456239a": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#unboundable?": {
-		"fd5dfdf2500d": 0, // 8.1.0-8.1.4.1
+		"fd5dfdf2500d": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#maybe_visit": {
-		"709e5f47bcb3": 0, // 8.1.0-8.1.4.1
+		"709e5f47bcb3": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#inject_join": {
 		"d4be536d9d0a": 0, // 8.1.0-8.1.4.1
+		"54de528fa3a2": 0, // 8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#aggregate": {
-		"a41fa1ef9e63": 0, // 8.1.0-8.1.4.1
+		"a41fa1ef9e63": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#grouping_parentheses": {
-		"f839ba5dcd32": 0, // 8.1.0-8.1.4.1
+		"f839ba5dcd32": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#bind_block": {
-		"84097d4bc304": 0, // 8.1.0-8.1.4.1
+		"84097d4bc304": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/to_sql.rb#BIND_BLOCK": {
 		"191eb4cbb508": 0, // 8.1.0-8.1.4.1
+		"21faa044dbca": 0, // 8.2.0.alpha
 	},
 	"arel/visitors/visitor.rb#initialize": {
-		"c7c1f387091a": 0, // 8.1.0-8.1.4.1
+		"c7c1f387091a": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/visitor.rb#accept": {
-		"8143f661020b": 0, // 8.1.0-8.1.4.1
+		"8143f661020b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/visitor.rb#dispatch_cache": {
 		"84b3a785f88a": 0, // 8.1.0-8.1.4.1
+		"64909c5a1225": 0, // 8.2.0.alpha
 	},
 	"arel/visitors/visitor.rb#get_dispatch_cache": {
-		"91f630aef0ad": 0, // 8.1.0-8.1.4.1
+		"91f630aef0ad": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/visitor.rb#visit": {
-		"e97f4505100e": 0, // 8.1.0-8.1.4.1
+		"e97f4505100e": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/postgresql.rb#visit_Arel_Nodes_InnerJoin": {
-		"34c3b8f6e362": 0, // 8.1.0-8.1.4.1
+		"34c3b8f6e362": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/postgresql.rb#bind_block": {
-		"84097d4bc304": 0, // 8.1.0-8.1.4.1
+		"84097d4bc304": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/visitors/postgresql.rb#BIND_BLOCK": {
 		"fe5b833aca26": 0, // 8.1.0-8.1.4.1
+		"6d526a219cf0": 0, // 8.2.0.alpha
 	},
 	"arel/visitors/sqlite.rb#visit_Arel_Nodes_SelectStatement": {
-		"e1af6f78f94f": 0, // 8.1.0-8.1.4.1
+		"e1af6f78f94f": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/composite.rb#attr": {
-		"56951a214bd8": 0, // 8.1.0-8.1.4.1
+		"56951a214bd8": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/composite.rb#initialize": {
-		"893a591faeb4": 0, // 8.1.0-8.1.4.1
+		"893a591faeb4": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/composite.rb#retryable=": {
-		"ea7f14256c97": 0, // 8.1.0-8.1.4.1
+		"ea7f14256c97": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/composite.rb#<<": {
-		"cd8c1a28713b": 0, // 8.1.0-8.1.4.1
+		"cd8c1a28713b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/composite.rb#add_bind": {
-		"1756f5515211": 0, // 8.1.0-8.1.4.1
+		"1756f5515211": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/composite.rb#add_binds": {
-		"b32b1127d69d": 0, // 8.1.0-8.1.4.1
+		"b32b1127d69d": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/composite.rb#value": {
-		"8d4d6693dc1c": 0, // 8.1.0-8.1.4.1
+		"8d4d6693dc1c": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/sql_string.rb#attr": {
-		"d5d5d9196350": 0, // 8.1.0-8.1.4.1
+		"d5d5d9196350": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/sql_string.rb#initialize": {
-		"c65b7ddbf6a3": 0, // 8.1.0-8.1.4.1
+		"c65b7ddbf6a3": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/sql_string.rb#add_bind": {
-		"b3d8b135d318": 0, // 8.1.0-8.1.4.1
+		"b3d8b135d318": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/sql_string.rb#add_binds": {
-		"42600e666022": 0, // 8.1.0-8.1.4.1
+		"42600e666022": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/plain_string.rb#initialize": {
-		"30c7e0c13383": 0, // 8.1.0-8.1.4.1
+		"30c7e0c13383": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/plain_string.rb#<<": {
-		"6e0f82a658d6": 0, // 8.1.0-8.1.4.1
+		"6e0f82a658d6": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/plain_string.rb#value": {
-		"a871534eacb6": 0, // 8.1.0-8.1.4.1
+		"a871534eacb6": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/bind.rb#attr": {
-		"754d2653cb22": 0, // 8.1.0-8.1.4.1
+		"754d2653cb22": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/bind.rb#initialize": {
-		"131b3260b4be": 0, // 8.1.0-8.1.4.1
+		"131b3260b4be": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/bind.rb#<<": {
-		"533efd3c0c21": 0, // 8.1.0-8.1.4.1
+		"533efd3c0c21": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/bind.rb#add_bind": {
-		"b1f98fdc4919": 0, // 8.1.0-8.1.4.1
+		"b1f98fdc4919": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/bind.rb#add_binds": {
-		"48fb7a97bb51": 0, // 8.1.0-8.1.4.1
+		"48fb7a97bb51": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/collectors/bind.rb#value": {
-		"f94a46fa4c16": 0, // 8.1.0-8.1.4.1
+		"f94a46fa4c16": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/select_core.rb#attr": {
-		"c9caf9d05ce5": 0, // 8.1.0-8.1.4.1
+		"c9caf9d05ce5": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/select_core.rb#initialize": {
-		"998b037600dd": 0, // 8.1.0-8.1.4.1
+		"998b037600dd": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/select_statement.rb#attr": {
-		"a1af826b92eb": 0, // 8.1.0-8.1.4.1
+		"a1af826b92eb": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/select_statement.rb#initialize": {
-		"ac89bfdc753b": 0, // 8.1.0-8.1.4.1
+		"ac89bfdc753b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/function.rb#attr": {
-		"7970d1b6c5ce": 0, // 8.1.0-8.1.4.1
+		"7970d1b6c5ce": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/function.rb#initialize": {
-		"46ced3141d62": 0, // 8.1.0-8.1.4.1
+		"46ced3141d62": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/count.rb#attr": {
-		"absent": 0, // 8.1.0-8.1.4.1
+		"absent": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/count.rb#initialize": {
-		"3cf80524ed42": 0, // 8.1.0-8.1.4.1
+		"3cf80524ed42": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/binary.rb#attr": {
-		"7f52dfbdb379": 0, // 8.1.0-8.1.4.1
+		"7f52dfbdb379": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/binary.rb#initialize": {
-		"aa9b34daefd1": 0, // 8.1.0-8.1.4.1
+		"aa9b34daefd1": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/unary.rb#attr": {
-		"330cc1da34ba": 0, // 8.1.0-8.1.4.1
+		"330cc1da34ba": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/unary.rb#initialize": {
-		"de32c0fcd149": 0, // 8.1.0-8.1.4.1
+		"de32c0fcd149": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/unary_operation.rb#attr": {
 		"6c19522774a1": 0, // 8.1.0-8.1.4.1
+		"3e52fc59bece": 0, // 8.2.0.alpha
 	},
 	"arel/nodes/unary_operation.rb#initialize": {
-		"9226a9ea4b8a": 0, // 8.1.0-8.1.4.1
+		"9226a9ea4b8a": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/nary.rb#attr": {
-		"3e2d902e4e67": 0, // 8.1.0-8.1.4.1
+		"3e2d902e4e67": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/nary.rb#initialize": {
-		"6aa70e8d258d": 0, // 8.1.0-8.1.4.1
+		"6aa70e8d258d": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/join_source.rb#attr": {
-		"absent": 0, // 8.1.0-8.1.4.1
+		"absent": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/join_source.rb#initialize": {
-		"8e0dc006c5d3": 0, // 8.1.0-8.1.4.1
+		"8e0dc006c5d3": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/table_alias.rb#attr": {
-		"95270a9e8032": 0, // 8.1.0-8.1.4.1
+		"95270a9e8032": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/table_alias.rb#initialize": {
-		"absent": 0, // 8.1.0-8.1.4.1
+		"absent": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/table_alias.rb#able_to_type_cast?": {
-		"47cf20e5fa0f": 0, // 8.1.0-8.1.4.1
+		"47cf20e5fa0f": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/bind_param.rb#attr": {
-		"5e83decf4727": 0, // 8.1.0-8.1.4.1
+		"5e83decf4727": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/bind_param.rb#initialize": {
-		"3655edcf2c0c": 0, // 8.1.0-8.1.4.1
+		"3655edcf2c0c": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/bind_param.rb#unboundable?": {
-		"7f3745a45b04": 0, // 8.1.0-8.1.4.1
+		"7f3745a45b04": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/bind_param.rb#infinite?": {
-		"f6d9fc0fdfda": 0, // 8.1.0-8.1.4.1
+		"f6d9fc0fdfda": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/bind_param.rb#nil?": {
-		"36a2e32ec2d2": 0, // 8.1.0-8.1.4.1
+		"36a2e32ec2d2": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/homogeneous_in.rb#attr": {
-		"6467a901a6b3": 0, // 8.1.0-8.1.4.1
+		"6467a901a6b3": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/homogeneous_in.rb#initialize": {
-		"446bdc327c37": 0, // 8.1.0-8.1.4.1
+		"446bdc327c37": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/homogeneous_in.rb#equality?": {
-		"54bb6b689144": 0, // 8.1.0-8.1.4.1
+		"54bb6b689144": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/homogeneous_in.rb#casted_values": {
-		"5c7d703004c3": 0, // 8.1.0-8.1.4.1
+		"5c7d703004c3": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/homogeneous_in.rb#proc_for_binds": {
-		"26c3c8936d8e": 0, // 8.1.0-8.1.4.1
+		"26c3c8936d8e": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/homogeneous_in.rb#left": {
-		"cd0deef65c4b": 0, // 8.1.0-8.1.4.1
+		"cd0deef65c4b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/homogeneous_in.rb#right": {
-		"cff4ee24fda7": 0, // 8.1.0-8.1.4.1
+		"cff4ee24fda7": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/bound_sql_literal.rb#attr": {
-		"4a22d4c113ca": 0, // 8.1.0-8.1.4.1
+		"4a22d4c113ca": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/bound_sql_literal.rb#initialize": {
-		"5c676f591f65": 0, // 8.1.0-8.1.4.1
+		"5c676f591f65": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/sql_literal.rb#attr": {
-		"078aa2bbf138": 0, // 8.1.0-8.1.4.1
+		"078aa2bbf138": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/nodes/sql_literal.rb#initialize": {
-		"387a4c45e077": 0, // 8.1.0-8.1.4.1
+		"387a4c45e077": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/table.rb#attr": {
 		"21cdd3bbbf38": 0, // 8.1.0-8.1.4.1
+		"753fc7892c0f": 0, // 8.2.0.alpha
 	},
 	"arel/table.rb#initialize": {
 		"9c6f89782247": 0, // 8.1.0-8.1.4.1
+		"96d0cf4f2c16": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#create": {
 		"0377dfa91831": 0, // 8.1.0-8.1.4.1
+		"0aa4c218dfd7": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#optimize_helper?": {
 		"240303b157b7": 0, // 8.1.0-8.1.4.1
+		"2a63d6398408": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#initialize": {
 		"4063ce5a8980": 0, // 8.1.0-8.1.4.1
+		"deed1e531c42": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#call": {
 		"6d66cc27a1ec": 0, // 8.1.0-8.1.4.1
+		"98bf898c590e": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#optimized_helper": {
 		"fee49091f5fe": 0, // 8.1.0-8.1.4.1
+		"7b97a301fb91": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#optimize_routes_generation?": {
 		"d8147f3ea21a": 0, // 8.1.0-8.1.4.1
+		"a2b7b1e36daf": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#parameterize_args": {
-		"8b4b2b29789b": 0, // 8.1.0-8.1.4.1
+		"8b4b2b29789b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#raise_generation_error": {
-		"fad8c2719730": 0, // 8.1.0-8.1.4.1
+		"fad8c2719730": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#handle_positional_args": {
 		"abefd4fa3f55": 0, // 8.1.0-8.1.4.1
+		"bf345fb21716": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#define_url_helper": {
 		"6c83849cedf5": 0, // 8.1.0-8.1.4.1
+		"5ad71146b0ac": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#PATH": {
 		"f81c61da7a5a": 0, // 8.1.0-8.1.4.1
+		"ecc4f79d85f1": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#UNKNOWN": {
 		"bb554148ebc3": 0, // 8.1.0-8.1.4.1
+		"ed0192d42291": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#RESERVED_OPTIONS": {
 		"d045afc39933": 0, // 8.1.0-8.1.4.1
+		"02c79cf0aaf9": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/routing/route_set.rb#OPTIMIZABLE_DEFAULT_URL_OPTIONS": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"3ffefa67a254": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/routing/route_set.rb#optimizable_default_url_options?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"7fc918da5ac1": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/routing/route_set.rb#GENERAL_PATH_OPTIONS": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"407ee4336fd1": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/routing/route_set.rb#optimizable_options?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"946ec9451d83": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/routing/route_set.rb#sole_format?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"e3f81550db4e": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/routing/route_set.rb#general_path_option?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"a16df68f746c": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/routing/route_set.rb#merge_url_and_query_options!": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"658dbe643f98": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/routing/route_set.rb#default_url_options?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"28f8586a55e2": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#controller": {
-		"50285e56ae58": 0, // 8.1.0-8.1.4.1
+		"50285e56ae58": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#current_controller": {
-		"ad29c1cc4f15": 0, // 8.1.0-8.1.4.1
+		"ad29c1cc4f15": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#use_recall_for": {
-		"b96306a8fa93": 0, // 8.1.0-8.1.4.1
+		"b96306a8fa93": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#normalize_options!": {
-		"750ec72a0a98": 0, // 8.1.0-8.1.4.1
+		"750ec72a0a98": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#normalize_controller_action_id!": {
-		"10ef95f7487b": 0, // 8.1.0-8.1.4.1
+		"10ef95f7487b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#normalize_controller!": {
-		"f3028a2877df": 0, // 8.1.0-8.1.4.1
+		"f3028a2877df": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#generate": {
 		"87b3cb243872": 0, // 8.1.0-8.1.4.1
+		"90ae752d7b24": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#different_controller?": {
-		"52415854c91d": 0, // 8.1.0-8.1.4.1
+		"52415854c91d": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#named_route_exists?": {
-		"752c718af156": 0, // 8.1.0-8.1.4.1
+		"752c718af156": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#segment_keys": {
-		"499926dd4c19": 0, // 8.1.0-8.1.4.1
+		"499926dd4c19": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#find_script_name": {
-		"499d7e2c9be9": 0, // 8.1.0-8.1.4.1
+		"499d7e2c9be9": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#path_for": {
-		"c059814ab980": 0, // 8.1.0-8.1.4.1
+		"c059814ab980": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#url_for": {
 		"f0757cdaa6f2": 0, // 8.1.0-8.1.4.1
+		"66ed42263fd9": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#generate_extras": {
-		"7f8f78fbddd0": 0, // 8.1.0-8.1.4.1
+		"7f8f78fbddd0": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/routing/route_set.rb#default_env": {
-		"27226f6faf66": 0, // 8.1.0-8.1.4.1
+		"27226f6faf66": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/formatter.rb#attr": {
-		"86e19d55d7cc": 0, // 8.1.0-8.1.4.1
+		"86e19d55d7cc": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/formatter.rb#initialize": {
-		"5a4d5c34115e": 0, // 8.1.0-8.1.4.1
+		"5a4d5c34115e": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/formatter.rb#path": {
-		"71522cf52c7a": 0, // 8.1.0-8.1.4.1
+		"71522cf52c7a": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/formatter.rb#params": {
-		"3d2a2cb7c55a": 0, // 8.1.0-8.1.4.1
+		"3d2a2cb7c55a": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/formatter.rb#generate": {
 		"0d77a626e3d9": 0, // 8.1.0-8.1.3.1
 		"4c42da5da50b": 0, // 8.1.4-8.1.4.1
+		"8fd4fa50dfdf": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/journey/formatter.rb#extract_parameterized_parts": {
 		"2f7d7bf15e0e": 0, // 8.1.0-8.1.4.1
+		"5a03f2802d73": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/journey/formatter.rb#named_routes": {
-		"ce714a51d9b5": 0, // 8.1.0-8.1.4.1
+		"ce714a51d9b5": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/formatter.rb#match_route": {
 		"b517b6089176": 0, // 8.1.0-8.1.4.1
+		"c0b6bb78c419": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/journey/formatter.rb#missing_keys": {
-		"8698d9baded2": 0, // 8.1.0-8.1.4.1
+		"8698d9baded2": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/visitors.rb#ESCAPE_PATH": {
 		"f1024f7e6dd5": 0, // 8.1.0-8.1.4.1
+		"453dac0cbd21": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/journey/visitors.rb#ESCAPE_SEGMENT": {
 		"b6f300e434a6": 0, // 8.1.0-8.1.4.1
+		"45745e9fa49c": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/journey/visitors.rb#Parameter": {
-		"dad7e7efa0c9": 0, // 8.1.0-8.1.4.1
+		"dad7e7efa0c9": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/visitors.rb#escape": {
-		"5531ef660ef3": 0, // 8.1.0-8.1.4.1
+		"5531ef660ef3": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/visitors.rb#required_path": {
-		"f88a6d673b4b": 0, // 8.1.0-8.1.4.1
+		"f88a6d673b4b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/visitors.rb#required_segment": {
-		"9b75a23c7cca": 0, // 8.1.0-8.1.4.1
+		"9b75a23c7cca": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/visitors.rb#initialize": {
 		"3d4c1d85d20c": 0, // 8.1.0-8.1.4.1
+		"24cc11810a84": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/journey/visitors.rb#evaluate": {
 		"98224f61fa13": 0, // 8.1.0-8.1.4.1
+		"df7573284a9a": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/journey/visitors.rb#add_to": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"1ae390c303f6": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/journey/visitors.rb#join_adjacent_literals": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"066bf1848308": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#ENCODE": {
-		"60a4b268def8": 0, // 8.1.0-8.1.4.1
+		"60a4b268def8": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#ENCODED": {
-		"absent": 0, // 8.1.0-8.1.4.1
+		"absent": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#DEC2HEX": {
 		"75c56d1000a6": 0, // 8.1.0-8.1.4.1
+		"a801a853b3ce": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#ALPHA": {
-		"7e92b5dabae5": 0, // 8.1.0-8.1.4.1
+		"7e92b5dabae5": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#DIGIT": {
-		"5037f2aac06f": 0, // 8.1.0-8.1.4.1
+		"5037f2aac06f": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#UNRESERVED": {
 		"ca17bba71d21": 0, // 8.1.0-8.1.4.1
+		"ed6848f32e42": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#SUB_DELIMS": {
-		"e339794a9694": 0, // 8.1.0-8.1.4.1
+		"e339794a9694": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#ESCAPED": {
 		"1fbeca5af506": 0, // 8.1.0-8.1.4.1
+		"absent":       0, // 8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#FRAGMENT": {
-		"552a2044af39": 0, // 8.1.0-8.1.4.1
+		"552a2044af39": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#SEGMENT": {
-		"86d79938188c": 0, // 8.1.0-8.1.4.1
+		"86d79938188c": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#PATH": {
-		"c8b94fb6004d": 0, // 8.1.0-8.1.4.1
+		"c8b94fb6004d": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#ENCODER": {
 		"275b2ef13d9e": 0, // 8.1.0-8.1.4.1
+		"7890736ff957": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#escape_path": {
-		"5bead004d9c5": 0, // 8.1.0-8.1.4.1
+		"5bead004d9c5": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#escape_segment": {
-		"0dec1b2e5ee3": 0, // 8.1.0-8.1.4.1
+		"0dec1b2e5ee3": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#escape": {
 		"ba1588715f99": 0, // 8.1.0-8.1.4.1
+		"25fde42253ac": 0, // 8.2.0.alpha
 	},
 	"action_dispatch/journey/router/utils.rb#percent_encode": {
-		"b7b60aac9438": 0, // 8.1.0-8.1.4.1
+		"b7b60aac9438": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/route.rb#attr": {
-		"707ba7610534": 0, // 8.1.0-8.1.4.1
+		"707ba7610534": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/route.rb#initialize": {
-		"f81b17515fef": 0, // 8.1.0-8.1.4.1
+		"f81b17515fef": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/route.rb#parts": {
-		"006b831a510b": 0, // 8.1.0-8.1.4.1
+		"006b831a510b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/route.rb#format": {
-		"863e6352c006": 0, // 8.1.0-8.1.4.1
+		"863e6352c006": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/route.rb#required_parts": {
-		"57555dcf5e2e": 0, // 8.1.0-8.1.4.1
+		"57555dcf5e2e": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/journey/route.rb#segments": {
-		"ccbea1729386": 0, // 8.1.0-8.1.4.1
+		"ccbea1729386": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_dispatch/http/url.rb#path_for": {
 		"4f30ce9a537c": 0, // 8.1.0-8.1.3.1
-		"624f68f26948": 0, // 8.1.4-8.1.4.1
+		"624f68f26948": 0, // 8.1.4-8.2.0.alpha
 	},
 	"action_dispatch/http/url.rb#add_params": {
 		"3555fd50bc2d": 0, // 8.1.0-8.1.3.1
-		"c42d1b9c8035": 0, // 8.1.4-8.1.4.1
+		"c42d1b9c8035": 0, // 8.1.4-8.2.0.alpha
 	},
 	"action_dispatch/http/url.rb#add_anchor": {
-		"32c9db6cc47b": 0, // 8.1.0-8.1.4.1
+		"32c9db6cc47b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_support/core_ext/object/to_query.rb#to_param": {
 		"de755baddccd": 0, // 8.1.0-8.1.4.1
+		"bca8e73790bc": 0, // 8.2.0.alpha
 	},
 	"active_support/core_ext/object/to_query.rb#to_query": {
 		"b4a529fd812f": 0, // 8.1.0-8.1.4.1
+		"c8781f46485e": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/merger.rb#attr": {
-		"b75b464a9c27": 0, // 8.1.0-8.1.4.1
+		"b75b464a9c27": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/merger.rb#initialize": {
 		"4d01b5bdd9c1": 0, // 8.1.0-8.1.4.1
+		"d3ad683664f4": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/merger.rb#merge": {
 		"37ecfd5a5191": 0, // 8.1.0-8.1.4.1
+		"03da086ff22f": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/merger.rb#merge_select_values": {
-		"b87fffc83285": 0, // 8.1.0-8.1.4.1
+		"b87fffc83285": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/merger.rb#merge_preloads": {
-		"c2af5ef43a52": 0, // 8.1.0-8.1.4.1
+		"c2af5ef43a52": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/merger.rb#merge_joins": {
 		"b05dbab24804": 0, // 8.1.0-8.1.4.1
+		"78308eff680f": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/merger.rb#merge_outer_joins": {
 		"e5f9e0086c89": 0, // 8.1.0-8.1.4.1
+		"01428fd13b79": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/merger.rb#merge_multi_values": {
 		"2bd7960fa59f": 0, // 8.1.0-8.1.3.1
 		"cf0725ce71c7": 0, // 8.1.4-8.1.4.1
+		"acd10be410b6": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/merger.rb#merge_single_values": {
 		"2f4b6955d087": 0, // 8.1.0-8.1.4.1
+		"7efacce7dbb9": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/merger.rb#merge_clauses": {
-		"891ad4ab425f": 0, // 8.1.0-8.1.4.1
+		"891ad4ab425f": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/merger.rb#replace_from_clause?": {
-		"9139b3f465a8": 0, // 8.1.0-8.1.4.1
+		"9139b3f465a8": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/merger.rb#NORMAL_VALUES": {
 		"f2d40b811d7a": 0, // 8.1.0-8.1.4.1
+		"036113256753": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/merger.rb#NORMAL_VALUE_BANG_METHODS": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"91e9346acf94": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/merger.rb#other_contributes_nothing?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"da13ad1b011d": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/merger.rb#where_and_having_clauses_empty?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"ddc814e3314b": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/where_clause.rb#attr": {
-		"b438997e1f1b": 0, // 8.1.0-8.1.4.1
+		"b438997e1f1b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/where_clause.rb#initialize": {
-		"30563d5cd45a": 0, // 8.1.0-8.1.4.1
+		"30563d5cd45a": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/where_clause.rb#+": {
 		"42e510326c5c": 0, // 8.1.0-8.1.4.1
+		"c29527b09c04": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/where_clause.rb#|": {
-		"c33db41a8106": 0, // 8.1.0-8.1.4.1
+		"c33db41a8106": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/where_clause.rb#merge": {
 		"198edc54f6dc": 0, // 8.1.0-8.1.4.1
+		"0f26679d37c3": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/where_clause.rb#empty": {
 		"485d5fb12c2b": 0, // 8.1.0-8.1.4.1
+		"aba5cc2fa345": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/where_clause.rb#extract_attributes": {
-		"2f84f23f8842": 0, // 8.1.0-8.1.4.1
+		"2f84f23f8842": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/where_clause.rb#each_attributes": {
-		"2d1c55b38144": 0, // 8.1.0-8.1.4.1
+		"2d1c55b38144": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/where_clause.rb#extract_attribute": {
-		"f52a508ce015": 0, // 8.1.0-8.1.4.1
+		"f52a508ce015": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/where_clause.rb#except_predicates": {
 		"61426873b3f8": 0, // 8.1.0-8.1.1
 		"fefa741ea52f": 0, // 8.1.2-8.1.4.1
+		"65972a1003b6": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/where_clause.rb#equality_node?": {
-		"30d90323c8b5": 0, // 8.1.0-8.1.4.1
+		"30d90323c8b5": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/query_methods.rb#build_where_clause": {
 		"f7256951a408": 0, // 8.1.0-8.1.4.1
+		"f2dec379936d": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/query_methods.rb#assert_modifiable!": {
-		"82d82e89a7d2": 0, // 8.1.0-8.1.4.1
+		"82d82e89a7d2": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/query_methods.rb#null_relation?": {
-		"1712a74023a0": 0, // 8.1.0-8.1.4.1
+		"1712a74023a0": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation/query_methods.rb#where!": {
+		"eae4c845b20c": 0, // 8.1.0-8.1.4.1
+		"68d2e9501bc4": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/query_methods.rb#_where!": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"c4a3093eaa62": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/query_methods.rb#extending!": {
+		"55585759aadd": 0, // 8.1.0-8.1.4.1
+		"53b565871b84": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/query_methods.rb#_extending!": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"3f03c38ad374": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/query_methods.rb#limit!": {
+		"dbcdb3dbe0f7": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation.rb#attr": {
-		"0a2e67566856": 0, // 8.1.0-8.1.4.1
+		"0a2e67566856": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation.rb#initialize": {
-		"2942a16f435b": 0, // 8.1.0-8.1.4.1
+		"2942a16f435b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation.rb#values": {
 		"2743175ff089": 0, // 8.1.0-8.1.4.1
+		"9fbda45fb5d9": 0, // 8.2.0.alpha
+	},
+	"active_record/relation.rb#values_for_merge": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"aa5684f48552": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder.rb#initialize": {
 		"5e2cb51595cc": 0, // 8.1.0-8.1.4.1
+		"e87df5328522": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder.rb#build_from_hash": {
 		"534a2cc413b6": 0, // 8.1.0-8.1.4.1
+		"4d832be0ca08": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder.rb#references": {
 		"8a25a9a762b3": 0, // 8.1.0-8.1.4.1
+		"7142908a9770": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder.rb#register_handler": {
-		"02d846320f75": 0, // 8.1.0-8.1.4.1
+		"02d846320f75": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder.rb#[]": {
-		"9bb84cdd5827": 0, // 8.1.0-8.1.4.1
+		"9bb84cdd5827": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder.rb#build": {
-		"3aa5b557a496": 0, // 8.1.0-8.1.4.1
+		"3aa5b557a496": 0,                 // 8.1.0-8.1.4.1
+		"15b2391a7b52": AssociationRoutes, // 8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder.rb#build_bind_attribute": {
 		"a032df5a7c20": 0, // 8.1.0-8.1.4.1
+		"a200e78bb61b": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder.rb#with": {
-		"8f901dc3c6f0": 0, // 8.1.0-8.1.4.1
+		"8f901dc3c6f0": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder.rb#expand_from_hash": {
 		"8e38e12d8cce": 0, // 8.1.0-8.1.3.1
 		"d1e0b9664d49": 0, // 8.1.4-8.1.4.1
+		"203eedbac5e7": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder.rb#convert_dot_notation_to_hash": {
 		"ebb332d9e767": 0, // 8.1.0-8.1.4.1
+		"9d36d967c1d2": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder.rb#handler_for": {
-		"6d3ef576c236": 0, // 8.1.0-8.1.4.1
+		"6d3ef576c236": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation/predicate_builder.rb#NO_MATCH": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"ecd1a78368b4": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/predicate_builder.rb#register_handlers": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"d4bc49ca857e": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/predicate_builder.rb#predicate_attribute": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"f597ff37830f": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/predicate_builder.rb#predicate_value": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"d32d87a80ea6": 0, // 8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder/basic_object_handler.rb#initialize": {
-		"51ebe843d186": 0, // 8.1.0-8.1.4.1
+		"51ebe843d186": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/predicate_builder/basic_object_handler.rb#call": {
 		"6b9ff69ff846": 0, // 8.1.0-8.1.4.1
+		"00fb4837ef35": 0, // 8.2.0.alpha
 	},
 	"active_record/table_metadata.rb#attr": {
-		"8ff0afa17ce9": 0, // 8.1.0-8.1.4.1
+		"8ff0afa17ce9": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/table_metadata.rb#initialize": {
-		"38e5e69cc37b": 0, // 8.1.0-8.1.4.1
+		"38e5e69cc37b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/table_metadata.rb#type": {
 		"66a539afeb38": 0, // 8.1.0-8.1.4.1
+		"absent":       0, // 8.2.0.alpha
 	},
 	"active_record/table_metadata.rb#has_column?": {
-		"338ff1641000": 0, // 8.1.0-8.1.4.1
+		"338ff1641000": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/table_metadata.rb#associated_with": {
-		"6c1a685f3054": 0, // 8.1.0-8.1.4.1
+		"6c1a685f3054": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/table_metadata.rb#associated_with?": {
-		"absent": 0, // 8.1.0-8.1.4.1
+		"absent": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/table_metadata.rb#reflect_on_aggregation": {
-		"2e5de22f0d3e": 0, // 8.1.0-8.1.4.1
+		"2e5de22f0d3e": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/query_attribute.rb#initialize": {
-		"89aed94733b6": 0, // 8.1.0-8.1.4.1
+		"89aed94733b6": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/relation/query_attribute.rb#==": {
-		"949248c6c57a": 0, // 8.1.0-8.1.4.1
+		"949248c6c57a": 0, // 8.1.0-8.2.0.alpha
 	},
 	"arel/table.rb#[]": {
-		"3ae42368929c": 0, // 8.1.0-8.1.4.1
+		"3ae42368929c": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/associations/association.rb#attr": {
-		"230c059e206a": 0, // 8.1.0-8.1.4.1
+		"230c059e206a": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/associations/association.rb#initialize": {
-		"bf9f4f1759b0": 0, // 8.1.0-8.1.4.1
+		"bf9f4f1759b0": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/associations/association.rb#scope": {
 		"a985bdf98860": 0, // 8.1.0-8.1.4.1
+		"89a5d03f5806": 0, // 8.2.0.alpha
 	},
 	"active_record/associations/association.rb#find_target": {
-		"19473ce082c2": 0, // 8.1.0-8.1.4.1
+		"19473ce082c2": 0,                 // 8.1.0-8.1.4.1
+		"3a727f186cbf": AssociationRoutes, // 8.2.0.alpha
 	},
 	"active_record/associations/association.rb#skip_statement_cache?": {
-		"c1f1efb4a8f2": 0, // 8.1.0-8.1.4.1
+		"c1f1efb4a8f2": 0,                 // 8.1.0-8.1.4.1
+		"a5bc12b3e424": AssociationRoutes, // 8.2.0.alpha
 	},
 	"active_record/associations/association.rb#violates_strict_loading?": {
 		"cd26f026f841": 0, // 8.1.0-8.1.3.1
-		"23860e7f94f5": 0, // 8.1.4-8.1.4.1
+		"23860e7f94f5": 0, // 8.1.4-8.2.0.alpha
 	},
 	"active_record/associations/association.rb#target_scope": {
-		"5e5af09e586b": 0, // 8.1.0-8.1.4.1
+		"5e5af09e586b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/associations/association.rb#association_scope": {
 		"9ce993e96f58": 0, // 8.1.0-8.1.4.1
+		"6f0555f006e8": 0, // 8.2.0.alpha
 	},
 	"active_record/associations/singular_association.rb#find_target": {
-		"62be61012e16": 0, // 8.1.0-8.1.4.1
+		"62be61012e16": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/associations/singular_association.rb#scope_for_create": {
-		"6b593a64ce42": 0, // 8.1.0-8.1.4.1
+		"6b593a64ce42": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/associations/collection_association.rb#scope": {
 		"cedb2980791c": 0, // 8.1.0-8.1.4.1
-	},
-	"active_record/reflection.rb#has_scope?": {
-		"13465bd7a890": 0, // 8.1.0-8.1.4.1
-	},
-	"active_record/reflection.rb#strict_loading?": {
-		"65e0576689f0": 0, // 8.1.0-8.1.4.1
-	},
-	"active_record/relation/query_methods.rb#where!": {
-		"eae4c845b20c": 0, // 8.1.0-8.1.4.1
-	},
-	"active_record/relation/query_methods.rb#extending!": {
-		"55585759aadd": 0, // 8.1.0-8.1.4.1
-	},
-	"active_record/relation/query_methods.rb#limit!": {
-		"dbcdb3dbe0f7": 0, // 8.1.0-8.1.4.1
+		"db7e0a4f758a": 0, // 8.2.0.alpha
 	},
 	"active_record/associations/association_scope.rb#INSTANCE": {
-		"c325965b4c95": 0, // 8.1.0-8.1.4.1
+		"c325965b4c95": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/associations/association_scope.rb#attr": {
 		"4fdfb30a8fcc": 0, // 8.1.0-8.1.4.1
+		"b2242212b667": 0, // 8.2.0.alpha
 	},
 	"active_record/associations/association_scope.rb#create": {
 		"d48fb2f7e23f": 0, // 8.1.0-8.1.4.1
+		"c60624af8020": 0, // 8.2.0.alpha
 	},
 	"active_record/associations/association_scope.rb#initialize": {
 		"458bee5410c8": 0, // 8.1.0-8.1.4.1
+		"1bfb18b91d24": 0, // 8.2.0.alpha
 	},
 	"active_record/associations/association_scope.rb#scope": {
-		"24701e55999f": 0, // 8.1.0-8.1.4.1
+		"24701e55999f": 0,                 // 8.1.0-8.1.4.1
+		"9a3553a9d891": AssociationRoutes, // 8.2.0.alpha
 	},
 	"active_record/associations/association_scope.rb#last_chain_scope": {
 		"bf51596199f3": 0, // 8.1.0-8.1.4.1
+		"b5bc625075aa": 0, // 8.2.0.alpha
 	},
 	"active_record/associations/association_scope.rb#transform_value": {
 		"886ac6c363e3": 0, // 8.1.0-8.1.4.1
+		"absent":       0, // 8.2.0.alpha
 	},
 	"active_record/associations/association_scope.rb#get_chain": {
 		"3fd5ee68a776": 0, // 8.1.0-8.1.4.1
+		"0dfb6802d2dd": 0, // 8.2.0.alpha
 	},
 	"active_record/associations/association_scope.rb#add_constraints": {
 		"f5f29f8393f8": 0, // 8.1.0-8.1.3.1
 		"5fa106e2ed0e": 0, // 8.1.4-8.1.4.1
+		"e815b09bd455": 0, // 8.2.0.alpha
+	},
+	"active_record/associations/association_scope.rb#eval_scope": {
+		"11c05e445d01": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/associations/association_scope.rb#apply_scope": {
 		"17ea1b86e04d": 0, // 8.1.0-8.1.4.1
+		"71b5b821be17": 0, // 8.2.0.alpha
+	},
+	"active_record/associations/association_scope.rb#query_constraint": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"e9c85548790d": 0, // 8.2.0.alpha
+	},
+	"active_record/association_route.rb#attr": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"d4d3fbdbdfc8": 0, // 8.2.0.alpha
+	},
+	"active_record/association_route.rb#initialize": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"734fd659c8ce": 0, // 8.2.0.alpha
+	},
+	"active_record/association_route.rb#initialize_keys": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"83b03599a703": 0, // 8.2.0.alpha
+	},
+	"active_record/association_route.rb#each_reference": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"49031ae2bb96": 0, // 8.2.0.alpha
+	},
+	"active_record/association_route.rb#each_constraint": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"6f6291f23011": 0, // 8.2.0.alpha
+	},
+	"active_record/association_route.rb#destination_fixed_values": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"69669312624f": 0, // 8.2.0.alpha
+	},
+	"active_record/association_route.rb#pairs_for": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"f4864e51a7d9": 0, // 8.2.0.alpha
+	},
+	"active_record/type/query_predicates.rb#query_predicates?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"9992219b3d3f": 0, // 8.2.0.alpha
+	},
+	"active_record/type/query_predicates.rb#type?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"3817b56bdbf6": 0, // 8.2.0.alpha
+	},
+	"active_record/scoping/default.rb#has_default_scope?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"0416129197c7": 0, // 8.2.0.alpha
+	},
+	"active_record/reflection.rb#has_scope?": {
+		"13465bd7a890": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/reflection.rb#strict_loading?": {
+		"65e0576689f0": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/reflection.rb#chain": {
-		"793748960be9": 0, // 8.1.0-8.1.4.1
+		"793748960be9": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/reflection.rb#collect_join_chain": {
-		"af78239f9b11": 0, // 8.1.0-8.1.4.1
+		"af78239f9b11": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/reflection.rb#constraints": {
 		"5ce31a59ad9e": 0, // 8.1.0-8.1.4.1
+		"1fb708264266": 0, // 8.2.0.alpha
 	},
 	"active_record/reflection.rb#scopes": {
-		"137742c422f5": 0, // 8.1.0-8.1.4.1
+		"137742c422f5": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/reflection.rb#extensions": {
 		"832db17242e2": 0, // 8.1.0-8.1.4.1
+		"absent":       0, // 8.2.0.alpha
 	},
 	"active_record/reflection.rb#aliased_table": {
-		"023fd359f627": 0, // 8.1.0-8.1.4.1
+		"023fd359f627": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/reflection.rb#join_primary_key": {
 		"6ab30bbc7854": 0, // 8.1.0-8.1.4.1
+		"absent":       0, // 8.2.0.alpha
 	},
 	"active_record/reflection.rb#join_foreign_key": {
 		"5f05794deffc": 0, // 8.1.0-8.1.4.1
+		"absent":       0, // 8.2.0.alpha
 	},
 	"active_record/reflection.rb#all_includes": {
-		"eed43a39c326": 0, // 8.1.0-8.1.4.1
-	},
-	"active_record/associations/association_scope.rb#eval_scope": {
-		"11c05e445d01": 0, // 8.1.0-8.1.4.1
+		"eed43a39c326": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/reflection.rb#build_scope": {
-		"5d46cc69924f": 0, // 8.1.0-8.1.4.1
+		"5d46cc69924f": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/reflection.rb#association_route_chain": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"ad329c0abf26": 0, // 8.2.0.alpha
+	},
+	"active_record/reflection.rb#keep_owner_conditions": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"32c9cee807ac": 0, // 8.2.0.alpha
 	},
 	"active_record/connection_adapters/postgresql/database_statements.rb#cast_result": {
-		"bebc81bf3ff9": 0, // 8.1.0-8.1.4.1
+		"bebc81bf3ff9": 0,           // 8.1.0-8.1.4.1
+		"539f9a202a1a": TypesAtOnce, // 8.2.0.alpha
 	},
 	"active_record/connection_adapters/postgresql_adapter.rb#get_oid_type": {
 		"33a67a0ad692": 0, // 8.1.0-8.1.4.1
+		"4db1f70334e3": 0, // 8.2.0.alpha
 	},
 	"active_record/connection_adapters/postgresql_adapter.rb#reload_type_map": {
 		"1a3fc761a46a": 0, // 8.1.0-8.1.4.1
+		"8c696a034e06": 0, // 8.2.0.alpha
 	},
 	"active_record/result.rb#attr": {
 		"293be80060c8": 0, // 8.1.0-8.1.4.1
+		"b3cfdd3e0ea9": 0, // 8.2.0.alpha
 	},
 	"active_record/result.rb#initialize": {
 		"038630c00072": 0, // 8.1.0-8.1.4.1
+		"082a6fa66d5c": 0, // 8.2.0.alpha
 	},
 	"active_record/result.rb#column_types": {
-		"933c6d4dbbdb": 0, // 8.1.0-8.1.4.1
+		"933c6d4dbbdb": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/result.rb#column_indexes": {
 		"477189a68654": 0, // 8.1.0-8.1.4.1
+		"983dea5f5ef7": 0, // 8.2.0.alpha
 	},
 	"active_record/result.rb#initialize_copy": {
 		"940fdddaaaf6": 0, // 8.1.0-8.1.4.1
+		"eda44347a82d": 0, // 8.2.0.alpha
 	},
 	"active_record/result.rb#freeze": {
-		"ccc96f7c51cd": 0, // 8.1.0-8.1.4.1
+		"ccc96f7c51cd": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/result.rb#indexed_rows": {
 		"ad403effd379": 0, // 8.1.0-8.1.4.1
+		"a8331382b5b4": 0, // 8.2.0.alpha
 	},
 	"active_record/result.rb#hash_rows": {
-		"a4554be397e1": 0, // 8.1.0-8.1.4.1
+		"a4554be397e1": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_model/indexed_row.rb#build_indexes": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"bd5e64721a25": 0, // 8.2.0.alpha
 	},
 	"active_record/type/hash_lookup_type_map.rb#initialize": {
 		"c2df8cb7558e": 0, // 8.1.0-8.1.4.1
+		"39493302b934": 0, // 8.2.0.alpha
 	},
 	"active_record/type/hash_lookup_type_map.rb#fetch": {
-		"a0d8499aa6a8": 0, // 8.1.0-8.1.4.1
+		"a0d8499aa6a8": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/type/hash_lookup_type_map.rb#fetch_result_type": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"d055941da643": 0, // 8.2.0.alpha
 	},
 	"active_record/type/hash_lookup_type_map.rb#register_type": {
 		"8ec7192412d6": 0, // 8.1.0-8.1.4.1
+		"d7d93ba562f7": 0, // 8.2.0.alpha
 	},
 	"active_record/type/hash_lookup_type_map.rb#clear": {
 		"91ff17bc00ab": 0, // 8.1.0-8.1.4.1
+		"80305f37c9e8": 0, // 8.2.0.alpha
 	},
 	"active_record/type/hash_lookup_type_map.rb#perform_fetch": {
-		"64c283691897": 0, // 8.1.0-8.1.4.1
+		"64c283691897": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_record/type/hash_lookup_type_map.rb#key?": {
-		"511337a2349c": 0, // 8.1.0-8.1.4.1
+		"511337a2349c": 0, // 8.1.0-8.2.0.alpha
 	},
 	"i18n.rb#RESERVED_KEYS": {
 		"260f76c1433b": 0, // 1.14.0-1.14.5
@@ -1055,47 +1285,182 @@ var known = map[string]map[string]Variant{
 	},
 	"action_view/helpers/translation_helper.rb#translate": {
 		"41817ee2dbaa": 0, // 8.1.0-8.1.4.1
+		"b660e7319bea": 0, // 8.2.0.alpha
 	},
 	"action_view/helpers/translation_helper.rb#attr": {
-		"3b227c617765": 0, // 8.1.0-8.1.4.1
+		"3b227c617765": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_view/helpers/translation_helper.rb#MISSING_TRANSLATION": {
-		"391903071768": 0, // 8.1.0-8.1.4.1
+		"391903071768": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_view/helpers/translation_helper.rb#NO_DEFAULT": {
-		"15c8d2bef3cd": 0, // 8.1.0-8.1.4.1
+		"15c8d2bef3cd": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_view/helpers/translation_helper.rb#scope_key_by_partial": {
 		"6df6ff4d3d4c": 0, // 8.1.0-8.1.4.1
+		"e01eae0f41dd": 0, // 8.2.0.alpha
+	},
+	"action_view/helpers/translation_helper.rb#scope_prefix": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"b5d36ac2dbe6": 0, // 8.2.0.alpha
 	},
 	"action_view/helpers/translation_helper.rb#missing_translation": {
-		"7a7b16b9afa0": 0, // 8.1.0-8.1.4.1
+		"7a7b16b9afa0": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_view/rendering.rb#initialize": {
-		"682adaa69d59": 0, // 8.1.0-8.1.4.1
+		"682adaa69d59": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_view/rendering.rb#locale": {
-		"2db30ef4bc0f": 0, // 8.1.0-8.1.4.1
+		"2db30ef4bc0f": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_view/rendering.rb#locale=": {
-		"654f2e66939b": 0, // 8.1.0-8.1.4.1
+		"654f2e66939b": 0, // 8.1.0-8.2.0.alpha
 	},
 	"action_view/rendering.rb#attr": {
-		"45f10fec14c7": 0, // 8.1.0-8.1.4.1
+		"45f10fec14c7": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_support/html_safe_translation.rb#translate": {
-		"d4cf9269d6a4": 0, // 8.1.0-8.1.4.1
+		"d4cf9269d6a4": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_support/html_safe_translation.rb#html_safe_translation_key?": {
-		"1d1645dde4fb": 0, // 8.1.0-8.1.4.1
+		"1d1645dde4fb": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_support/html_safe_translation.rb#html_escape_translation_options": {
-		"702fcc91d17e": 0, // 8.1.0-8.1.4.1
+		"702fcc91d17e": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_support/html_safe_translation.rb#i18n_option?": {
-		"ff35331d8a9e": 0, // 8.1.0-8.1.4.1
+		"ff35331d8a9e": 0, // 8.1.0-8.2.0.alpha
 	},
 	"active_support/html_safe_translation.rb#html_safe_translation": {
-		"8aa7b79142e6": 0, // 8.1.0-8.1.4.1
+		"8aa7b79142e6": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation/calculations.rb#pluck": {
+		"e95f232cbdc1": 0, // 8.1.0-8.1.4.1
+		"8faf4e1698a4": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/calculations.rb#pick": {
+		"c673738e0a5e": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation/calculations.rb#type_cast_pluck_values": {
+		"b0598f0a559d": 0, // 8.1.0-8.1.4.1
+		"d385c2f4b2ef": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/calculations.rb#has_include?": {
+		"412ac14a0cce": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation/calculations.rb#all_attributes?": {
+		"afe664c2734b": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation/calculations.rb#possible_aggregation?": {
+		"536803e326c6": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation/query_methods.rb#arel": {
+		"c1540d13bc00": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation/query_methods.rb#build_arel": {
+		"c73c266734e4": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation/query_methods.rb#arel_columns": {
+		"ff22c9c19100": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation/query_methods.rb#arel_column": {
+		"ece484edce37": 0, // 8.1.0-8.1.4.1
+		"1e28e6bd3723": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/query_methods.rb#build_select": {
+		"a1d5c48dbec7": 0, // 8.1.0-8.1.3.1
+		"47c58f9453ca": 0, // 8.1.4-8.1.4.1
+		"210d9842b448": 0, // 8.2.0.alpha
+	},
+	"active_record/relation/query_methods.rb#build_cast_value": {
+		"b8fa20bb1c91": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation/spawn_methods.rb#spawn": {
+		"6fef184f5de5": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation.rb#already_in_scope?": {
+		"cd28ac235dc9": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation.rb#skip_query_cache_if_necessary": {
+		"75b469ed6e54": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/relation.rb#eager_loading?": {
+		"3ef9528036a8": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/connection_handling.rb#with_connection": {
+		"54ad215a5c84": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/query_cache.rb#attr": {
+		"babd0934419a": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/query_cache.rb#Key": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"df0aab103630": 0, // 8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/query_cache.rb#[]": {
+		"dfb10bb86715": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/query_cache.rb#compute_if_absent": {
+		"5355b16d2d13": 0, // 8.1.0-8.1.4.1
+		"d847a1111c35": 0, // 8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/query_cache.rb#check_version": {
+		"f7938d447569": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/query_cache.rb#query_cache": {
+		"426e23b14691": 0, // 8.1.0-8.1.4.1
+		"903840f663ef": 0, // 8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/query_cache.rb#query_cache_enabled": {
+		"0fce5aaca855": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/query_cache.rb#select_all": {
+		"e7553ecfffe2": 0, // 8.1.0-8.1.4.1
+		"156cbecb10f5": 0, // 8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/query_cache.rb#lookup_sql_cache": {
+		"7f7d33ffc155": 0, // 8.1.0-8.1.4.1
+		"5d9d43619ae5": 0, // 8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/query_cache.rb#cache_sql": {
+		"386617af252b": 0, // 8.1.0-8.1.4.1
+		"2d841dadbdee": 0, // 8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/query_cache.rb#cache_notification_info_result": {
+		"1a63db7c9f9b": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/query_cache.rb#cache_notification_info": {
+		"f1065aca93bb": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/database_statements.rb#to_sql_and_binds": {
+		"026b5d8e7a43": 0, // 8.1.0-8.1.4.1
+		"c5f47058eb6c": 0, // 8.2.0.alpha
+	},
+	"active_record/connection_adapters/abstract/database_statements.rb#arel_from_relation": {
+		"d9c8b49e82e4": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/connection_adapters/query_intent.rb#shuffle_rows?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"b2cd438294c7": 0, // 8.2.0.alpha
+	},
+	"active_record/result.rb#cast_values": {
+		"01b372380f32": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/result.rb#shuffle_rows": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"c240ac557232": 0, // 8.2.0.alpha
+	},
+	"active_model/type/value.rb#deserialize": {
+		"8d5b41d8d867": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_model/type/value.rb#cast": {
+		"48e75d2141e4": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_model/type/value.rb#cast_value": {
+		"b50eababa25d": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_model/attribute_registration.rb#attribute_types": {
+		"d797ad74afa7": 0, // 8.1.0-8.1.4.1
+		"f879825688fb": 0, // 8.2.0.alpha
 	},
 }

@@ -76,6 +76,9 @@ type idiomCalls struct {
 	fn2      func(mrb *MrbState, recv, a, b Value) (Value, bool)
 	fnN      func(mrb *MrbState, recv Value, args []Value) (Value, bool)
 	min, max uint8 // fnN's counts, above 2
+	// fnSplat: a call with a splat, recv.m(*args), whose arguments are in
+	// one Array (bytecode only)
+	fnSplat func(mrb *MrbState, recv Value, args []Value) (Value, bool)
 	// fnKw: kwArgs (0 or 1) arguments and one literal keyword
 	kwArgs uint8
 	fnKw   func(mrb *MrbState, recv, a, key, val Value) (Value, bool)
@@ -297,12 +300,18 @@ func init() {
 			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
 				return mrb.relRefresh() && (s.definedIn(mrb.rel.association) || s.definedIn(mrb.rel.collection))
 			},
-			idiomCalls: idiomCalls{fn0: (*MrbState).relScopeCall}},
+			idiomCalls: idiomCalls{
+				fn0: (*MrbState).relScopeCall,
+				fn1: func(mrb *MrbState, recv, routes Value) (Value, bool) { return mrb.relScopeCall(recv) },
+			}},
 		{name: "activerecord: AssociationScope#scope (one step)", parity: "TestAssociationScopeParity", methods: []string{"scope"},
 			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
 				return mrb.relRefresh() && s.cls == mrb.rel.scopeBuilder && s.definedIn(s.cls) && mrb.rel.runtimeRefl != nil
 			},
-			idiomCalls: idiomCalls{fn1: (*MrbState).relBuildScopeCall}},
+			idiomCalls: idiomCalls{
+				fn1: func(mrb *MrbState, recv, a Value) (Value, bool) { return mrb.relBuildScopeCall(recv, a, nilValue) },
+				fn2: (*MrbState).relBuildScopeCall,
+			}},
 		{name: "activerecord: Association#skip_statement_cache?", parity: "TestRelationParity", methods: []string{"skip_statement_cache?"},
 			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
 				return mrb.relRefresh() && s.definedIn(mrb.rel.association)
@@ -311,6 +320,16 @@ func init() {
 		{name: "activerecord: PostgreSQL cast_result", parity: "TestCastResultParity", methods: []string{"cast_result"},
 			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.resPickable(s.owner) },
 			idiomCalls: idiomCalls{fn1: (*MrbState).resCastCall}},
+		{name: "activerecord: Relation#pluck from the query cache", parity: "TestRepeatedPluckParity", methods: []string{"pluck"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.pluckPickable(s.owner) },
+			idiomCalls: idiomCalls{
+				fn1:     func(mrb *MrbState, recv, a Value) (Value, bool) { return mrb.pluckCallGo(recv, []Value{a}) },
+				fn2:     func(mrb *MrbState, recv, a, b Value) (Value, bool) { return mrb.pluckCallGo(recv, []Value{a, b}) },
+				min:     3,
+				max:     8,
+				fnN:     (*MrbState).pluckCallGo,
+				fnSplat: (*MrbState).pluckCallGo,
+			}},
 	}
 	if len(callSiteIdioms) >= idiomCaptured {
 		panic("too many call-site idioms")
@@ -406,7 +425,7 @@ func (mrb *MrbState) pickIdiomInvoker(cls *RClass, kind int, mid MrbSym, cc uint
 }
 
 // idiomInvoker holds the invokers of an entry's bodies, made once.
-type idiomInvoker struct{ inv0, inv1, inv2, invN, invKw invoker }
+type idiomInvoker struct{ inv0, inv1, inv2, invN, invKw, invSplat invoker }
 
 var idiomInvokers []idiomInvoker
 
@@ -419,6 +438,8 @@ func (v *idiomInvoker) forArgs(c *idiomCalls, cc uint16) invoker {
 		return v.inv1
 	case cc == 2:
 		return v.inv2
+	case cc == callMaxArgs:
+		return v.invSplat
 	case cc >= uint16(c.min) && cc <= uint16(c.max):
 		return v.invN
 	case cc == uint16(c.kwArgs)|1<<4:
@@ -462,6 +483,19 @@ func (c idiomCalls) invokers() (v idiomInvoker) {
 			res, ok := fn(mrb, recv, mrb.c.stack[base+1:base+1+int(cc.argc)])
 			if !ok {
 				return fallbackIdiom(mrb, cc, a, recv)
+			}
+			return mrb.idiomDone(a, res)
+		}
+	}
+	if fn := c.fnSplat; fn != nil {
+		v.invSplat = func(mrb *MrbState, cc *callCache, a int, recv Value) int {
+			list := mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a+1]
+			if list.Type() != MrbTTArray {
+				return fallbackIdiomKw(mrb, cc, a)
+			}
+			res, ok := fn(mrb, recv, list.ary().slice())
+			if !ok {
+				return fallbackIdiomKw(mrb, cc, a)
 			}
 			return mrb.idiomDone(a, res)
 		}
@@ -590,6 +624,8 @@ func IdiomStats() string {
 	if c := relPatched.Load(); c != nil {
 		fmt.Fprintf(&b, "  to Ruby: %v is patched\n", c)
 	}
+	fmt.Fprintf(&b, "Repeated plucks: %d by Go, %d shapes learned, %d not in the query cache; %d shapes differed\n",
+		pluckCounts.hits.Load(), pluckCounts.learned.Load(), pluckCounts.missed.Load(), pluckCounts.differ.Load())
 	fmt.Fprintf(&b, "Query results: %d with known columns, %d with new ones\n", resCounts.hits.Load(), resCounts.made.Load())
 	resStops.Range(func(k, n any) bool {
 		fmt.Fprintf(&b, "  to Ruby, %s: %d\n", k, n.(*atomic.Uint64).Load())

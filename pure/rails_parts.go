@@ -52,6 +52,7 @@ type classGuard struct {
 type watchedClass struct {
 	c      *RClass
 	serial uint32
+	only   []MrbSym // the methods that matter; nil: all of the class's own
 }
 
 // reset forgets the classes; until some are added nothing is unpatched.
@@ -62,6 +63,12 @@ func (g *classGuard) add(classes ...*RClass) {
 	for _, c := range classes {
 		g.watch = append(g.watch, watchedClass{c: c, serial: c.serial - 1})
 	}
+}
+
+// addMethods watches a class of which only these methods matter. Rails itself
+// defines others again, as when it deprecates them.
+func (g *classGuard) addMethods(c *RClass, only ...MrbSym) {
+	g.watch = append(g.watch, watchedClass{c: c, serial: c.serial - 1, only: only})
 }
 
 // changed reports whether a class has changed since look.
@@ -79,7 +86,7 @@ func (g *classGuard) look() (patched *RClass) {
 	for i := range g.watch {
 		w := &g.watch[i]
 		w.serial = w.c.serial
-		if classPatched(w.c) {
+		if w.patched() {
 			patched = w.c
 		}
 	}
@@ -93,6 +100,18 @@ func (g *classGuard) unpatched() bool {
 		g.look()
 	}
 	return g.clean
+}
+
+func (w *watchedClass) patched() bool {
+	if w.only == nil || w.c.flags&classIsPrepended != 0 {
+		return classPatched(w.c)
+	}
+	for _, m := range w.only {
+		if _, ok := w.c.replacedMethods[m]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // classPatched reports whether c is not as it was first defined.

@@ -185,27 +185,51 @@ Hashes of types and positions by name that a Result makes when first asked.
   own `get_oid_type` run in Ruby, as does everything once a gem redefines or
   prepends to a method of these classes.
 
+## Repeated queries
+
+`activerecord: Relation#pluck from the query cache` (`pure/pluck_fast.go`)
+answers `Model.pluck` and `Model.pick` when Rails' query cache already has the
+rows. Rails finds them only after it built the relation's Arel tree, SQL, binds
+and column types again.
+
+- Those depend on the model, its table and its name, the columns and the limit.
+  They are kept; rows never are. The connection's own `lookup_sql_cache` is
+  asked for the rows, so writes, `uncached` and notifications work as in Rails.
+- Only relations without values other than a limit, with columns that are
+  `Arel.sql` literals or Symbols of the model's columns. A new shape runs in
+  Ruby first, and Go must then get an `eql?` answer.
+- Not taken from compiled Ruby that passes a splat, which is how `pick` calls
+  `pluck` when Rails itself is compiled (`aot_scope: all`).
+- Measured on Campfire (Rails 8.2.0.alpha), whose views ask for a table's
+  version with `pick` for each message: 12-15% less time on three of four pages.
+  A page that repeats no such query gains nothing.
+
 ## Rails versions
 
-The shortcuts for SQL, routes, relations, results and translations stand in for Rails
+The shortcuts for SQL, routes, relations, results, repeated queries and translations
+stand in for Rails
 methods, so they are right only while those methods say what they said when
 the shortcut was written. Rails changes them in patch releases too, so the
 build looks at the code and not at the version number:
 
 - `ibis/railscheck/parts.go` lists the methods each shortcut relies on,
   `known.go` the fingerprint of every reviewed text of them (Rails 8.1.0 to
-  8.1.4.1, i18n 1.14.0 to 1.15.2). Comments and layout do not count.
+  8.1.4.1, 8.2.0.alpha at commit 439aad5ac9b0, i18n 1.14.0 to 1.15.2). Comments and layout do not count.
 - `oruby build` fingerprints the gems it packs. A shortcut with a method it
   does not know stays off, by itself, and Ruby runs that part:
 
   ```
-  oruby build: 5 of 6 Rails shortcuts fit activerecord 8.2.0, ...
+  oruby build: 5 of 6 Rails shortcuts fit activerecord 8.3.0, ...
     paths of named routes: off, Ruby runs it (changed: action_dispatch/journey/formatter.rb#generate)
   ```
 
 - Where releases differ in a way a shortcut handles, the fingerprint carries
-  a variant (`ibis/railsparts`), chosen once at boot. The
-  only ones now: where i18n 1.14 keeps its config and fallbacks.
+  a variant (`ibis/railsparts`), chosen once at boot:
+  where i18n 1.14 keeps its config and fallbacks, and for Rails 8.2 that
+  associations find their records by an `AssociationRoute` and that
+  `cast_result` loads all unknown types in one query.
+- 8.2 was reviewed before its release. A commit after the one above that
+  changes one of the methods turns that shortcut off until it is reviewed.
 - Rails before 8.1 is not supported: Ruby runs the parts whose methods differ.
 - A program without this check (not an Ibis build, the tests) runs them for
   Rails 8.1 and i18n 1.15 only.
@@ -214,7 +238,11 @@ For a new release, unpack its gems into a directory as `NAME-VERSION` and run
 `go run ./cmd/ibis-railscheck DIR`, then `-diff OLD NEW` for the texts that
 changed. Review them against the shortcut, compare results with the real gems
 with the catalog on and off, and add the lines `-table DIR` prints to
-`known.go`, with a variant if one is needed. The view and tag helpers of
+`known.go`, with a variant if one is needed. "On" only says that the texts
+are known: look at the counts of `ORUBY_IDIOM_STATS` too. Rails 8.2 deprecates
+methods of the PostgreSQL adapter, which defines them again; the class then
+counted as patched and every result went to Ruby. A class of which only some
+methods matter is watched with `classGuard.addMethods`. The view and tag helpers of
 `pure/erb_fast.go` are not part of this check: they look at the methods they
 find at run time.
 

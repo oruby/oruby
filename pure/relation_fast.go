@@ -15,11 +15,12 @@ package pure
 // The relations, clauses and Arel nodes are the ones Ruby makes, and nothing
 // is kept but which names are plain columns of a model. Whatever is not one of
 // these cases runs in Ruby from the start. The classes involved must be as
-// ActiveRecord 8.1 defines them, looked at again whenever one changes, and the
+// ActiveRecord 8.1 or 8.2 defines them, looked at again whenever one changes, and the
 // first where of each model, column and kind of value is built by both.
 //
-// Port of: activerecord 8.1 relation/{merger,query_methods,where_clause,
-// predicate_builder}.rb, associations/association.rb.
+// Port of: activerecord 8.1 and 8.2 relation/{merger,query_methods,
+// where_clause,predicate_builder}.rb, associations/association.rb,
+// association_route.rb (8.2: st.routes).
 
 import (
 	"bytes"
@@ -73,10 +74,12 @@ type relState struct {
 	init        bool
 	constSerial uint32
 	ok          bool
+	routes      bool // Rails 8.2: railsparts.AssociationRoutes
 
 	queryMethods, relation, merger, whereClause, builder, metadata, equality, association, collection, singular *RClass
 	scopeBuilder, runtimeRefl                                                                                   *RClass
 	reflections                                                                                                 [3]*RClass
+	route, reverseRoute, queryPredicates                                                                        *RClass // Rails 8.2
 
 	guard classGuard
 
@@ -100,6 +103,10 @@ type relState struct {
 	otherScopes                                                                                                                map[Value]bool // Procs that scopeConditions is not for
 	where, extending, having, limit, includes, unscope, order, asyncKey                                                        Value
 	attribute                                                                                                                  *RClass // Relation::QueryAttribute
+
+	// Rails 8.2
+	valuesForMerge, hasDefaultScope, isQueryPredicates, routeChain, fixedValues, readAttr82, options, ivReferencePairs, ivConstraintPairs MrbSym
+	fallbackOrder, originClass, destinationClass                                                                                          Value
 }
 
 func (st *relState) refresh(mrb *MrbState) {
@@ -123,9 +130,13 @@ func (st *relState) refresh(mrb *MrbState) {
 			{&st.joinFK, "join_foreign_key"}, {&st.readAttr, "_read_attribute"}, {&st.ivOwner, "@owner"},
 			{&st.instance, "INSTANCE"}, {&st.polyName, "polymorphic_name"}, {&st.arelTable, "arel_table"},
 			{&st.buildScope, "build_scope"}, {&st.instanceExec, "instance_exec"},
+			{&st.valuesForMerge, "values_for_merge"}, {&st.hasDefaultScope, "has_default_scope?"}, {&st.isQueryPredicates, "query_predicates?"},
+			{&st.routeChain, "association_route_chain"}, {&st.fixedValues, "destination_fixed_values"}, {&st.readAttr82, "read_attr"},
+			{&st.options, "options"}, {&st.ivReferencePairs, "@reference_pairs"}, {&st.ivConstraintPairs, "@constraint_pairs"},
 		})
 		sym := func(n string) Value { return SymbolValue(mrb.Intern(n)) }
 		st.includes, st.unscope, st.order = sym("includes"), sym("unscope"), sym("order")
+		st.fallbackOrder, st.originClass, st.destinationClass = sym("fallback_order"), sym("origin_class"), sym("destination_class")
 		st.where, st.extending, st.having, st.limit, st.asyncKey = sym("where"), sym("extending"), sym("having"), sym("limit"), sym("async")
 	}
 	if st.constSerial == mrb.constSerial {
@@ -135,10 +146,11 @@ func (st *relState) refresh(mrb *MrbState) {
 	st.ok = false
 	st.guard.reset()
 	get := func(name string) *RClass { c, _ := resolveSnapshotOwner(mrb, name); return c }
-	_, ok := railsPart(railsparts.Relations, mrb.railsVersion("ActiveRecord::VERSION") == 81)
+	variants, ok := railsPart(railsparts.Relations, mrb.railsVersion("ActiveRecord::VERSION") == 81)
 	if !ok {
 		return
 	}
+	st.routes = variants&railsparts.AssociationRoutes != 0
 	st.ivModel = mrb.Intern("@model")
 	const ar = "ActiveRecord::"
 	for _, c := range []struct {
@@ -170,6 +182,13 @@ func (st *relState) refresh(mrb *MrbState) {
 			return
 		}
 		st.guard.add(c)
+	}
+	if st.routes {
+		st.route, st.reverseRoute, st.queryPredicates = get(ar+"AssociationRoute"), get(ar+"AssociationRoute::Reverse"), get(ar+"Type::QueryPredicates")
+		if st.route == nil || st.reverseRoute == nil || st.queryPredicates == nil {
+			return
+		}
+		st.guard.add(st.route, st.reverseRoute, st.queryPredicates)
 	}
 	// these two switch off only relBuildScope
 	st.scopeBuilder, st.runtimeRefl = get(ar+"Associations::AssociationScope"), get(ar+"Reflection::RuntimeReflection")
@@ -215,8 +234,11 @@ func ownMethods(mrb *MrbState, seen *map[*RClass]relClass, cls *RClass, owners [
 }
 
 func (st *relState) plainRelation(mrb *MrbState, r Value) bool {
-	return r.Type() == MrbTTObject && ownMethods(mrb, &st.classes, mrb.ClassOf(r), []*RClass{st.queryMethods, st.relation},
-		st.whereClauseM, st.whereClauseSet, st.extendingValues, st.values)
+	mids := []MrbSym{st.whereClauseM, st.whereClauseSet, st.extendingValues, st.values, st.valuesForMerge}
+	if !st.routes {
+		mids = mids[:4]
+	}
+	return r.Type() == MrbTTObject && ownMethods(mrb, &st.classes, mrb.ClassOf(r), []*RClass{st.queryMethods, st.relation}, mids...)
 }
 
 // predicates are WhereClause c's, or ok false.
@@ -265,6 +287,9 @@ func (mrb *MrbState) relMergeCall(m Value) (Value, bool) {
 		}
 	}
 	mine := objIV(rel, st.ivValues)
+	if vals == mine {
+		return rel, true // Rails 8.2: merged into itself, and its values are no copy
+	}
 	if mine.Type() != MrbTTHash || mine.basic().frozen || objIV(rel, st.ivLoaded).Truthy() || objIV(rel, st.ivArel).Truthy() {
 		return nilValue, false
 	}
@@ -437,6 +462,12 @@ func (mrb *MrbState) relWhereCall(rel, opts, rest Value) (Value, bool) {
 		if !ok1 {
 			return give()
 		}
+		if st.routes && mrb.kindOf(mrb.ClassOf(typ), st.queryPredicates) {
+			// a type that compares by an SQL expression of its own
+			if v, ok := mrb.urlCall(typ, st.isQueryPredicates); !ok || v.Truthy() {
+				return give()
+			}
+		}
 		attr, ok2 := mrb.urlCall(table, st.aref, key)
 		if !ok2 {
 			return give()
@@ -518,6 +549,10 @@ func (mrb *MrbState) relLazyScope(a Value) bool {
 	if v, ok := mrb.urlCall(klass, st.globalScope); !ok || !v.IsNil() {
 		return false
 	}
+	if st.routes {
+		v, ok := mrb.urlCall(objIV(r, st.ivActiveRecord), st.hasDefaultScope)
+		return ok && !v.Truthy()
+	}
 	v, ok := mrb.urlCall(objIV(r, st.ivActiveRecord), st.defaultScopes)
 	return ok && v.Type() == MrbTTArray && len(v.ary().slice()) == 0
 }
@@ -568,7 +603,9 @@ func (mrb *MrbState) relSkipCacheCall(scope Value) (Value, bool) {
 // has_many with one key and no extensions: the model's unscoped relation with
 // the conditions of that key, of the type (as:), and of a scope of its own
 // that only sets conditions (Active Storage, Action Text).
-func (mrb *MrbState) relBuildScopeCall(builder, a Value) (Value, bool) {
+//
+// routes, of Rails 8.2, are the association's one AssociationRoute, or nil.
+func (mrb *MrbState) relBuildScopeCall(builder, a, routes Value) (Value, bool) {
 	st := &mrb.rel
 	st.refresh(mrb)
 	if !st.ok || !st.unpatched() || classPatched(st.scopeBuilder) || classPatched(st.runtimeRefl) || a.Type() != MrbTTObject {
@@ -603,12 +640,26 @@ func (mrb *MrbState) relBuildScopeCall(builder, a Value) (Value, bool) {
 	if v, ok := mrb.urlCall(r, st.extensions); !ok || v.Type() != MrbTTArray || len(v.ary().slice()) != 0 {
 		return give()
 	}
-	key, ok1 := mrb.urlCall(r, st.joinPK, klass)
-	from, ok2 := mrb.urlCall(r, st.joinFK)
-	if !ok1 || !ok2 || key.Type() != MrbTTString || from.Type() != MrbTTString && !from.IsSym() {
+	var key, from Value
+	fixed := nilValue
+	read := st.readAttr
+	if st.routes {
+		if key, from, fixed, ok = st.oneRoute(mrb, r, klass, owner, routes); !ok {
+			return give()
+		}
+		typeKey, read = nilValue, st.readAttr82 // the type is one of the fixed values
+	} else {
+		var ok1, ok2 bool
+		key, ok1 = mrb.urlCall(r, st.joinPK, klass)
+		from, ok2 = mrb.urlCall(r, st.joinFK)
+		if !ok1 || !ok2 {
+			return give()
+		}
+	}
+	if key.Type() != MrbTTString || from.Type() != MrbTTString && !from.IsSym() {
 		return give()
 	}
-	value, ok := mrb.urlCall(owner, st.readAttr, from)
+	value, ok := mrb.urlCall(owner, read, from)
 	if !ok {
 		return give()
 	}
@@ -647,6 +698,11 @@ func (mrb *MrbState) relBuildScopeCall(builder, a Value) (Value, bool) {
 			ok = add(typeKey, name)
 		}
 	}
+	if ok && !fixed.IsNil() {
+		for _, e := range mrb.hashEntries(fixed.hash()) {
+			ok = ok && (e.k.IsUndef() || add(e.k, e.v))
+		}
+	}
 	if mrb.exc != nil {
 		mrb.GCArenaRestore(ai)
 		return nilValue, true
@@ -670,19 +726,24 @@ func (mrb *MrbState) relBuildScopeCall(builder, a Value) (Value, bool) {
 		}
 		preds = append(preds, more...)
 	}
-	mrb.HashSet(vals, st.extending, mrb.AryNew())
+	if !st.routes {
+		mrb.HashSet(vals, st.extending, mrb.AryNew())
+	}
 	mrb.HashSet(vals, st.where, mrb.newWhereClause(preds))
 	if !own.IsNil() { // add_constraints sets these, to nothing
 		mrb.HashSet(vals, st.includes, mrb.AryNew())
 		mrb.HashSet(vals, st.unscope, mrb.AryNew())
 		mrb.HashSet(vals, st.order, mrb.AryNew())
+		if st.routes {
+			mrb.HashSet(vals, st.fallbackOrder, mrb.AryNew())
+		}
 	}
 	if kind != st.reflections[2] {
 		mrb.HashSet(vals, st.limit, IntValue(1))
 	}
 	relCounts.scopes.Add(1)
 	if relCheckAll {
-		theirs, err := mrb.FuncallArgv(builder, st.scope, []Value{a}, nil)
+		theirs, err := mrb.FuncallArgv(builder, st.scope, []Value{a, routes}[:1+boolInt(st.routes)], nil)
 		if err != nil {
 			return mrb.raised(err)
 		}
@@ -695,6 +756,46 @@ func (mrb *MrbState) relBuildScopeCall(builder, a Value) (Value, bool) {
 	mrb.GCArenaRestore(ai)
 	mrb.GCProtect(rel)
 	return rel, true
+}
+
+// oneRoute reads the route of association reflection r from owner to klass:
+// the one pair of columns that ties a record to its owner, and the values
+// that its type column must have. Not ok if there is more to it.
+func (st *relState) oneRoute(mrb *MrbState, r, klass, owner, routes Value) (key, from, fixed Value, ok bool) {
+	if o, found := mrb.urlCall(r, st.options); !found || o.Type() != MrbTTHash || mrb.HashFetch(o, st.fallbackOrder, nilValue).Truthy() {
+		return
+	}
+	if routes.IsNil() {
+		kw := mrb.HashNew()
+		mrb.GCProtect(kw)
+		mrb.HashSet(kw, st.originClass, mrb.ObjClass(owner).Value())
+		mrb.HashSet(kw, st.destinationClass, klass)
+		v, err := mrb.FuncallArgvKw(r, st.routeChain, nil, kw, nil)
+		if err != nil || mrb.exc != nil {
+			mrb.exc = nil
+			return
+		}
+		mrb.GCProtect(v)
+		routes = v
+	}
+	if routes.Type() != MrbTTArray || len(routes.ary().slice()) != 1 {
+		return
+	}
+	route := routes.ary().slice()[0]
+	if c := mrb.ClassOf(route); c != st.route && c != st.reverseRoute {
+		return
+	}
+	pairs, more := objIV(route, st.ivReferencePairs), objIV(route, st.ivConstraintPairs)
+	if pairs.Type() != MrbTTArray || len(pairs.ary().slice()) != 1 || more.Type() != MrbTTArray || len(more.ary().slice()) != 0 {
+		return
+	}
+	pair := pairs.ary().slice()[0]
+	if pair.Type() != MrbTTArray || len(pair.ary().slice()) != 2 {
+		return
+	}
+	from, key = pair.ary().slice()[0], pair.ary().slice()[1]
+	fixed, ok = mrb.urlCall(route, st.fixedValues)
+	return key, from, fixed, ok && fixed.Type() == MrbTTHash
 }
 
 // scopeConditions evaluates an association's own scope, as eval_scope does,

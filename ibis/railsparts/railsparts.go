@@ -14,6 +14,12 @@ const (
 	I18nThreadLocal
 	// I18nFallbacksLocal: I18n.fallbacks is in Thread.current[] (i18n before 1.15).
 	I18nFallbacksLocal
+	// AssociationRoutes: associations find their records by an
+	// AssociationRoute, and types can bring their own comparison (Rails 8.2).
+	AssociationRoutes
+	// TypesAtOnce: cast_result asks for all unknown types in one query
+	// (Rails 8.2).
+	TypesAtOnce
 )
 
 // The parts.
@@ -22,6 +28,7 @@ const (
 	Routes    = "routes"    // paths of named routes (url_fast.go)
 	Relations = "relations" // merge, where, association loads (relation_fast.go)
 	Results   = "results"   // cast_result of PostgreSQL (result_fast.go)
+	Repeats   = "repeats"   // pluck answered by the query cache (pluck_fast.go)
 	I18n      = "i18n"      // I18n.t (i18n_fast.go)
 	ViewI18n  = "view_i18n" // t in views
 )

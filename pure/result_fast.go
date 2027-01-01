@@ -14,7 +14,10 @@ package pure
 // loaded again (extensions, enums, migrations): the cache of the first
 // column's type being the same object as before shows that it has not.
 //
-// Port of: activerecord 8.1 connection_adapters/postgresql/
+// One difference is kept: Rails 8.2 no longer freezes a Result's
+// column_indexes. Here it is shared, so it stays frozen; Rails only reads it.
+//
+// Port of: activerecord 8.1 and 8.2 connection_adapters/postgresql/
 // database_statements.rb#cast_result, result.rb#initialize, #column_types,
 // #column_indexes.
 
@@ -57,12 +60,13 @@ type resState struct {
 	init        bool
 	constSerial uint32
 	ok          bool
+	atOnce      bool // Rails 8.2: railsparts.TypesAtOnce
 
 	statements, adapter, result, typeMap *RClass
 	guard                                classGuard
 	adapters                             map[*RClass]relClass
 
-	castResult, getOidType, typeMapM, newM                           MrbSym
+	castResult, getOidType, typeMapM, newM, keyQ                     MrbSym
 	ivTypeMap, ivCache, ivBackend, ivGoMap                           MrbSym
 	ivColumns, ivRows, ivHashRows, ivTypes, ivByName, ivIx, ivAffect MrbSym
 
@@ -75,7 +79,7 @@ func (st *resState) refresh(mrb *MrbState) {
 	if !st.init {
 		st.init = true
 		mrb.internAll([]symName{
-			{&st.castResult, "cast_result"}, {&st.getOidType, "get_oid_type"}, {&st.typeMapM, "type_map"}, {&st.newM, "new"},
+			{&st.castResult, "cast_result"}, {&st.getOidType, "get_oid_type"}, {&st.typeMapM, "type_map"}, {&st.newM, "new"}, {&st.keyQ, "key?"},
 			{&st.ivTypeMap, "@type_map"}, {&st.ivCache, "@cache"}, {&st.ivBackend, "@backend"}, {&st.ivGoMap, "@__h"},
 			{&st.ivColumns, "@columns"}, {&st.ivRows, "@rows"}, {&st.ivHashRows, "@hash_rows"}, {&st.ivTypes, "@column_types"},
 			{&st.ivByName, "@types_hash"}, {&st.ivIx, "@column_indexes"}, {&st.ivAffect, "@affected_rows"},
@@ -87,9 +91,11 @@ func (st *resState) refresh(mrb *MrbState) {
 	st.constSerial = mrb.constSerial
 	st.ok = false
 	st.guard.reset()
-	if _, ok := railsPart(railsparts.Results, mrb.railsVersion("ActiveRecord::VERSION") == 81); !ok {
+	variants, ok := railsPart(railsparts.Results, mrb.railsVersion("ActiveRecord::VERSION") == 81)
+	if !ok {
 		return
 	}
+	st.atOnce = variants&railsparts.TypesAtOnce != 0
 	for _, c := range []struct {
 		p **RClass
 		n string
@@ -100,7 +106,11 @@ func (st *resState) refresh(mrb *MrbState) {
 		if *c.p, _ = resolveSnapshotOwner(mrb, "ActiveRecord::"+c.n); *c.p == nil {
 			return
 		}
-		st.guard.add(*c.p)
+		if c.p == &st.adapter {
+			st.guard.addMethods(*c.p, st.getOidType, st.typeMapM)
+		} else {
+			st.guard.add(*c.p)
+		}
 	}
 	st.ok = true
 }
@@ -188,6 +198,9 @@ func (mrb *MrbState) resCastCall(adapter, res Value) (Value, bool) {
 			st.makeHashes(mrb, sh)
 		}
 	} else {
+		if st.atOnce && !st.typesKnown(mrb, tm, string(key)) {
+			return resStop("a type to be loaded")
+		}
 		var err error
 		if sh, err = st.makeShape(mrb, adapter, tm, string(key)); err != nil {
 			return mrb.raised(err)
@@ -195,6 +208,22 @@ func (mrb *MrbState) resCastCall(adapter, res Value) (Value, bool) {
 		resCounts.made.Add(1)
 	}
 	return st.makeResult(mrb, res, sh)
+}
+
+// typesKnown reports whether type map tm has all types of key's columns:
+// Rails 8.2 loads the missing ones in one query.
+func (st *resState) typesKnown(mrb *MrbState, tm Value, key string) bool {
+	cols := key[8:]
+	n := binary.LittleEndian.Uint32([]byte(cols[:4]))
+	cols = cols[4:]
+	for range n {
+		head := []byte(cols[:12])
+		if v, ok := mrb.urlCall(tm, st.keyQ, IntValue(int64(binary.LittleEndian.Uint32(head)))); !ok || !v.Truthy() {
+			return false
+		}
+		cols = cols[12+int(binary.LittleEndian.Uint32(head[8:])):]
+	}
+	return true
 }
 
 // makeResult is Result.new(columns, res.values, types, affected_rows:

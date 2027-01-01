@@ -20,6 +20,7 @@ var idiomParityTests = map[string]func(*testing.T){
 	"TestRelationParity":                               TestRelationParity,
 	"TestAssociationScopeParity":                       TestAssociationScopeParity,
 	"TestCastResultParity":                             TestCastResultParity,
+	"TestRepeatedPluckParity":                          TestRepeatedPluckParity,
 }
 
 func resetIdiomCounters() {

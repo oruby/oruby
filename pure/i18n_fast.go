@@ -21,7 +21,7 @@ package pure
 //   - the first translation of each key in a locale is made by both, and Go
 //     alone does only those for which they agreed.
 //
-// Port of: actionview 8.1 action_view/helpers/translation_helper.rb,
+// Port of: actionview 8.1 and 8.2 action_view/helpers/translation_helper.rb,
 // activesupport 8.1 html_safe_translation.rb, i18n 1.14-1.15 i18n.rb,
 // backend/{base,simple,fallbacks}.rb. Other versions run in Ruby.
 
@@ -87,7 +87,7 @@ type trState struct {
 
 	keys map[trKey]*trEntry
 
-	t, translate, scopeKey, missing, ivRaise, ivVirtualPath, ivOriginalConfig, ivLocale, cvDefaultLocale, cvEnforce, cvLocales,
+	t, translate, scopeKey, scopePrefix, missing, ivRaise, ivVirtualPath, ivOriginalConfig, ivLocale, cvDefaultLocale, cvEnforce, cvLocales,
 	cvBackend, cvFallbacks, ivHash, ivThreadVars MrbSym
 	symDefault, symFallbacks, symConfig Value
 	backendNames, i18nNames             []MrbSym
@@ -97,7 +97,7 @@ func (st *trState) refresh(mrb *MrbState) {
 	if !st.init {
 		st.init = true
 		mrb.internAll([]symName{
-			{&st.t, "t"}, {&st.translate, "translate"}, {&st.scopeKey, "scope_key_by_partial"}, {&st.missing, "missing_translation"},
+			{&st.t, "t"}, {&st.translate, "translate"}, {&st.scopeKey, "scope_key_by_partial"}, {&st.scopePrefix, "scope_prefix"}, {&st.missing, "missing_translation"},
 			{&st.ivRaise, "@raise_on_missing_translations"}, {&st.ivVirtualPath, "@virtual_path"},
 			{&st.ivOriginalConfig, "@original_config"}, {&st.ivLocale, "@locale"}, {&st.cvDefaultLocale, "@@default_locale"},
 			{&st.cvEnforce, "@@enforce_available_locales"}, {&st.cvLocales, "@@available_locales_set"},
@@ -200,6 +200,9 @@ func (mrb *MrbState) trPickable(s *idiomSite, view bool) bool {
 		return i18n && !view // the owner: plainBackend
 	}
 	if !st.view || !s.definedIn(st.helper) {
+		return false
+	}
+	if m, o := mrb.methodIn(s.cls, st.scopePrefix); m.Defined() && realOwner(o) != st.helper { // Rails 8.2
 		return false
 	}
 	_, o := mrb.methodIn(s.cls, st.scopeKey)

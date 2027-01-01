@@ -70,6 +70,7 @@ func TestRailsShortcutsRealGems(t *testing.T) {
 	}{
 		{"arel", "arel.rb", "", []string{"Arel queries: ", "Relations by Go: "}, 200, "0"},
 		// a missing key with markup, whose title Rails escapes, in two locales
+		{"pluck", "pluck.rb", "", []string{"Repeated plucks: "}, 100, "0"},
 		{"i18n", "i18n.rb", "", []string{"Translations: "}, 1000, "2"},
 		{"results", "results.rb", "", []string{"Query results: "}, 50, "0"},
 		{"results_gem_map", "results.rb", "REAL_MAP=1", []string{"Query results: "}, 50, "0"},
