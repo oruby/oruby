@@ -99,14 +99,22 @@ compiled by Go, by both and by Ruby.
 
 ## Route helpers
 
-`actionpack: UrlHelper#call (*_path)` (`pure/url_fast.go`) generates the path
-of a named route helper. Rails has a short way of its own, but not when
+`actionpack: UrlHelper#call` (`pure/url_fast.go`) generates the path or URL of a
+named route helper, `*_path` and `*_url`. Rails has a short way of its own, but not when
 `default_url_options` is set (a locale in the path) or an option is given;
 it then merges about ten Hashes for each link. No path is kept: each is built
 from its own arguments.
 
-- It covers ActionPack 8.1 and `*_path` helpers. `*_url` helpers, and a call
-  Rails' short way serves, run in Ruby.
+- It covers ActionPack 8.1 and 8.2, Rails' short way too.
+- The text before the path of a URL (`https://host:port`) is Ruby's own: it is
+  cut from the first URL with the same `host`, `protocol`, `port`, `subdomain`,
+  `domain` and `tld_length`, and the settings these fall back to, whether they
+  come from the request or the call. Rails' rules for hosts are not ported. At
+  most 256 are kept, since clients choose the `Host` header. A host with a
+  slash, a user with a password, and an app's own `domain_extractor` stay in Ruby.
+- Per call, Rails 8.2, for `post_url(record)`: 3.24 us in Ruby on pure, 0.66 us
+  in Go (MRI 2.03, YJIT 0.96); with an option 5.37 and 0.76 (MRI 3.34, YJIT 1.90).
+  Campfire's pages gain 0-2%: links are a small part of them.
 - `url_options`, `_routes`, `to_param` and `optimize_routes_generation?` are
   called as Ruby methods, so an app's own versions count.
 - It leaves to Ruby: a missing or invalid part (Ruby raises the error),
@@ -220,7 +228,7 @@ build looks at the code and not at the version number:
 
   ```
   oruby build: 5 of 6 Rails shortcuts fit activerecord 8.3.0, ...
-    paths of named routes: off, Ruby runs it (changed: action_dispatch/journey/formatter.rb#generate)
+    named routes: off, Ruby runs it (changed: action_dispatch/journey/formatter.rb#generate)
   ```
 
 - Where releases differ in a way a shortcut handles, the fingerprint carries

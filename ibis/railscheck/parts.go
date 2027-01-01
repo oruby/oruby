@@ -44,7 +44,7 @@ var Parts = []Part{
 		{"activerecord", "arel/nodes/sql_literal.rb", []string{"attr", "initialize"}},
 		{"activerecord", "arel/table.rb", []string{"attr", "initialize"}},
 	}},
-	{Routes, "paths of named routes", []Source{
+	{Routes, "named routes", []Source{
 		{"actionpack", "action_dispatch/routing/route_set.rb", []string{"create", "optimize_helper?", "initialize", "call", "optimized_helper",
 			"optimize_routes_generation?", "parameterize_args", "raise_generation_error", "handle_positional_args", "define_url_helper", "PATH", "UNKNOWN",
 			"RESERVED_OPTIONS", "OPTIMIZABLE_DEFAULT_URL_OPTIONS", "optimizable_default_url_options?", "GENERAL_PATH_OPTIONS",
@@ -59,7 +59,9 @@ var Parts = []Part{
 			"ESCAPED", "FRAGMENT", "SEGMENT", "PATH", "ENCODER", "escape_path", "escape_segment",
 			"escape", "percent_encode"}},
 		{"actionpack", "action_dispatch/journey/route.rb", []string{"attr", "initialize", "parts", "format", "required_parts", "segments"}},
-		{"actionpack", "action_dispatch/http/url.rb", []string{"path_for", "add_params", "add_anchor"}},
+		{"actionpack", "action_dispatch/http/url.rb", []string{"path_for", "add_params", "add_anchor", "url_for", "full_url_for", "build_host_url",
+			"normalize_protocol", "normalize_host", "normalize_port", "named_host?", "extract_domain_from", "extract_subdomains_from",
+			"domain_from", "subdomains_from", "HOST_REGEXP", "IP_HOST_REGEXP", "PROTOCOL_REGEXP"}},
 		{"activesupport", "active_support/core_ext/object/to_query.rb", []string{"to_param", "to_query"}},
 	}},
 	{Relations, "relations and association loads", []Source{

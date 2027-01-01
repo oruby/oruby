@@ -1463,4 +1463,49 @@ var known = map[string]map[string]Variant{
 		"d797ad74afa7": 0, // 8.1.0-8.1.4.1
 		"f879825688fb": 0, // 8.2.0.alpha
 	},
+	"action_dispatch/http/url.rb#url_for": {
+		"3c7b1a02733b": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#full_url_for": {
+		"8eafb1d7ae2a": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#build_host_url": {
+		"9ee85f23c4cf": 0, // 8.1.0-8.1.4.1
+		"fb6d695b3181": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#normalize_protocol": {
+		"4eb1ba25fce9": 0, // 8.1.0-8.1.4.1
+		"b710bbc7eb07": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#normalize_host": {
+		"129f1e8ca46c": 0, // 8.1.0-8.1.4.1
+		"5bcc60da37bd": 0, // 8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#normalize_port": {
+		"cf8122ff707a": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#named_host?": {
+		"357c37d49870": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#extract_domain_from": {
+		"ad24f43e5c78": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#extract_subdomains_from": {
+		"f39b83c9e0f4": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#domain_from": {
+		"e9e09bbee020": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#subdomains_from": {
+		"3a251e6928cd": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#HOST_REGEXP": {
+		"89ab1733cafa": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#IP_HOST_REGEXP": {
+		"74dc105a0a42": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/http/url.rb#PROTOCOL_REGEXP": {
+		"098b37f280e7": 0, // 8.1.0-8.2.0.alpha
+	},
 }

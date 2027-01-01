@@ -13,6 +13,7 @@ class Object; def to_param = to_s; end
 class NilClass; def to_param = self; end
 class TrueClass; def to_param = self; def present? = true; end
 class FalseClass; def to_param = self; def present? = false; end
+module Kernel; def mattr(n, v) = (instance_variable_set("@#{n}", v); singleton_class.attr_accessor(n)); end
 class String; def blank? = strip.empty?; def present? = !blank?; end
 class NilClass; def present? = false; end
 class Symbol; def present? = true; end
@@ -25,7 +26,62 @@ class UrlGenerationError < StandardError; end
 module ActionDispatch
   module Http
     module URL
+      # without Regexp, as Rails 8.2 does for plain hosts
+      module DomainExtractor
+        extend self
+        def domain_from(host, tld_length) = host.split(".").last(1 + tld_length).join(".")
+        def subdomains_from(host, tld_length) = host.split(".")[0..-(tld_length + 2)]
+      end
+      mattr :secure_protocol, false
+      mattr :tld_length, 1
+      mattr :domain_extractor, DomainExtractor
       class << self
+        def url_for(options) = ($ruby_urls += 1; options[:only_path] ? path_for(options) : full_url_for(options))
+        def full_url_for(options)
+          host, protocol, port = options[:host], options[:protocol], options[:port]
+          raise ArgumentError, "Missing host to link to!" unless host
+          build_host_url(host, port, protocol, options, path_for(options))
+        end
+        private def build_host_url(host, port, protocol, options, path)
+          if (i = host.index("://"))
+            from_host = host[0, i + 3] if protocol.nil?
+            host = host[i + 3..]
+          end
+          if (i = host.index(":"))
+            port = host[i + 1..] unless options.key?(:port)
+            host = host[0, i]
+          elsif !options.key?(:port)
+            port = nil
+          end
+          result = from_host || normalize_protocol(protocol).dup
+          port = nil if port && port.to_i == (result == "https://" ? 443 : 80) && result != "//"
+          result << "#{cgi(options[:user])}:#{cgi(options[:password])}@" if options[:user] && options[:password]
+          result << normalize_host(host, options)
+          result << ":" << port.to_s if port
+          result.concat path
+        end
+        private def normalize_protocol(protocol)
+          case protocol
+          when nil then secure_protocol ? "https://" : "http://"
+          when false, "//" then "//"
+          when String then protocol.split(":")[0] + "://"
+          else raise ArgumentError, "Invalid :protocol option: #{protocol.inspect}"
+          end
+        end
+        private def normalize_host(given, options)
+          tld_length = options[:tld_length] || self.tld_length
+          subdomain  = options.fetch :subdomain, true
+          domain     = options[:domain]
+          return given if subdomain == true && domain.nil?
+          host = +""
+          if subdomain == true
+            host << domain_extractor.subdomains_from(given, tld_length).join(".")
+          elsif subdomain
+            host << subdomain.to_param
+          end
+          host << "." unless host.empty?
+          host << (domain || domain_extractor.domain_from(given, tld_length))
+        end
         def path_for(options)
           path = options[:script_name].to_s.chomp("/")
           path << options[:path] if options.key?(:path)
@@ -159,7 +215,7 @@ module ActionDispatch
   module Routing
     class RouteSet
       PATH    = ->(options) { ActionDispatch::Http::URL.path_for(options) }
-      UNKNOWN = ->(options) { "http://#{options[:host]}" + ActionDispatch::Http::URL.path_for(options) }
+      UNKNOWN = ->(options) { ActionDispatch::Http::URL.url_for(options) }
       RESERVED_OPTIONS = [:host, :protocol, :port, :subdomain, :domain, :tld_length,
                           :trailing_slash, :anchor, :params, :only_path, :script_name,
                           :original_script_name]
@@ -190,12 +246,32 @@ module ActionDispatch
               @arg_size       = @required_parts.size
             end
             def call(t, method_name, args, inner_options, url_strategy)
-              if args.size == arg_size && !inner_options && t.optimize_routes_generation?
-                "optimized:" + @route.format(@required_parts.zip(args.map(&:to_param)).to_h)
+              if args.size == arg_size && !inner_options && optimize_routes_generation?(t)
+                $ruby_short += 1
+                options = t.url_options.merge @options
+                path = optimized_helper(args)
+                path << "/" if options[:trailing_slash] && !path.end_with?("/")
+                options[:path] = path
+                original_script_name = options.delete(:original_script_name)
+                script_name = t._routes.find_script_name(options)
+                script_name = original_script_name + script_name if original_script_name
+                options[:script_name] = script_name
+                url_strategy.call options
               else
                 super
               end
             end
+            private
+            def optimized_helper(args)
+              params = {}
+              @arg_size.times do |i|
+                value = args[i].to_param
+                raise UrlGenerationError, "missing #{@required_parts[i]}" if value.nil? || value.empty?
+                params[@required_parts[i]] = value
+              end
+              @route.format params
+            end
+            def optimize_routes_generation?(t) = t.send(:optimize_routes_generation?)
           end
           def initialize(route, options, route_name)
             @options      = options
@@ -287,7 +363,7 @@ module ActionDispatch
     end
   end
 end
-$ruby_paths = 0
+$ruby_paths = $ruby_short = $ruby_urls = 0
 RS = ActionDispatch::Routing::RouteSet
 class LazySet < RS; end
 class OneOf
@@ -402,7 +478,7 @@ func TestURLHelperParity(t *testing.T) {
 		}
 		t.Fatalf("catalog changes the result at %d:\nruby: %.300s\nfast: %.300s", i, ruby[max(i-150, 0):], fast[max(i-150, 0):])
 	}
-	for _, want := range []string{`/projects/5?b=2&locale=sr&q=z`, `optimized:/projects/5`, `/sr/p/r`, `/mnt/`, `we+ird=`, `a%20b%2F%C4%8D%3F&`,
+	for _, want := range []string{`/projects/5?b=2&locale=sr&q=z`, `/sr/p/r`, `/mnt/`, `we+ird=`, `a%20b%2F%C4%8D%3F&`,
 		`http://h/projects/5`, `/lazy`, `/pre`, `patched`, `UrlGenerationError`, `no param`, `q=dflt`, `/list/`} {
 		if !strings.Contains(ruby, want) {
 			t.Errorf("no %s in the result", want)
@@ -414,6 +490,78 @@ func TestURLHelperParity(t *testing.T) {
 		t.Errorf("only %d paths by Go", n)
 	}
 	// the check of new shapes must have nothing to catch
+	if d := urlCounts.differ.Load() - differ0; d != 0 {
+		t.Errorf("%d shapes differed", d)
+	}
+}
+
+const urlHostRun = `
+U = RS::UNKNOWN
+http = ActionDispatch::Http::URL
+hosts = ["ex.com", "a.b.ex.com", "ex.com:81", "https://in.com:444", "ex.com".b, "xn--a.rs", "h/x", "h/projects", "h?q", "h#f", "//h", "žš.rs", "", nil, :sym, 5]
+protos = [nil, "http://", "https", "https://", "//", false, "ftp:", :bad, "http://".b, "a/b", "a//b:"]
+ports = [nil, 80, 443, 3000, "81", "443", :none]
+more = [{}, {subdomain: "www"}, {subdomain: false}, {subdomain: nil}, {subdomain: true}, {domain: "d.org"}, {domain: "d.org", subdomain: :s}, {tld_length: 2, subdomain: "w"}, {tld_length: 2}, {only_path: true}, {only_path: false}, {user: "u", password: "p/w"}, {user: "u"}, {anchor: "x"}, {trailing_slash: true}, {script_name: "/žš"}, {script_name: "/app/"}, {subdomain: Rec.new("rec")}]
+out = []
+seed = 99
+rnd = ->(n) { seed = (seed * 1103515245 + 12345) % 2147483648; (seed / 65536) % n }
+calls = 700.times.map do
+  o = BASE.merge(host: hosts[rnd.(3) == 0 ? rnd.(hosts.size) : rnd.(4)], protocol: protos[rnd.(protos.size)], port: ports[rnd.(ports.size)])
+  o.delete(:port) if o[:port] == :none
+  o.delete(:host) if rnd.(40) == 0
+  o.delete(:protocol) if rnd.(8) == 0
+  m = more[rnd.(3) == 0 ? rnd.(more.size) : 0]
+  given = rnd.(2) == 0
+  o = o.merge(m) unless given
+  args = [[5], [Rec.new("r 1")], [], [nil], [""], ["a", "b"], [true]][rnd.(4) == 0 ? rnd.(7) : rnd.(2)]
+  [HS[rnd.(HS.size)], view(SET, o, rnd.(2) == 0), args, given ? m : nil]
+end
+all = ->(st) { calls.map { |h, t, a, i| r = go(h, t, a.dup, i&.dup, st); [r, r.encoding.to_s, r.frozen?] } }
+out << all.(U) << all.(U) << all.(U) << all.(RS::PATH) << all.(U)
+# a host with a slash, first seen with a path that is known
+2.times { out << 3.times.map { |i| HS.first(4).map { |h| ["h/projects", "h/x", "ok.com", "h//x", "h?q"].map { |n| go(h, view(SET, BASE.merge(host: n), true), h.equal?(HS[3]) ? ["sr", i] : h.equal?(HS[2]) ? [i] : [], nil, U) } } } }
+out << 3.times.map { go(HS[2], view(SET, BASE.merge(host: "ex.com", protocol: "https://"), true), [5], nil, U) }
+# the settings these fall back to
+v = view(SET, {host: "a.b.c.ex.com", script_name: ""}); w = view(SET, {host: "a.b.c.ex.com", script_name: "", protocol: "https"}, true)
+some = -> { 3.times.map { [go(HS[2], v, [1], nil, U), go(HS[2], v, [1], {subdomain: "q"}, U), go(HS[2], w, [1], nil, U), go(HS[2], w, [1], {domain: "z.z"}, U)] } }
+out << some.call
+http.secure_protocol = true; out << some.call
+http.tld_length = 2; out << some.call
+http.domain_extractor = Module.new { def self.domain_from(h, n) = ($n = ($n || 0) + 1; "own#{$n}"); def self.subdomains_from(h, n) = ["s"] }; out << some.call
+http.domain_extractor = http::DomainExtractor; http.tld_length = 1; http.secure_protocol = false; out << some.call
+# more hosts than are kept
+out << 2.times.map { 600.times.map { |i| go(HS[2], view(SET, BASE.merge(host: "h#{i}.com"), true), [i], nil, U) } }
+long = "l" * 500
+out << 3.times.map { go(HS[2], view(SET, BASE.merge(host: long), true), [1], nil, U) }
+# results are the caller's
+x = go(HS[2], w, [1], nil, U); x << "/changed"; out << go(HS[2], w, [1], nil, U)
+# route sets with default options: only the long way takes them (8.1)
+other = RS.new; other.default_url_options = {host: "dflt.com", port: 8080}; hs2 = helpers(other)
+out << [true, false].map { |k| 3.times.map { [go(hs2[2], view(other, {script_name: ""}, k), [5], nil, U), go(hs2[2], view(other, {script_name: "", host: "o.com"}, k), [5], nil, U)] } }
+# the short way ignores what the long way adds
+t = view(SET, BASE.merge(extra: 1, locale: "sr", _recall: {page: "7"}), true)
+out << 3.times.map { HS.map { |h| [go(h, t, [5], nil, U), go(h, t, [], nil, U), go(h, t, [5], nil), go(h, t, [5, 6], nil), go(h, t, [], nil)] } }
+# patches
+class << http; def normalize_host(h, o) = "patched.host"; end
+out << some.call
+`
+
+// TestURLHelperHosts: *_url helpers, whose host is Ruby's own text, and
+// Rails' short way for helpers without options.
+func TestURLHelperHosts(t *testing.T) {
+	fast0, full0, differ0 := urlCounts.fast.Load(), urlCounts.full.Load(), urlCounts.differ.Load()
+	ruby, fast := runIdiomParity(t, miniRoutes+urlHostRun+"out.flatten(3).map(&:inspect).join(\"\\n\")\n")
+	sameLines(t, ruby, fast)
+	for _, want := range []string{`https://ex.com/projects/5`, `http://in.com:444/`, `ftp://`, `"//ex.com`, `www.ex.com`, `a.b.d.org`, `u:p%2Fw@`, `own`, `patched.host`, `https://q.c.ex.com`, `Missing host`, `Invalid :protocol`, `h599.com/projects/599`, `dflt.com:8080`} {
+		if !strings.Contains(ruby, want) {
+			t.Errorf("no %s in the result", want)
+		}
+	}
+	n, full := urlCounts.fast.Load()-fast0, urlCounts.full.Load()-full0
+	t.Logf("%d by Go, %d with a host", n, full)
+	if full < 500 || n-full < 300 {
+		t.Errorf("only %d paths by Go, %d with a host", n, full)
+	}
 	if d := urlCounts.differ.Load() - differ0; d != 0 {
 		t.Errorf("%d shapes differed", d)
 	}

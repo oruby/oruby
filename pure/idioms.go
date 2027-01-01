@@ -615,8 +615,8 @@ func IdiomStats() string {
 		fmt.Fprintf(&b, "  to Ruby at %s: %d\n", k, n.(*atomic.Uint64).Load())
 		return true
 	})
-	fmt.Fprintf(&b, "Route helpers: %d paths by Go, %d by both (new shapes), %d by Ruby; %d shapes differed\n",
-		urlCounts.fast.Load(), urlCounts.checked.Load(), urlCounts.ruby.Load(), urlCounts.differ.Load())
+	fmt.Fprintf(&b, "Route helpers: %d paths by Go (%d with a host), %d by both (new shapes or hosts), %d by Ruby; %d shapes differed\n",
+		urlCounts.fast.Load(), urlCounts.full.Load(), urlCounts.checked.Load(), urlCounts.ruby.Load(), urlCounts.differ.Load())
 	fmt.Fprintf(&b, "Translations: %d by Go, %d by both (new keys), %d by Ruby; %d keys differed\n",
 		trCounts.fast.Load(), trCounts.checked.Load(), trCounts.ruby.Load(), trCounts.differ.Load())
 	fmt.Fprintf(&b, "Relations by Go: %d merges, %d wheres (%d by both), %d association loads without a scope, %d association scopes; %d differed\n",
