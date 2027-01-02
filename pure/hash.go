@@ -1104,13 +1104,14 @@ func (h *RHash) addErr(mrb *MrbState, k Value) error {
 	return mrb.errorf(mrb.runtimeError, "can't add a new key into hash during iteration")
 }
 
-// hashKeyCopy is the key a Hash stores for k: an unfrozen String is copied
-// and frozen.
-func (mrb *MrbState) hashKeyCopy(k Value) Value {
+// hashKeyCopy is the key h stores for k: an unfrozen String is copied and
+// frozen. The copy is younger than k, so it needs a write barrier of its own.
+func (h *RHash) hashKeyCopy(mrb *MrbState, k Value) Value {
 	if k.Type() == MrbTTString && !k.basic().frozen {
 		c := mrb.StrNewBytes(k.str().bytes())
 		c.str().flags |= strDerivedFlags(k.str()) // its encoding
 		c.basic().frozen = true
+		mrb.wb(&h.RBasic, c)
 		return c
 	}
 	return k
@@ -1156,7 +1157,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 			return
 		}
 		h.kind = hashStrs
-		k = mrb.hashKeyCopy(k)
+		k = h.hashKeyCopy(mrb, k)
 		i := h.push(mrb, k, v)
 		if ix := mrb.hashIndex(h); ix != nil {
 			ix.strIdx[strUnsafeKey(k.str().bytes())] = int32(i)
@@ -1179,7 +1180,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 	} else if mrb.exc != nil {
 		return
 	}
-	k = mrb.hashKeyCopy(k)
+	k = h.hashKeyCopy(mrb, k)
 	if k.Type() == MrbTTString {
 		hk.s = strUnsafeKey(k.str().bytes())
 	} else if hk.tt == MrbTTArray {

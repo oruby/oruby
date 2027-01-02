@@ -49,7 +49,7 @@ Do not use `4.1.0-preview1` for YJIT figures: it was built without YJIT, and `--
 **Before each commit that changes `pure/` or `compiler/` for speed**, all of these must pass:
 
 ```sh
-go test ./pure && go test -tags pure_gcverify ./pure
+go test ./pure && go test -tags gc_verify ./pure
 CGO_ENABLED=0 go test -tags oruby_pure ./tools/purerun
 go test ./compiler                  # about 2.5 minutes; compiled programs on pure are tested only here
 ruby scripts/spec_run.rb -b <new pure binary> -o <dir> -c <results.json of the commit before>

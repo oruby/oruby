@@ -3088,6 +3088,19 @@ r << bg3 {} << bg3
 r << nil.nil? << 1.nil? << [1, 2, 3][1] << "ab".size << [].empty?
 p r
 `, "[\"k2-k2\", true, \"k2-k2\", true, 6, 6, 1, FrozenError, \"wrong number of arguments (given 2, expected 0..1)\", false, true, false, true, false, true, false, 2, 2, true]\n"},
+	// block_given? in a block kept for later, run as Rails runs callbacks: it
+	// asks about the method the block is written in, which has returned
+	{"block-given-instance-exec", `
+def keep(*, &b) = b
+def m(x = 1, **o, &b) = keep(o) { block_given? }
+def y = keep { [block_given?, yield] }
+def n(&b) = keep { [1].map { block_given? }.first }
+def live(&b) = instance_exec(1) { [block_given?, [1].map { block_given? }.first] }
+p instance_exec(&m {}), instance_exec(1, &m {}), instance_exec(&m), instance_eval(&m {})
+p instance_exec(&y { 2 }), instance_exec(&n {}), instance_exec(&n), live {}, live
+p String.class_eval(&m {}), String.class_exec(1, &m), instance_exec { block_given? }
+class Q; p block_given?, [1].map { block_given? }; end
+`, "true\ntrue\nfalse\ntrue\n[true, 2]\ntrue\nfalse\n[true, true]\n[false, false]\ntrue\nfalse\nfalse\nfalse\n[false]\n"},
 	// a block's self is its creator's, not the yielding method's receiver
 	// (OP_BLKCALL pushed in the loop takes self from the block's env)
 	{"block-self", `

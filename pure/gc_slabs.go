@@ -69,7 +69,7 @@ func dropSlabs[S any](slabs []*S, n int, none **S, pool *[]*S, empty func(*S) bo
 }
 
 // verifyNoSlabs panics when something wrote to a slab that stands in for the
-// dropped ones (tests and the pure_gcverify build).
+// dropped ones (tests and the gc_verify build).
 func (mrb *MrbState) verifyNoSlabs() {
 	if s := mrb.noObjSlab; s != nil && *s != ([objSlabSize]RObject{}) {
 		panic("write to a dropped RObject slab")

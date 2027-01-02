@@ -599,3 +599,44 @@ func TestNurserySurvivorsPromoted(t *testing.T) {
 		}
 	}
 }
+
+// An old Hash given an old, unfrozen String key keeps a young copy of it: the
+// copy needs the write barrier, not the key it was made from.
+// (Without the tag gc_verify it passes with or without the write barrier.)
+func TestNurseryKeepsCopiedHashKeys(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	if _, err := mrb.LoadIrepBytes(compile(t, `
+$key = "a key kept by the program".dup
+$strs, $mixed, $wide, $set = {}, {1 => 1, nil => 2}, {}, {}.compare_by_identity
+20.times { |i| $wide["k#{i}"] = i }
+`, false)); err != nil {
+		t.Fatal(err)
+	}
+	mrb.BeginNursery()
+	use := compile(t, `
+$strs[$key] = 1
+$mixed[$key] = 1
+$wide.store($key, 1)
+$set[$key] = 1
+50.times { |i| "junk #{i} that is long enough" }
+`, false)
+	junk := compile(t, `200.times { |i| ["other #{i} string, also long", i.to_s * 9] }`, false)
+	check := compile(t, `
+$ok = [$strs, $mixed, $wide, $set].all? { |h| h.keys.last == "a key kept by the program" && h[$key] == 1 }
+$strs.clear; $mixed.delete($key); $wide.delete($key); $set.clear
+`, false)
+	for i := 0; i < 5; i++ {
+		for _, bin := range [][]byte{use, junk, check} {
+			ai := mrb.GCArenaSave()
+			if _, err := mrb.LoadIrepBytes(bin); err != nil {
+				t.Fatal(err)
+			}
+			mrb.GCArenaRestore(ai)
+			mrb.MinorGC()
+		}
+		if ok := mrb.GVGet(mrb.Intern("$ok")); !ok.Bool() {
+			t.Fatalf("round %d: a hash lost the copy of its key", i)
+		}
+	}
+}

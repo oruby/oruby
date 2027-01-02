@@ -1127,10 +1127,12 @@ type constCache struct {
 }
 
 // scopeProc is the innermost scope proc of the frame (the start of its
-// lexical constant lookup), or nil.
+// lexical constant lookup, as in vmConstGet), or nil. The copy of a block
+// that instance_exec runs is not one: it is reused for other blocks, so a
+// constant cache must not know it by its address.
 func scopeProc(ci *CallInfo) *RProc {
 	for p := ci.proc; p != nil; p = p.upper {
-		if p.isScope() {
+		if p.isScope() && p.flags&procEvalTarget == 0 {
 			return p
 		}
 	}

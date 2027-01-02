@@ -1894,10 +1894,13 @@ func callerBlock(mrb *MrbState) Value {
 		return nilValue
 	}
 	caller := c.cis[c.ci-1]
-	// a block's frame asks about its home method's block
-	if caller.proc != nil && caller.proc.env != nil && !caller.proc.isScope() {
+	// a block's frame asks about its home method's block; a block
+	// instance_exec or class_eval runs is a scope only for def, and so is
+	// the code of a string eval
+	home := func(p *RProc) bool { return p.isScope() && p.flags&(procEvalTarget|procBindingEval) == 0 }
+	if caller.proc != nil && caller.proc.env != nil && !home(caller.proc) {
 		e := caller.proc.env
-		for p := caller.proc; p != nil && !p.isScope(); p = p.upper {
+		for p := caller.proc; p != nil && !home(p); p = p.upper {
 			e = p.env
 		}
 		if e != nil {
@@ -1915,7 +1918,8 @@ func callerBlock(mrb *MrbState) Value {
 			}
 		}
 	}
-	if caller.proc == nil || caller.proc.irep == nil {
+	// the main program and a class body have no block slot
+	if caller.proc == nil || caller.proc.irep == nil || caller.mid == 0 {
 		return nilValue
 	}
 	return c.stack[caller.base+ciBidx(caller)]
