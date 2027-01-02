@@ -32,6 +32,46 @@ A process holds its live Go heap about twice over (the GC headroom,
 live heap is 171 MB. Each additional in-process worker adds about 128 MB of
 live heap, because the workers share the code.
 
+Campfire (Rails 8.2.0.alpha, SQLite, signed in), same Mac, January 2027, 4
+workers and 8 clients, requests per second:
+
+| Page | pure, `ORUBY_WORKERS=4` | MRI 4.0.10 interpreter | MRI with YJIT |
+|---|---|---|---|
+| room, from the app's page cache | 5650 | 3560 | 5050 |
+| profile, rendered | 730 | 720 | 1090 |
+
+Workers take requests from one Go HTTP server, so the shorter the Ruby part
+of a request, the more pure gains from cores. Full renders scale as MRI's do.
+
+## Simple routes
+
+With `fastpath: simple_routes: true` in `oruby.yml`, Go answers the routes of
+a Rails app that Rails itself answers, always the same way: the health check
+(`rails/health#show`) and redirects to a fixed address. They then need no
+interpreter: 70,000 requests per second for `/up` with one worker, instead of
+2,300.
+
+- The server finds the routes in the app's route set when it starts. A route
+  that an earlier one may take, one with a constraint, a block or a
+  parameter, and a health check with callbacks of the app are left out.
+- All middleware must be Rails' own. Name middleware of the app or of gems
+  that has no part in these answers in `simple_routes_ignore: [Name, ...]`.
+  Middleware that counts, blocks or authenticates requests must not be there.
+- Rails would log a redirect, so redirects count only when the log level is
+  above info; the health check also when it is
+  `config.silence_healthcheck_path`.
+- Ruby gives the first two answers to each kind of request (host, scheme,
+  `Accept`), and one every second after that. Go repeats it in between, with
+  its own `X-Request-Id` and `X-Runtime`. When two answers differ, the path
+  is Ruby's until the server restarts. When Ruby hangs, so does the health
+  check.
+- A request with a cookie, a query, a condition or a header the server does
+  not know is Ruby's.
+- `ORUBY_SIMPLE_ROUTES=log` prints the routes found, or why there are none;
+  `off` turns them off.
+
+Routes that run the app's own code, signed in or not, stay in Ruby.
+
 ## Processes
 
 Run one copy of the binary per core you want to use, each on its own port,
@@ -60,38 +100,8 @@ address. The others take requests from its queue and serve them with their
 own app. A request goes to whichever interpreter is free.
 
 `gem/rack` reads `ORUBY_WORKERS` (any value above 1) to switch
-`Server#run` to this attach mode. The program must create the interpreters
-itself: `orubyc` does not generate this yet. For a compiled app, a file next
-to the generated `main.go` can start them before `main` runs:
-
-```go
-func init() {
-	n, _ := strconv.Atoi(os.Getenv("ORUBY_WORKERS"))
-	if n < 2 || (len(os.Args) > 1 && os.Args[1] != "server") {
-		return
-	}
-	shared := oruby.NewSharedRuntime()
-	done := make(chan int, n)
-	for i := 0; i < n; i++ {
-		go func() {
-			mrb := oruby.OpenShared(shared)
-			mrb.DefineGlobalConst("ARGV", mrb.Value(os.Args[1:]))
-			_, err := Run(mrb) // the generated entry: boots the app, ends in Server#run
-			code := 0
-			if err != nil {
-				code, _ = mrb.ReportException(os.Args[0], err)
-			} else {
-				code = mrb.FinishProgram(os.Args[0])
-			}
-			done <- code
-		}()
-	}
-	os.Exit(<-done) // the first interpreter that ends ends the process
-}
-```
-
-Here `oruby` is `github.com/oruby/oruby/pure`. Set `$0` as the generated
-`main` does.
+`Server#run` to this attach mode. The `main.go` that `oruby build
+--target=ibis` generates starts that many interpreters.
 
 Use in-process workers when:
 

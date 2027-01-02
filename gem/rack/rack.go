@@ -313,6 +313,7 @@ type rackServer struct {
 	publicDir     string
 	healthPath    string
 	fastHandler   FastHandler
+	simple        *simpleRoutes
 	listener      net.Listener
 	server        *http.Server
 	mu            sync.Mutex
@@ -466,6 +467,7 @@ func (s *rackServer) listen(blocking bool) error {
 		}
 		s.fastHandler = fh
 	}
+	s.findSimpleRoutes()
 	s.listener = ln
 	s.blocking = blocking
 	s.running = true
@@ -510,6 +512,9 @@ func (s *rackServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if serveStaticOrHealth(w, r, s.healthPath, s.publicDir) {
+		return
+	}
+	if s.simple != nil && s.simple.Serve(w, r) {
 		return
 	}
 	s.serveRubyHTTP(w, r)

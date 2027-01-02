@@ -38,6 +38,12 @@ type FastPathConfig struct {
 	Health       string             `yaml:"health,omitempty"`
 	PublicRoutes []string           `yaml:"public_routes,omitempty"`
 	Auth         AuthFastPathConfig `yaml:"auth,omitempty"`
+	// SimpleRoutes lets Go answer the routes of a Rails application that
+	// Rails itself answers, always the same way: the health check and fixed
+	// redirects. SimpleIgnore names the application's middleware that has no
+	// part in them. Independent of Enabled.
+	SimpleRoutes bool     `yaml:"simple_routes,omitempty"`
+	SimpleIgnore []string `yaml:"simple_routes_ignore,omitempty"`
 }
 
 // AuthFastPathConfig configures authenticated Go read caching in oruby.yml.
@@ -73,7 +79,13 @@ type CompilerConfig struct {
 	// collection. 0 leaves Go's default (100). A higher value spends memory
 	// to collect less often (Ducien at 200: about 4% fewer instructions per
 	// request, +200 MB). GOGC in the program's environment wins.
-	GCPercent       int      `yaml:"gc_percent,omitempty"`
+	GCPercent int `yaml:"gc_percent,omitempty"`
+	// PGO (--pgo=FILE) is a CPU profile of the program under its usual load,
+	// which Go's compiler optimizes for (Campfire: 2 to 4% less CPU time).
+	// "record" builds a program that makes one: run on Linux with
+	// ORUBY_CPU_PROFILE=FILE it writes its first ORUBY_CPU_PROFILE_SECONDS
+	// (60) there. Profiles made on macOS blame the wrong functions.
+	PGO             string   `yaml:"pgo,omitempty"`
 	AOTGemFiles     []string `yaml:"aot_gem_files,omitempty"`
 	IbisProjections string   `yaml:"ibis_projections,omitempty"`
 	IbisEvals       string   `yaml:"ibis_evals,omitempty"`
@@ -618,6 +630,7 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	var overrideOutput, overrideEntry, overrideTarget, overrideRuntime string
 	var overrideDebugFrames bool
 	var overrideGCPercent int
+	var overridePGO string
 	var overrideExtMode, overrideAOTScope, overrideIbisProjections, overrideIbisEvals string
 	var overrideAOTVMFiles []string
 	var overrideGoExts, overrideCExts, overrideRBS, overrideIbisSnapshotMethods, overrideOrbSourceKeep []string
@@ -721,6 +734,13 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 			overrideAOTScope = strings.TrimPrefix(a, "--aot-scope=")
 			if overrideAOTScope == "" {
 				return exitFailure("%s build: --aot-scope requires all or app\n", prog)
+			}
+		case strings.HasPrefix(a, "--pgo="):
+			if overridePGO = strings.TrimPrefix(a, "--pgo="); overridePGO == "" {
+				return exitFailure("%s build: --pgo requires a CPU profile or record\n", prog)
+			}
+			if overridePGO != pgoRecord {
+				overridePGO, _ = filepath.Abs(overridePGO)
 			}
 		case strings.HasPrefix(a, "--gc-percent="):
 			n, err := strconv.Atoi(strings.TrimPrefix(a, "--gc-percent="))
@@ -899,6 +919,22 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	}
 	if overrideDebugFrames {
 		cfg.Compiler.IbisDebugFrames = true
+	}
+	if overridePGO != "" {
+		cfg.Compiler.PGO = overridePGO
+	}
+	if cfg.Compiler.PGO != "" {
+		if !isIbis && !strings.EqualFold(cfg.Target, "native") {
+			return exitFailure("%s build: pgo requires target: native or ibis\n", prog)
+		}
+		if cfg.Compiler.PGO != pgoRecord {
+			if !filepath.IsAbs(cfg.Compiler.PGO) {
+				cfg.Compiler.PGO = filepath.Join(projectDir, cfg.Compiler.PGO)
+			}
+			if info, err := os.Stat(cfg.Compiler.PGO); err != nil || info.Size() == 0 {
+				return exitFailure("%s build: pgo: no CPU profile %s\n", prog, cfg.Compiler.PGO)
+			}
+		}
 	}
 	if overrideGCPercent != 0 {
 		cfg.Compiler.GCPercent = overrideGCPercent

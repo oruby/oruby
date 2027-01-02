@@ -31,6 +31,7 @@ Ibis is a **build-time optimizer** for Rails applications built with ORuby. Its 
 
 ### `oruby.yml` (`compiler:`)
 - `ibis_rails: true` — enable Ibis Rails semantic snapshot capture and Go lowering.
+- `pgo: cpu.pprof` (or `--pgo=cpu.pprof`; `target: native` and `ibis`) — lets Go's compiler optimize for a CPU profile of the program (Campfire: 2-4% less time). `pgo: record` builds a program that makes the profile: run it under its usual load with `ORUBY_CPU_PROFILE=cpu.pprof`, and it writes its first `ORUBY_CPU_PROFILE_SECONDS` (60) there. Record on Linux; macOS profiles blame the wrong functions.
 - `gc_percent: 200` (or `--gc-percent=200`; `target: native` and `ibis`) — the program's default `GOGC`: collect garbage less often in exchange for memory (Ducien at 200: about 4% fewer instructions per request, +200 MB). Unset keeps Go's 100; a `GOGC` environment variable at run time wins.
 - `ibis_middleware_ignore: [...]` — Rack middleware class names to allow through without disabling native lowering.
 - `ibis_fallback_prefixes: [...]` — URL path prefixes (e.g. `/auth`, `/admin`) always routed to Ruby.
