@@ -330,6 +330,15 @@ func init() {
 				fnN:     (*MrbState).pluckCallGo,
 				fnSplat: (*MrbState).pluckCallGo,
 			}},
+		{name: "actionpack: signed and encrypted cookie jars' []", parity: "TestCookieJarParity", methods: []string{"[]"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.cookiePickable(s.cls, s.owner) },
+			idiomCalls: idiomCalls{fn1: (*MrbState).cookieRead}},
+		{name: "actionpack: signed and encrypted cookie jars' []=", parity: "TestCookieJarParity", methods: []string{"[]="},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.cookiePickable(s.cls, s.owner) },
+			idiomCalls: idiomCalls{fn2: (*MrbState).cookieWrite}},
+		{name: "rack: Utils.parse_cookies_header", parity: "TestCookieJarParity", methods: []string{"parse_cookies_header"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.cookieHeaderPickable(s.owner) },
+			idiomCalls: idiomCalls{fn1: (*MrbState).cookieHeader}},
 	}
 	if len(callSiteIdioms) >= idiomCaptured {
 		panic("too many call-site idioms")
@@ -626,6 +635,8 @@ func IdiomStats() string {
 	}
 	fmt.Fprintf(&b, "Repeated plucks: %d by Go, %d shapes learned, %d not in the query cache; %d shapes differed\n",
 		pluckCounts.hits.Load(), pluckCounts.learned.Load(), pluckCounts.missed.Load(), pluckCounts.differ.Load())
+	fmt.Fprintf(&b, "Cookies by Go: %d, %d read and %d written; %d by Ruby\n",
+		cookieCounts.reads.Load()+cookieCounts.writes.Load(), cookieCounts.reads.Load(), cookieCounts.writes.Load(), cookieCounts.ruby.Load())
 	fmt.Fprintf(&b, "Query results: %d with known columns, %d with new ones\n", resCounts.hits.Load(), resCounts.made.Load())
 	resStops.Range(func(k, n any) bool {
 		fmt.Fprintf(&b, "  to Ruby, %s: %d\n", k, n.(*atomic.Uint64).Load())

@@ -212,9 +212,25 @@ and column types again.
   version with `pick` for each message: 12-15% less time on three of four pages.
   A page that repeats no such query gains nothing.
 
+## Signed and encrypted cookies
+
+`cookies.signed[name]`, `cookies.encrypted[name]` and their `[]=` run in Go
+(`pure/cookie_fast.go`). Every request with a session uses them. Rails makes
+an encryptor per request and derives its keys again; Go reads Rails' first
+encryptor of a configuration and keeps its key.
+
+- Done in Go: AES-256-GCM and HMAC (SHA1, SHA256, SHA512), cookies with
+  metadata, the `:json` and `:hybrid` serializers, and plain values.
+- Everything else is Ruby's from the start: a cookie that does not verify
+  (Ruby tries the rotated keys), an expired one, one for another name, other
+  serializers, text with `<`, `>` or `&`, a cookie above 4 KB.
+- `Rack::Utils.parse_cookies_header` is a shortcut of its own.
+- Reading an encrypted cookie takes 1.1 us instead of 13 (MRI's interpreter: 5). On
+  Campfire a signed-in page from its page cache takes 11-12% less time.
+
 ## Rails versions
 
-The shortcuts for SQL, routes, relations, results, repeated queries and translations
+The shortcuts for SQL, routes, relations, results, repeated queries, cookies and translations
 stand in for Rails
 methods, so they are right only while those methods say what they said when
 the shortcut was written. Rails changes them in patch releases too, so the

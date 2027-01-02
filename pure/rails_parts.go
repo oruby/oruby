@@ -53,6 +53,8 @@ type watchedClass struct {
 	c      *RClass
 	serial uint32
 	only   []MrbSym // the methods that matter; nil: all of the class's own
+	// prepended: Rails itself prepends a module to the class
+	prepended bool
 }
 
 // reset forgets the classes; until some are added nothing is unpatched.
@@ -69,6 +71,12 @@ func (g *classGuard) add(classes ...*RClass) {
 // defines others again, as when it deprecates them.
 func (g *classGuard) addMethods(c *RClass, only ...MrbSym) {
 	g.watch = append(g.watch, watchedClass{c: c, serial: c.serial - 1, only: only})
+}
+
+// addPrepended watches a class that Rails itself prepends a module to. Of
+// another module prepended to it, this does not tell.
+func (g *classGuard) addPrepended(c *RClass) {
+	g.watch = append(g.watch, watchedClass{c: c, serial: c.serial - 1, prepended: true})
 }
 
 // changed reports whether a class has changed since look.
@@ -103,6 +111,9 @@ func (g *classGuard) unpatched() bool {
 }
 
 func (w *watchedClass) patched() bool {
+	if w.prepended {
+		return w.c.methodReplaced
+	}
 	if w.only == nil || w.c.flags&classIsPrepended != 0 {
 		return classPatched(w.c)
 	}

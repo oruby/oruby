@@ -7,6 +7,7 @@ import (
 
 // idiomParityTests are the tests catalog entries name as their parity test.
 var idiomParityTests = map[string]func(*testing.T){
+	"TestCookieJarParity":                              TestCookieJarParity,
 	"TestErbFastOutputBuffer":                          TestErbFastOutputBuffer,
 	"TestStrBlankAndConcurrentMapFast":                 TestStrBlankAndConcurrentMapFast,
 	"TestRailsRequestHeadersAndPredicatesFast":         TestRailsRequestHeadersAndPredicatesFast,

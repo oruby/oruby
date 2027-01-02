@@ -1508,4 +1508,303 @@ var known = map[string]map[string]Variant{
 	"action_dispatch/http/url.rb#PROTOCOL_REGEXP": {
 		"098b37f280e7": 0, // 8.1.0-8.2.0.alpha
 	},
+	"action_dispatch/middleware/cookies.rb#cookie_jar": {
+		"1c8f947dda27": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#key_generator": {
+		"061b8f3cfcb0": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#signed_cookie_salt": {
+		"77f33a7262f6": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#authenticated_encrypted_cookie_salt": {
+		"7b8a1573476f": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#use_authenticated_cookie_encryption": {
+		"a2b0553365ec": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#encrypted_cookie_cipher": {
+		"2522e96bcefb": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#signed_cookie_digest": {
+		"622f4cf1be00": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#cookies_serializer": {
+		"2ff6b15553f9": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#use_cookies_with_metadata": {
+		"5ff5332db07b": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#GENERATOR_KEY": {
+		"3ef703f5435d": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#SIGNED_COOKIE_SALT": {
+		"805ebc360a3b": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#AUTHENTICATED_ENCRYPTED_COOKIE_SALT": {
+		"5d901fb47c4b": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#USE_AUTHENTICATED_COOKIE_ENCRYPTION": {
+		"050aa186ebbd": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#ENCRYPTED_COOKIE_CIPHER": {
+		"f2daf06ebb1c": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#SIGNED_COOKIE_DIGEST": {
+		"986fcfbb3ef7": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#COOKIES_SERIALIZER": {
+		"774f2d87290b": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#USE_COOKIES_WITH_METADATA": {
+		"33c703d0cc1b": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#MAX_COOKIE_SIZE": {
+		"5f50aa7744d1": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#SERIALIZER": {
+		"88940392680d": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#initialize": {
+		"dd7e3a51a2b5": 0, // 8.1.0-8.1.4
+		"9b45bbe3e6ce": 0, // 8.1.4.1-8.1.4.1
+		"3d622a790f87": 0, // 8.2.0.alpha-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#[]": {
+		"e8d9ebe30912": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#[]=": {
+		"c7ea03027603": 0, // 8.1.0-8.1.4
+		"24db3f358fbe": 0, // 8.1.4.1-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#parse": {
+		"52b3657c7bac": 0, // 8.1.0-8.1.4
+		"802101997b4e": 0, // 8.1.4.1-8.1.4.1
+		"c6530f2141a3": 0, // 8.2.0.alpha-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#commit": {
+		"b0c9c93e8e06": 0, // 8.1.0-8.1.4.1
+		"f6dd38316c78": 0, // 8.2.0.alpha-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#verifier": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"0864ece51a0b": 0, // 8.2.0.alpha-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#encryptor": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"f8f23125c806": 0, // 8.2.0.alpha-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#serializer": {
+		"7c91bd29fad7": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#reserialize?": {
+		"e151696a9dba": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#check_for_overflow!": {
+		"276a84f67601": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#cookie_metadata": {
+		"15c0360052f3": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_dispatch/middleware/cookies.rb#expiry_options": {
+		"04af5910a5e7": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#AUTH_TAG_LENGTH": {
+		"b196e5cb18ff": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#SEPARATOR": {
+		"0747882d3791": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#initialize": {
+		"d27c20e7d2af": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#encrypt_and_sign": {
+		"91ff34cbe044": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#decrypt_and_verify": {
+		"5db5545cbe9c": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#create_message": {
+		"7396f3c1c607": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#read_message": {
+		"d0a4cfb1b52a": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#encrypt": {
+		"455dd4275080": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#decrypt": {
+		"65aa73fef41e": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#length_after_encode": {
+		"5f29e0fbb89e": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#length_of_encoded_iv": {
+		"979ad5a96a7c": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#length_of_encoded_auth_tag": {
+		"1cc2d2c272b9": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#join_parts": {
+		"4a76f998d133": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#extract_part": {
+		"9fdeb697c53e": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_encryptor.rb#extract_parts": {
+		"3a147419b4c1": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#SEPARATOR": {
+		"0747882d3791": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#initialize": {
+		"ca5b0bded49e": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#verified": {
+		"160cec56c26d": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#generate": {
+		"6b0992558c6a": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#create_message": {
+		"6c5c9e86bbcd": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#read_message": {
+		"33221dc4728f": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#decode": {
+		"c45e1d96262f": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#sign_encoded": {
+		"52e096fb64a1": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#extract_encoded": {
+		"5c6aa992358b": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#generate_digest": {
+		"21ba064b2bf2": 0, // 8.1.0-8.1.4.1
+		"1618649c2f8f": 0, // 8.2.0.alpha-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#digest_length_in_hex": {
+		"d8175a530980": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#separator_at?": {
+		"8198809545e6": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#separator_index_for": {
+		"b2bb41296d93": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/message_verifier.rb#digest_matches_data?": {
+		"f68ed61d78cd": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/codec.rb#initialize": {
+		"b3c1c2aa0f66": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/codec.rb#encode": {
+		"8f0e9cc8ec74": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/codec.rb#decode": {
+		"78210e5a1748": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/codec.rb#serialize": {
+		"64c6cae386d7": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/codec.rb#deserialize": {
+		"1329e17176c1": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/codec.rb#use_message_serializer_for_metadata?": {
+		"9d8cd0112f6e": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/metadata.rb#serialize_with_metadata": {
+		"f7661a7f173e": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/metadata.rb#deserialize_with_metadata": {
+		"cba546a1097f": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/metadata.rb#use_message_serializer_for_metadata?": {
+		"ed8db5fff664": 0, // 8.1.0-8.1.4.1
+		"654feff07b32": 0, // 8.2.0.alpha-8.2.0.alpha
+	},
+	"active_support/messages/metadata.rb#wrap_in_metadata_legacy_envelope": {
+		"72d5ba0cacc8": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/metadata.rb#extract_from_metadata_envelope": {
+		"c0cb41e9a4e4": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/metadata.rb#dual_serialized_metadata_envelope_json?": {
+		"9a90afcef55a": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/metadata.rb#pick_expiry": {
+		"2276a7c04189": 0, // 8.1.0-8.1.4.1
+		"8ff54c929dbf": 0, // 8.2.0.alpha-8.2.0.alpha
+	},
+	"active_support/messages/metadata.rb#parse_expiry": {
+		"9317b1082497": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/metadata.rb#serialize_to_json": {
+		"3262b856e04d": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/metadata.rb#deserialize_from_json": {
+		"b79a4dc1b894": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/metadata.rb#serialize_to_json_safe_string": {
+		"6c20bfc157c0": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/metadata.rb#deserialize_from_json_safe_string": {
+		"dece5cb3e183": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/rotator.rb#initialize": {
+		"b6ed1d72506f": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/rotator.rb#read_message": {
+		"5f5a6307ee18": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/serializer_with_fallback.rb#load": {
+		"beecc5c025ce": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/serializer_with_fallback.rb#detect_format": {
+		"06e60bcdb518": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/serializer_with_fallback.rb#fallback?": {
+		"a8ee0bd7b2b2": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/serializer_with_fallback.rb#dump": {
+		"ed68b0975ec1": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/serializer_with_fallback.rb#_load": {
+		"889e5e8c060b": 0, // 8.1.0-8.1.3.1
+		"a66224d15014": 0, // 8.1.4-8.2.0.alpha
+	},
+	"active_support/messages/serializer_with_fallback.rb#JSON_START_WITH": {
+		"1eb0a0338a03": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/messages/serializer_with_fallback.rb#dumped?": {
+		"3ba078e18988": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/json/decoding.rb#decode": {
+		"adff5c6aa413": 0, // 8.1.0-8.1.3.1
+		"bb40ecc49d77": 0, // 8.1.4-8.1.4.1
+		"cf4f4027a105": 0, // 8.2.0.alpha-8.2.0.alpha
+	},
+	"active_support/json/encoding.rb#encode": {
+		"7928b3df0a50": 0, // 8.1.0-8.1.4.1
+		"6a983e220a2b": 0, // 8.2.0.alpha-8.2.0.alpha
+	},
+	"active_support/json/encoding.rb#ESCAPED_CHARS": {
+		"b08431e8b679": 0, // 8.1.0-8.1.4.1
+		"4d6667f9f290": 0, // 8.2.0.alpha-8.2.0.alpha
+	},
+	"active_support/json/encoding.rb#initialize": {
+		"a84ed559591a": 0, // 8.1.0-8.1.4.1
+		"ff96abc16bda": 0, // 8.2.0.alpha-8.2.0.alpha
+	},
+	"active_support/json/encoding.rb#jsonify": {
+		"866c4443b1e0": 0, // 8.1.0-8.2.0.alpha
+	},
+	"rack/utils.rb#parse_cookies_header": {
+		"bf60fe248804": 0, // 3.0.0-3.2.9
+	},
+	"rack/utils.rb#unescape": {
+		"bb948c738d6f": 0, // 3.0.0-3.2.9
+	},
 }
