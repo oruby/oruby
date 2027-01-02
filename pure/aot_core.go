@@ -1060,6 +1060,7 @@ func (mrb *MrbState) aotCVSet(c *RClass, k MrbSym, v Value) {
 	for x := c; x != nil; x = x.super {
 		if _, ok := x.iv.get(k); ok {
 			x.iv.set(mrb, k, v)
+			mrb.wb(&x.RBasic, v)
 			return
 		}
 	}

@@ -416,6 +416,7 @@ func (mrb *MrbState) initModuleAndClass() {
 		for x := self.class(); x != nil; x = x.super {
 			if _, ok := x.iv.get(k); ok {
 				x.iv.set(mrb, k, a[1])
+				mrb.wb(&x.RBasic, a[1])
 				return a[1]
 			}
 		}
