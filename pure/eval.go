@@ -479,6 +479,9 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 			}
 		}
 		p := mrb.procAlloc(ir)
+		if targetClass == nil {
+			mrb.defTargetFor(ci)
+		}
 		p.upper, p.env, p.tc = ci.proc, mrb.ciEnv(ci), ci.tc
 		if ci.proc != nil {
 			escapeProc(ci.proc)
@@ -691,6 +694,7 @@ func (mrb *MrbState) captureBinding(self Value) *bindingData {
 		if ci.proc == nil || ci.proc.irep == nil {
 			continue
 		}
+		mrb.defTargetFor(ci)
 		var scopes [][]string
 		for p := ci.proc; p != nil && p.irep != nil; p = p.upper {
 			if p.irep.Nlocals < 1 {

@@ -8,7 +8,7 @@ func TestCloneSkipsEmptySingleton(t *testing.T) {
 	bin := compile(t, `
 class Rel; end
 $r = Rel.new
-$r.instance_exec { }
+$r.singleton_class
 $c = $r.clone
 $s = Rel.new
 $s.instance_exec { def x = 1 }
@@ -21,7 +21,7 @@ $d = $s.clone
 	}
 	cls := func(name string) *RClass { return mrb.basicClass(mrb.GVGet(mrb.Intern(name)).basic()) }
 	if c := cls("$r"); c.tt != MrbTTSClass {
-		t.Fatalf("instance_exec made no singleton class (%v): test premise gone", c.tt)
+		t.Fatalf("singleton_class made no singleton class (%v): test premise gone", c.tt)
 	}
 	if c := cls("$c"); c.tt == MrbTTSClass {
 		t.Errorf("clone copied an empty singleton class")

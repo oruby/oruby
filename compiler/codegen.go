@@ -2950,7 +2950,7 @@ func (g *CodeGen) emitUnitCode(out *bytes.Buffer, unit *IRepUnit) error {
 		out.WriteString(fmt.Sprintf("var %s_src = oruby.AotSourceMeta(%q, %q)\n\n", fn, e.file, srcLabel))
 	}
 	if g.pure() && (inf.kind == kindBlock || inf.kind == kindLambda) {
-		out.WriteString(fmt.Sprintf("var %s_sig = %s\n\n", fn, withCapture(signatureLiteral(unit, inf.kind == kindLambda), unit)))
+		out.WriteString(fmt.Sprintf("var %s_sig = %s\n\n", fn, withNoDef(withCapture(signatureLiteral(unit, inf.kind == kindLambda), unit), unit)))
 	}
 	out.WriteString(fmt.Sprintf("// %s implements compiled irep %d (%s)\n", fn, unit.Index, kindName(inf.kind)))
 	if e.fixed >= 0 {
@@ -5871,6 +5871,38 @@ func withCapture(sig string, u *IRepUnit) string {
 		return sig
 	}
 	return fmt.Sprintf("%s, Capture: %d}", strings.TrimSuffix(sig, "}"), ops[0].B+1)
+}
+
+// withNoDef adds to signature sig of block u that nothing in it depends on
+// where a def goes, so that the pure runtime's instance_exec need not make a
+// singleton class for it (irepNoDefs there).
+func withNoDef(sig string, u *IRepUnit) string {
+	if !unitNoDefs(u) {
+		return sig
+	}
+	return strings.TrimSuffix(sig, "}") + ", NoDef: true}"
+}
+
+func unitNoDefs(u *IRepUnit) bool {
+	for _, ins := range u.Instructions {
+		switch ins.Op {
+		case OpDEF, OpTDEF, OpSDEF, OpTCLASS, OpSCLASS, OpCLASS, OpMODULE, OpEXEC, OpALIAS, OpUNDEF, OpSUPER, OpARGARY:
+			return false
+		}
+	}
+	for _, s := range u.Syms {
+		switch s {
+		case "eval", "instance_eval", "class_eval", "module_eval", "binding", "local_variable_get", "local_variable_set",
+			"local_variables", "__defined_super?":
+			return false
+		}
+	}
+	for _, c := range u.Children {
+		if !unitNoDefs(c) {
+			return false
+		}
+	}
+	return true
 }
 
 // withTrivialBody adds u's trivialBody shape to signature literal sig.

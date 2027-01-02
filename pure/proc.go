@@ -27,6 +27,10 @@ const (
 	procNesting = 1 << 23
 	// procShareSvar: a method that uses its caller's $~ (__share_svar)
 	procShareSvar = 1 << 24
+	// procNoDef: a block instance_exec or instance_eval runs that defines no
+	// methods, so that its object got no singleton class for them (noDefs);
+	// a String it evals may (defTargetFor)
+	procNoDef = 1 << 25
 	// procInPE marks an RProc embedded in a procEnv (recycled with its REnv
 	// as a pair into freePE rather than freeProcs).
 	procInPE = 1 << 21
@@ -552,6 +556,88 @@ func (mrb *MrbState) CallProcUnder(p *RProc, self Value, tc *RClass, args []Valu
 // CallProcUnderKw is CallProcUnder with keyword arguments kw (a Hash, or
 // nil for none), as instance_exec(*args, **kw) passes them.
 func (mrb *MrbState) CallProcUnderKw(p *RProc, self Value, tc *RClass, args []Value, kw Value) (Value, error) {
+	return mrb.callProcUnder(p, self, tc, args, kw, false)
+}
+
+// callProcOn is CallProcUnderKw for class_exec (inClass: what the block
+// defines goes to self) and instance_exec, where it goes to self's singleton
+// class. That class is made only for a block that can define something, as MRI does:
+// with it self has a class of its own, which no call site has seen. (Rails
+// runs its callbacks, scopes and direct routes this way, on the controller,
+// the view and the records.)
+func (mrb *MrbState) callProcOn(p *RProc, self Value, inClass bool, args []Value, kw Value) (Value, error) {
+	if tc := self.Class(); inClass && tc != nil {
+		return mrb.callProcUnder(p, self, tc, args, kw, false)
+	}
+	if self.basic() != nil && p.noDefs(mrb) {
+		return mrb.callProcUnder(p, self, mrb.ClassOf(self), args, kw, true)
+	}
+	tc, _ := mrb.SingletonClass(self) // nil: self can have none
+	return mrb.callProcUnder(p, self, tc, args, kw, false)
+}
+
+// noDefs reports whether block p and the blocks in it have nothing that
+// depends on where a def goes.
+func (p *RProc) noDefs(mrb *MrbState) bool {
+	if p.irep == nil {
+		return p.aot == nil || p.aot.sig != nil && p.aot.sig.NoDef
+	}
+	cd := p.irep.decoded(mrb)
+	if cd.noDefs == 0 {
+		cd.noDefs = -1
+		if irepNoDefs(p.irep, mrb.Name) {
+			cd.noDefs = 1
+		}
+	}
+	return cd.noDefs > 0
+}
+
+func irepNoDefs(ir *Irep, name func(MrbSym) string) bool {
+	ins, ok := rawInsns(ir)
+	if !ok {
+		return false
+	}
+	for _, in := range ins {
+		switch in.Op {
+		case OpDEF, OpTDEF, OpSDEF, OpTCLASS, OpSCLASS, OpCLASS, OpMODULE, OpEXEC, OpALIAS, OpUNDEF, OpSUPER, OpARGARY:
+			return false
+		}
+	}
+	for _, s := range ir.Syms {
+		if n := name(s); evalLikeName(n) || n == "__defined_super?" {
+			return false
+		}
+	}
+	for _, r := range ir.Reps {
+		if !irepNoDefs(r, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// defTargetFor gives the block around frame ci the singleton class that it
+// was run without, before code is evaluated in it.
+func (mrb *MrbState) defTargetFor(ci *CallInfo) {
+	for p := ci.proc; p != nil; p = p.upper {
+		if p.flags&procNoDef != 0 {
+			if sc, err := mrb.SingletonClass(mrb.c.stack[ci.base]); err == nil {
+				if ci.tc == p.tc {
+					ci.tc = sc
+				}
+				p.tc = sc
+				p.flags &^= procNoDef
+				mrb.wb(&p.RBasic, sc.val)
+			}
+			return
+		}
+		if p.isScope() {
+			return
+		}
+	}
+}
+
+func (mrb *MrbState) callProcUnder(p *RProc, self Value, tc *RClass, args []Value, kw Value, noDef bool) (Value, error) {
 	if p.irep == nil && p.aot == nil {
 		return mrb.CallProcKw(p, self, args, kw, nil)
 	}
@@ -564,6 +650,9 @@ func (mrb *MrbState) CallProcUnderKw(p *RProc, self Value, tc *RClass, args []Va
 		q.flags |= procEvalTarget
 	}
 	q.tc = tc
+	if noDef {
+		q.flags |= procNoDef
+	}
 	var sc *AotScope
 	if q.aot != nil && tc != nil && self.Class() == tc {
 		// class_eval, Class.new & co. of a compiled block: a body of tc, with

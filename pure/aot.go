@@ -144,6 +144,9 @@ type AotSig struct {
 	// Capture is 1 + the outer frame's register the block's whole body reads
 	// (`{ value }`), 0 for any other body (aotEntry.pickCaptured)
 	Capture int
+	// NoDef: a block in which nothing depends on where a def goes
+	// (RProc.noDefs); false when that is not known
+	NoDef bool
 }
 
 // Trivial method bodies (AotSig.Body), as irepReturnsConstBool,

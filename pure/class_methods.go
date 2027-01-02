@@ -684,10 +684,10 @@ func (mrb *MrbState) initModuleAndClass() {
 		}
 		return self
 	}, ArgsAny())
-	mrb.DefineMethodV(mc, "class_eval", objInstanceEval, ArgsAny())
-	mrb.DefineMethodV(mc, "module_eval", objInstanceEval, ArgsAny())
-	mrb.DefineMethodV(mc, "class_exec", objInstanceExec, ArgsAny())
-	mrb.DefineMethodV(mc, "module_exec", objInstanceExec, ArgsAny())
+	mrb.DefineMethodV(mc, "class_eval", modEval, ArgsAny())
+	mrb.DefineMethodV(mc, "module_eval", modEval, ArgsAny())
+	mrb.DefineMethodV(mc, "class_exec", modExec, ArgsAny())
+	mrb.DefineMethodV(mc, "module_exec", modExec, ArgsAny())
 
 	// Class
 	cc := mrb.classClass

@@ -41,6 +41,8 @@ type code struct {
 	// blkParam: whether the irep's &blk parameter keeps its block lazy
 	// (blockParamSafe): 0 not known yet, 1 yes, -1 no
 	blkParam int8
+	// noDefs: the same for RProc.noDefs
+	noDefs int8
 }
 
 // fstrCache is an opFString site's frozen literal, valid while String's

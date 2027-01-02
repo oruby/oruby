@@ -474,20 +474,23 @@ func objSendVisArgs(mrb *MrbState, self Value, public bool, args []Value, kw Val
 	return v
 }
 
-// objInstanceEval runs the block or string with self as receiver and, for a
-// class, as the definee (instance_eval / class_eval / module_eval).
-func objInstanceEval(mrb *MrbState, self Value) Value {
-	tc := self.Class()
-	if tc == nil {
-		if sc, err := mrb.SingletonClass(self); err == nil {
-			tc = sc
-		}
-	}
+// objInstanceEval runs the block or string with self as receiver and, as the
+// definee, self's singleton class.
+func objInstanceEval(mrb *MrbState, self Value) Value { return objEval(mrb, self, false) }
+
+// modEval is class_eval and module_eval: the definee is the class.
+func modEval(mrb *MrbState, self Value) Value { return objEval(mrb, self, true) }
+
+func objInstanceExec(mrb *MrbState, self Value) Value { return objExec(mrb, self, false) }
+
+func modExec(mrb *MrbState, self Value) Value { return objExec(mrb, self, true) }
+
+func objEval(mrb *MrbState, self Value, inClass bool) Value {
 	blk := mrb.GetArgsBlock()
 	if blk.Type() == MrbTTProc {
 		mark := len(mrb.argScratch)
 		mrb.argScratch = append(mrb.argScratch, self)
-		v, err := mrb.CallProcUnder(blk.proc(), self, tc, mrb.argScratch[mark:])
+		v, err := mrb.callProcOn(blk.proc(), self, inClass, mrb.argScratch[mark:], nilValue)
 		mrb.argScratch = mrb.argScratch[:mark]
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -501,6 +504,10 @@ func objInstanceEval(mrb *MrbState, self Value) Value {
 	src, filename, line, err := parseEvalArgs(mrb, args)
 	if err != nil {
 		return mrb.RaiseError(err)
+	}
+	tc := self.Class()
+	if !inClass || tc == nil {
+		tc, _ = mrb.SingletonClass(self) // nil: self can have none
 	}
 	var upper *RProc
 	for i := mrb.c.ci; i >= 0; i-- {
@@ -518,19 +525,13 @@ func objInstanceEval(mrb *MrbState, self Value) Value {
 	return v
 }
 
-func objInstanceExec(mrb *MrbState, self Value) Value {
+func objExec(mrb *MrbState, self Value, inClass bool) Value {
 	blk := mrb.GetArgsBlock()
 	if blk.Type() != MrbTTProc {
 		return mrb.Raise(mrb.localJumpError, "no block given")
 	}
-	tc := self.Class()
-	if tc == nil {
-		if sc, err := mrb.SingletonClass(self); err == nil {
-			tc = sc
-		}
-	}
 	// keywords stay keywords (Capybara's selector blocks take href: & co.)
-	v, err := mrb.CallProcUnderKw(blk.proc(), self, tc, mrb.positionalArgs(), mrb.GetArgsKw())
+	v, err := mrb.callProcOn(blk.proc(), self, inClass, mrb.positionalArgs(), mrb.GetArgsKw())
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -743,10 +744,9 @@ func objDup(mrb *MrbState, self Value) Value {
 // emptySingleton reports whether sc, a singleton class of an instance of
 // origClass, holds nothing a clone could see: no methods, no extended
 // modules, no constants or class variables, no singleton of its own. pure
-// makes one where MRI would not (instance_exec's def target), so clone
-// leaves it behind as MRI has none to copy; the clone's own singleton class
-// is made when something needs it. (ActiveRecord's default_scope runs in
-// instance_exec on a relation, and every spawn clones it.)
+// makes one where MRI would not (instance_eval of a String, a block that may
+// define methods: callProcOn), so clone leaves it behind as MRI has none to
+// copy; the clone's own singleton class is made when something needs it.
 func emptySingleton(mrb *MrbState, sc, origClass *RClass) bool {
 	if sc.super != origClass || (sc.mt != nil && sc.mt.len() != 0) || (sc.iv != nil && sc.iv.len() != 0) || sc.frozen {
 		return false
