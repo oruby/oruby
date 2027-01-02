@@ -55,14 +55,20 @@ func (mrb *MrbState) makeSysStackError() *RClass {
 type RubyError struct {
 	mrb   *MrbState
 	exc   *RBasic
-	token *byte
+	token *errToken
 }
+
+// errToken lives as long as the last RubyError of a state: the tables its
+// exceptions are in go with it (closeHeap). It has a pointer because Go packs
+// small objects without one into a block with others, which would then keep
+// it, and a closed state, in use.
+type errToken struct{ _ *byte }
 
 func (mrb *MrbState) rubyError(exc *RBasic) *RubyError {
 	if mrb != nil && mrb.errToken == nil {
-		mrb.errToken = new(byte)
+		mrb.errToken = new(errToken)
 	}
-	var tok *byte
+	var tok *errToken
 	if mrb != nil {
 		tok = mrb.errToken
 	}

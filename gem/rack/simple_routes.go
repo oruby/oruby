@@ -254,8 +254,9 @@ func (rec *simpleRecorder) take(r *http.Request) *simpleAnswer {
 }
 
 // findSimpleRoutes asks the application for its simple routes. Having none is
-// no error: ORUBY_SIMPLE_ROUTES=log tells why.
-func (s *rackServer) findSimpleRoutes() {
+// no error: ORUBY_SIMPLE_ROUTES=log tells why. The server that listens, to,
+// answers them (s itself, or the front of its workers).
+func (s *rackServer) findSimpleRoutes(to *rackServer) {
 	simpleMu.RLock()
 	on, ignored := simpleOn, simpleIgnored
 	simpleMu.RUnlock()
@@ -283,6 +284,6 @@ func (s *rackServer) findSimpleRoutes() {
 		fmt.Fprintf(os.Stderr, "simple routes: %s %s\n", paths, why)
 	}
 	if paths != "" {
-		s.simple = newSimpleRoutes(strings.Split(paths, " "), rackServerFallback{s: s})
+		to.simple = newSimpleRoutes(strings.Split(paths, " "), rackServerFallback{s: to})
 	}
 }

@@ -67,6 +67,7 @@ type rackResponse struct {
 }
 
 type rackRequest struct {
+	taken     *atomic.Bool // by the server's loop, or given up when it stops
 	w         http.ResponseWriter
 	r         *http.Request
 	body      []byte
@@ -88,7 +89,7 @@ func (f rackServerFallback) Exec(ctx context.Context, fn func(*rt.MrbState) erro
 }
 
 func (s *rackServer) execRuby(ctx context.Context, fn func(*rt.MrbState) error) error {
-	if s == nil || s.mrb == nil {
+	if s == nil || s.mrb == nil && !s.blocking {
 		return errors.New("rack: server has no MrbState")
 	}
 	if fn == nil {
@@ -310,6 +311,7 @@ type rackServer struct {
 	keys          *rackEnvKeys
 	host          string
 	port          int
+	addr          string // of a front: its key in workersBy
 	publicDir     string
 	healthPath    string
 	fastHandler   FastHandler
@@ -320,6 +322,7 @@ type rackServer struct {
 	running       bool
 	blocking      bool
 	joinedWorkers int
+	front         *rackServer // with in-process workers: what listens for them
 	reqCh         chan rackRequest
 	stopCh        chan struct{}
 	stopOnce      sync.Once
@@ -467,7 +470,9 @@ func (s *rackServer) listen(blocking bool) error {
 		}
 		s.fastHandler = fh
 	}
-	s.findSimpleRoutes()
+	if s.mrb != nil {
+		s.findSimpleRoutes(s)
+	}
 	s.listener = ln
 	s.blocking = blocking
 	s.running = true
@@ -546,7 +551,7 @@ func (s *rackServer) serveRubyHTTP(w http.ResponseWriter, r *http.Request) {
 		// main thread's loop (srvRunBlocking), which waits for the
 		// interpreter its turn: run here, it would run on whichever
 		// thread's context is current
-		req := rackRequest{w: w, r: r, body: body, respCh: make(chan rackResponse, 1)}
+		req := rackRequest{w: w, r: r, body: body, respCh: make(chan rackResponse, 1), taken: new(atomic.Bool)}
 		select {
 		case s.reqCh <- req:
 		case <-s.stopCh:
@@ -558,8 +563,15 @@ func (s *rackServer) serveRubyHTTP(w http.ResponseWriter, r *http.Request) {
 		select {
 		case resp = <-req.respCh:
 		case <-s.stopCh:
-			http.Error(w, "Server shutting down", http.StatusServiceUnavailable)
-			return
+			if req.taken.CompareAndSwap(false, true) {
+				http.Error(w, "Server shutting down", http.StatusServiceUnavailable)
+				return
+			}
+			select { // it runs: shutdown waits for it
+			case resp = <-req.respCh:
+			case <-r.Context().Done():
+				return
+			}
 		case <-r.Context().Done():
 			return
 		}
@@ -878,33 +890,14 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	addr := net.JoinHostPort(s.host, strconv.Itoa(s.port))
 	workers := inProcessWorkers()
 	if workers {
-		workersMu.Lock()
-		if p := workersBy[addr]; p != nil {
-			p.joinedWorkers++
-			n, _ := strconv.Atoi(os.Getenv("ORUBY_WORKERS"))
-			last := p.joinedWorkers >= n
-			workersMu.Unlock()
-			if last {
-				if rc, ok := any(mrb).(interface{ ReleaseSharedDecodedCode() }); ok {
-					rc.ReleaseSharedDecodedCode()
-				}
-				runtime.GC()
-				debug.FreeOSMemory()
-				releaseBootPages(mrb)
-			}
-			return s.serveFrom(mrb, self, p)
+		p, err := s.joinWorkers(addr)
+		if err != nil {
+			return mrb.RaiseError(err)
 		}
+		return s.serveFrom(mrb, self, p)
 	}
-	blocking := workers || !directSingleWorkerDispatch
-	err := s.listen(blocking)
-	if workers {
-		if err == nil {
-			s.joinedWorkers = 1
-			workersBy[addr] = s
-		}
-		workersMu.Unlock()
-	}
-	if err != nil {
+	blocking := !directSingleWorkerDispatch
+	if err := s.listen(blocking); err != nil {
 		return mrb.RaiseError(err)
 	}
 	runtime.GC()
@@ -921,49 +914,22 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		serveDone <- s.server.Serve(s.listener)
 	}()
 
-	const (
-		request = iota
-		stopping
-		canceled
-		signaled
-		finished
-	)
+	wait := newLoopWait()
 	for {
-		var event int
-		var req rackRequest
-		var serveErr error
-		mrb.Blocking(func() {
-			select {
-			case req = <-s.reqCh:
-				event = request
-			case <-s.stopCh:
-				event = stopping
-			case <-ctx.Done():
-				event = canceled
-			case <-sigWake:
-				event = signaled
-			case serveErr = <-serveDone:
-				event = finished
-			}
-		})
+		event, req, serveErr := wait.next(mrb, s, ctx, sigWake, serveDone)
 		switch event {
-		case request:
-			if req.execFn != nil {
-				req.execErrCh <- req.execFn(mrb)
-				continue
-			}
-			resp := s.dispatchRuby(req.w, req.r, req.body)
-			req.respCh <- resp
-		case stopping:
+		case loopRequest:
+			s.answer(req)
+		case loopStopping:
 			s.shutdown()
 			return self
-		case canceled:
+		case loopCanceled:
 			s.shutdown()
 			if err := mrb.ContextErr(ctx); err != nil {
 				return mrb.RaiseError(err)
 			}
 			return self
-		case signaled:
+		case loopSignaled:
 			if !blocking {
 				s.mrb.Lock()
 			}
@@ -975,7 +941,7 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 				s.shutdown()
 				return mrb.RaiseError(err)
 			}
-		case finished:
+		case loopFinished:
 			if serveErr != nil && serveErr != http.ErrServerClosed {
 				return mrb.RaiseError(serveErr)
 			}
@@ -1019,9 +985,40 @@ func checkHeldSignals(mrb *rt.MrbState) error {
 	return mrb.CheckSignals()
 }
 
+// answer runs a request the server's loop took. When Go code panics, the
+// client gets its answer before the panic ends the loop.
+func (s *rackServer) answer(req rackRequest) {
+	if req.taken != nil && !req.taken.CompareAndSwap(false, true) {
+		return
+	}
+	sent := false
+	defer func() {
+		if sent {
+			return
+		}
+		err := errors.New("the server failed")
+		if req.execFn != nil {
+			req.execErrCh <- err
+		} else {
+			req.respCh <- rackResponse{err: err}
+		}
+	}()
+	if req.execFn != nil {
+		err := req.execFn(s.mrb)
+		sent = true
+		req.execErrCh <- err
+		return
+	}
+	resp := s.dispatchRuby(req.w, req.r, req.body)
+	sent = true
+	req.respCh <- resp
+}
+
 // In-process workers (ORUBY_WORKERS=n, set by a program that runs n
-// interpreters): the first server of an address listens, the servers of the
-// other interpreters take requests from it, each with its own app.
+// interpreters): the first server of an address makes a front, a server with
+// no interpreter of its own that listens. The servers of all interpreters
+// take requests from it, each with its own app, so the front stays when one
+// of them fails.
 var (
 	workersMu sync.Mutex
 	workersBy = map[string]*rackServer{}
@@ -1032,49 +1029,194 @@ func inProcessWorkers() bool {
 	return n > 1
 }
 
+// joinWorkers gives the front of addr, which the first worker makes.
+func (s *rackServer) joinWorkers(addr string) (*rackServer, error) {
+	n, _ := strconv.Atoi(os.Getenv("ORUBY_WORKERS"))
+	workersMu.Lock()
+	p := workersBy[addr]
+	first := p == nil
+	if first {
+		p = &rackServer{
+			host: s.host, port: s.port, publicDir: s.publicDir, healthPath: s.healthPath,
+			fastHandler: s.fastHandler, reqCh: s.reqCh, stopCh: make(chan struct{}), addr: addr,
+		}
+		s.findSimpleRoutes(p)
+		if err := p.listen(true); err != nil {
+			workersMu.Unlock()
+			return nil, err
+		}
+		workersBy[addr] = p
+	}
+	p.joinedWorkers++
+	last := p.joinedWorkers >= n // true for one started again, too
+	workersMu.Unlock()
+
+	s.mu.Lock()
+	s.front, s.listener, s.running = p, p.listener, true
+	s.mu.Unlock()
+	if last {
+		if rc, ok := any(s.mrb).(interface{ ReleaseSharedDecodedCode() }); ok {
+			rc.ReleaseSharedDecodedCode()
+		}
+	}
+	if first || last {
+		runtime.GC()
+		debug.FreeOSMemory()
+		releaseBootPages(s.mrb)
+	}
+	w, _ := any(s.mrb).(interface {
+		WorkerServing()
+		WorkerGroupStop(func()) bool
+	})
+	if first {
+		if w != nil {
+			w.WorkerGroupStop(p.shutdown)
+		}
+		go func() {
+			if err := p.server.Serve(p.listener); err != nil && err != http.ErrServerClosed {
+				fmt.Fprintf(os.Stderr, "rack: %v\n", err)
+			}
+			p.shutdown()
+		}()
+	}
+	if w != nil {
+		w.WorkerServing()
+	}
+	return p, nil
+}
+
 // serveFrom serves the requests p listens for with s's app until p stops.
 func (s *rackServer) serveFrom(mrb *rt.MrbState, self rt.Value, p *rackServer) rt.MrbValue {
 	ctx := mrb.GoContext()
 	sigWake := mrb.SignalWake()
 	holdSignals(mrb)
 	defer releaseSignals(mrb)
+	wait := newLoopWait()
 	for {
-		var req rackRequest
-		var stop, canceled, signaled bool
-		mrb.Blocking(func() {
-			select {
-			case req = <-p.reqCh:
-			case <-p.stopCh:
-				stop = true
-			case <-ctx.Done():
-				canceled = true
-			case <-sigWake:
-				signaled = true
-			}
-		})
-		switch {
-		case stop:
+		event, req, _ := wait.next(mrb, p, ctx, sigWake, nil)
+		switch event {
+		case loopRequest:
+			s.answer(req)
+		case loopStopping:
 			return self
-		case canceled:
+		case loopCanceled:
 			if err := mrb.ContextErr(ctx); err != nil {
 				return mrb.RaiseError(err)
 			}
 			return self
-		case signaled:
+		case loopSignaled:
 			if err := checkHeldSignals(mrb); err != nil {
+				p.shutdown()
 				return mrb.RaiseError(err)
 			}
-		default:
-			if req.execFn != nil {
-				req.execErrCh <- req.execFn(s.mrb)
-				continue
-			}
-			req.respCh <- s.dispatchRuby(req.w, req.r, req.body)
 		}
 	}
 }
 
+// What a server's loop waits for.
+const (
+	loopRequest = iota
+	loopStopping
+	loopCanceled
+	loopSignaled
+	loopFinished
+)
+
+// loopWait is the wait of a server's loop. An exception raised into the
+// thread (Thread#raise, Timeout) ends the wait with a panic, while the Go
+// side of it may still run or have taken a request: that one goes back to the
+// queue, for another worker or for the answer that the server stopped.
+type loopWait struct {
+	mu   sync.Mutex
+	left bool          // the loop ended
+	gone chan struct{} // closed with it
+	has  bool          // req is taken and not yet the loop's
+	req  rackRequest
+}
+
+func newLoopWait() *loopWait { return &loopWait{gone: make(chan struct{})} }
+
+// next waits for what happens to from, the server that listens.
+func (w *loopWait) next(mrb *rt.MrbState, from *rackServer, ctx context.Context, sigWake <-chan struct{}, serveDone <-chan error) (event int, req rackRequest, serveErr error) {
+	returned := false
+	defer func() {
+		if !returned {
+			w.leave(from)
+		}
+	}()
+	var ev int
+	var evErr error
+	mrb.Blocking(func() { ev, evErr = w.take(from, ctx, sigWake, serveDone) })
+	returned = true
+	if w.has {
+		req = w.req
+		w.req, w.has = rackRequest{}, false
+	}
+	return ev, req, evErr
+}
+
+// take is the Go side of the wait.
+func (w *loopWait) take(from *rackServer, ctx context.Context, sigWake <-chan struct{}, serveDone <-chan error) (event int, serveErr error) {
+	select {
+	case r := <-from.reqCh:
+		w.mu.Lock()
+		left := w.left
+		if !left {
+			w.req, w.has = r, true
+		}
+		w.mu.Unlock()
+		if left {
+			from.giveBack(r)
+		}
+		return loopRequest, nil
+	case <-from.stopCh:
+		return loopStopping, nil
+	case <-ctx.Done():
+		return loopCanceled, nil
+	case <-sigWake:
+		return loopSignaled, nil
+	case err := <-serveDone:
+		return loopFinished, err
+	case <-w.gone:
+		return loopCanceled, nil
+	}
+}
+
+// leave ends the wait for good.
+func (w *loopWait) leave(from *rackServer) {
+	w.mu.Lock()
+	w.left = true
+	close(w.gone)
+	back, has := w.req, w.has
+	w.req, w.has = rackRequest{}, false
+	w.mu.Unlock()
+	if has {
+		go from.giveBack(back)
+	}
+}
+
+// giveBack puts a request no loop ran into the queue again.
+func (s *rackServer) giveBack(req rackRequest) {
+	select {
+	case s.reqCh <- req:
+	case <-s.stopCh: // its client was told
+	}
+}
+
 func (s *rackServer) shutdown() {
+	s.mu.Lock()
+	front := s.front
+	s.mu.Unlock()
+	if front != nil {
+		front.shutdown()
+	}
+	if s.addr != "" {
+		workersMu.Lock()
+		if workersBy[s.addr] == s {
+			delete(workersBy, s.addr)
+		}
+		workersMu.Unlock()
+	}
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
 	})
@@ -1083,11 +1225,15 @@ func (s *rackServer) shutdown() {
 	s.running = false
 	s.mu.Unlock()
 	if srv != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), stopWait)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	}
 }
+
+// stopWait is how long a server that stops waits for the requests that run;
+// less than the 10 s after which Docker kills a container.
+const stopWait = 8 * time.Second
 
 func srvStop(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	getSrv(mrb, self).shutdown()

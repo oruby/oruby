@@ -25,6 +25,8 @@ type MrbState struct {
 	strSpanNext uint8
 	aryRoomNext uint8
 	shared      *SharedRuntime
+	worker      *Worker // the worker it runs in (workers.go)
+	atClose     []func()
 	nextIrepID  uint32
 	irepCodes   []*code
 	irepGCGen   []uint32
@@ -237,7 +239,7 @@ type MrbState struct {
 
 	stateID  uint16
 	objs     []*RBasic
-	errToken *byte
+	errToken *errToken
 	// enumStop is the class of the exception enumEach stops an #each with;
 	// enumEachSym is :each (enum_fast.go)
 	enumStop    *RClass
@@ -515,16 +517,26 @@ func (mrb *MrbState) TrimAfterBoot() {
 // Close releases the interpreter (mrb_close), stopping parked fiber workers
 // before dropping the execution contexts. Ruby objects are garbage-collected.
 func (mrb *MrbState) Close() {
+	for _, fn := range mrb.atClose {
+		fn()
+	}
+	mrb.atClose = nil
 	if idiomStatsPath != "" {
 		writeIdiomStats()
 	}
 	mrb.signalRelease()
 	mrb.closeThreads()
 	mrb.closeFibers()
+	mrb.closeData()
 	mrb.c, mrb.rootC = nil, nil
 	mrb.closeHeap()
 	releaseShapes(mrb.rootShape)
 }
+
+// AtClose has fn run when the state closes: for Go packages that keep
+// something for each state outside of it. Without that the state's memory
+// stays in use after Close.
+func (mrb *MrbState) AtClose(fn func()) { mrb.atClose = append(mrb.atClose, fn) }
 
 // TopSelf is the top-level `main` object.
 func (mrb *MrbState) TopSelf() Value { return mrb.topSelf }
@@ -602,6 +614,7 @@ func (mrb *MrbState) ReportException(prog string, err error) (code int, done boo
 			return status, true
 		}
 	}
+	mrb.workerFailed()
 	defer func() { code = mrb.runAtExit(code) }()
 	mrb.printError(prog, err)
 	return 1, true

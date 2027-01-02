@@ -6,6 +6,7 @@ package pure
 import (
 	"slices"
 	"strings"
+	"unsafe"
 )
 
 // DataType describes RData contents (mrb_data_type): a name and an
@@ -23,6 +24,29 @@ type RData struct {
 }
 
 func (d *RData) Value() Value { return objValue(&d.RBasic) }
+
+// StateCloser may be implemented by RData.Data values that hold something
+// Go's collector does not free: a database handle with its goroutine and
+// files. Close calls it for the live ones, as MRI frees them at exit. No
+// Ruby code runs then, and the value must not touch the state.
+type StateCloser interface {
+	StateClosed()
+}
+
+// closeData tells the live Data values that the state closes, and drops
+// them: one that holds a RubyError (a Thread that failed) would keep the
+// state's own tables in use, which closeHeap frees with the last error.
+func (mrb *MrbState) closeData() {
+	for _, b := range mrb.objs {
+		if b != nil && b.tt == MrbTTCData {
+			d := (*RData)(unsafe.Pointer(b))
+			if c, ok := d.Data.(StateCloser); ok {
+				c.StateClosed()
+			}
+			d.Data = nil
+		}
+	}
+}
 
 // MrbSetInstanceTT sets the instance type tag of class c (MRB_SET_INSTANCE_TT).
 func MrbSetInstanceTT(c *RClass, tt Type) { c.instTT = tt }

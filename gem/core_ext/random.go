@@ -324,6 +324,9 @@ func defaultMT(mrb *oruby.MrbState) *mt19937 {
 	mt, _ := mrb.Data(mrb.IVGet(def, oruby.IvSym___mt)).(*mt19937)
 	if mt != nil {
 		defaultMTs.Store(mrb, mt)
+		if c, ok := any(mrb).(interface{ AtClose(func()) }); ok {
+			c.AtClose(func() { defaultMTs.Delete(mrb) })
+		}
 	}
 	return mt
 }

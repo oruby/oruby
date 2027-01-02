@@ -154,6 +154,20 @@ func mergeOpts(mrb *oruby.MrbState, pos oruby.Value, kw oruby.Value) oruby.Value
 // Mysql2::Client
 // ---------------------------------------------------------------------------
 
+// StateClosed closes a connection Ruby left open when its interpreter ends.
+func (c *mysqlClient) StateClosed() {
+	if c.closed {
+		return
+	}
+	c.closed = true
+	if c.conn != nil {
+		_ = c.conn.Close()
+	}
+	if c.db != nil {
+		_ = c.db.Close()
+	}
+}
+
 type mysqlClient struct {
 	db            *sql.DB
 	conn          *sql.Conn

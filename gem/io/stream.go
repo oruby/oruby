@@ -1575,7 +1575,10 @@ func ioSymsOf(mrb *rt.MrbState) *ioSyms {
 	for i, n := range [...]string{"@__enc", "@__enc2", "@__ecopts", "@__wintext"} {
 		s.conv[i] = mrb.Intern(n)
 	}
-	v, _ := ioSymsByState.LoadOrStore(mrb, s)
+	v, loaded := ioSymsByState.LoadOrStore(mrb, s)
+	if c, ok := any(mrb).(interface{ AtClose(func()) }); ok && !loaded {
+		c.AtClose(func() { ioSymsByState.Delete(mrb) })
+	}
 	return v.(*ioSyms)
 }
 

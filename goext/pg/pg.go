@@ -511,6 +511,19 @@ type pipelineCmd struct {
 	resFmts []int16
 }
 
+// StateClosed closes a connection Ruby left open when its interpreter ends.
+func (c *pgConn) StateClosed() {
+	if c.streamCancel != nil {
+		c.streamCancel()
+	}
+	if c.conn != nil && !c.closed {
+		c.closed = true
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = c.conn.Close(ctx)
+	}
+}
+
 type pgConn struct {
 	conn              *pgconn.PgConn
 	cfg               *pgconn.Config

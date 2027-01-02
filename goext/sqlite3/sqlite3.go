@@ -313,6 +313,9 @@ func dbOpen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return res
 }
 
+// StateClosed closes a database Ruby left open when its interpreter ends.
+func (d *sqliteDB) StateClosed() { _ = d.close() }
+
 func (d *sqliteDB) close() error {
 	if d.closed {
 		return nil

@@ -315,6 +315,13 @@ type hiredisConn struct {
 	reader  respReader
 }
 
+// StateClosed closes a connection Ruby left open when its interpreter ends.
+func (c *hiredisConn) StateClosed() {
+	if c.conn != nil {
+		_ = c.conn.Close()
+	}
+}
+
 func (c *hiredisConn) setDeadline() {
 	if c.conn == nil {
 		return

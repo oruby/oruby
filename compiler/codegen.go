@@ -382,7 +382,6 @@ func (g *CodeGen) GenerateBundle(modules []*ModuleUnit) (string, error) {
 		buf.WriteString("\t\"os\"\n")
 		if g.pure() {
 			buf.WriteString("\t\"strconv\"\n")
-			buf.WriteString("\t\"sync\"\n")
 		}
 	}
 	if isBundle {
@@ -646,7 +645,6 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 		buf.WriteString("\t\"os\"\n")
 		if g.pure() {
 			buf.WriteString("\t\"strconv\"\n")
-			buf.WriteString("\t\"sync\"\n")
 		}
 	}
 	if isBundle {
@@ -769,13 +767,8 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 
 func writeStandaloneMain(buf *bytes.Buffer, entry string, pureMode bool) {
 	if pureMode {
-		buf.WriteString("func runWorker(shared *oruby.SharedRuntime) int {\n")
-		buf.WriteString("\tvar mrb *oruby.MrbState\n")
-		buf.WriteString("\tif shared != nil {\n")
-		buf.WriteString("\t\tmrb = oruby.OpenShared(shared)\n")
-		buf.WriteString("\t} else {\n")
-		buf.WriteString("\t\tmrb = oruby.MrbOpen()\n")
-		buf.WriteString("\t}\n")
+		buf.WriteString("func runWorker(w *oruby.Worker) int {\n")
+		buf.WriteString("\tmrb := w.Open()\n")
 		buf.WriteString("\tmrb.SignalDefaults()\n")
 		buf.WriteString("\tmrb.DefineGlobalConst(\"ARGV\", mrb.Value(os.Args[1:]))\n")
 		buf.WriteString(fmt.Sprintf("\tmrb.SetGV(\"$0\", %q)\n", entry))
@@ -787,25 +780,14 @@ func writeStandaloneMain(buf *bytes.Buffer, entry string, pureMode bool) {
 		buf.WriteString("\t} else {\n")
 		buf.WriteString("\t\tcode = mrb.FinishProgram(os.Args[0])\n")
 		buf.WriteString("\t}\n")
-		buf.WriteString("\tmrb.Close()\n")
+		buf.WriteString("\tif w == nil {\n")
+		buf.WriteString("\t\tmrb.Close()\n")
+		buf.WriteString("\t}\n")
 		buf.WriteString("\treturn code\n")
 		buf.WriteString("}\n\n")
 		buf.WriteString("func main() {\n")
 		buf.WriteString("\tworkers, _ := strconv.Atoi(os.Getenv(\"ORUBY_WORKERS\"))\n")
-		buf.WriteString("\tif workers <= 1 {\n")
-		buf.WriteString("\t\toruby.ExitProcess(runWorker(nil))\n")
-		buf.WriteString("\t}\n")
-		buf.WriteString("\tshared := oruby.NewSharedRuntime()\n")
-		buf.WriteString("\tvar wg sync.WaitGroup\n")
-		buf.WriteString("\twg.Add(workers)\n")
-		buf.WriteString("\tfor i := 0; i < workers; i++ {\n")
-		buf.WriteString("\t\tgo func() {\n")
-		buf.WriteString("\t\t\tdefer wg.Done()\n")
-		buf.WriteString("\t\t\trunWorker(shared)\n")
-		buf.WriteString("\t\t}()\n")
-		buf.WriteString("\t}\n")
-		buf.WriteString("\twg.Wait()\n")
-		buf.WriteString("\toruby.ExitProcess(0)\n")
+		buf.WriteString("\toruby.ExitProcess(oruby.RunWorkers(workers, runWorker))\n")
 		buf.WriteString("}\n\n")
 		return
 	}

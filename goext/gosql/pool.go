@@ -75,6 +75,9 @@ func openDB(dialect Dialect, dsn string, cfg map[string]any) (*sql.DB, error) {
 	return sql.OpenDB(connector{base, cc, cfg}), nil
 }
 
+// StateClosed closes a pool Ruby left open when its interpreter ends.
+func (p *goSQLPool) StateClosed() { _ = p.db.Close() }
+
 // goSQLPool is a sql.DB shared by threads: each statement, or each checkout,
 // has a connection for itself.
 type goSQLPool struct {

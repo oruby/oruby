@@ -246,7 +246,10 @@ func pureCurrentRactor(mrb *MrbState) *pureRactorHandle {
 	h.incoming = newPurePort(h)
 	h.outgoing = newPurePort(h)
 	g.main = h
-	actual, _ := pureRactorStates.LoadOrStore(mrb, h)
+	actual, loaded := pureRactorStates.LoadOrStore(mrb, h)
+	if !loaded {
+		mrb.AtClose(func() { pureRactorStates.Delete(mrb) })
+	}
 	return actual.(*pureRactorHandle)
 }
 

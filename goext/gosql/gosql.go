@@ -526,6 +526,9 @@ func (c *goSQLConn) use(fn func(conn *sql.Conn) error) error {
 	return fn(c.conn)
 }
 
+// StateClosed closes a connection Ruby left open when its interpreter ends.
+func (c *goSQLConn) StateClosed() { c.close() }
+
 func (c *goSQLConn) close() {
 	c.closed.Store(true)
 	c.mu.Lock()

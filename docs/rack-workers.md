@@ -103,6 +103,10 @@ own app. A request goes to whichever interpreter is free.
 `Server#run` to this attach mode. The `main.go` that `oruby build
 --target=ibis` generates starts that many interpreters.
 
+Only a server gets workers: the others start when the first one calls
+`Server#run`. A command such as a migration runs once, whatever
+`ORUBY_WORKERS` says.
+
 Use in-process workers when:
 
 - memory per core matters (they used 30% less than processes in the
@@ -123,10 +127,9 @@ states, so the workers share no code; that setup is untested.
 
 ### Risks
 
-- **No isolation.** A Go panic, a fatal error, or one interpreter running
-  out of memory ends the whole process. A single worker cannot be
-  restarted: restart the process, and run more than one process if you
-  need availability while it restarts.
+- **Less isolation.** A Go fatal error or running out of memory ends the
+  whole process. A Ruby error or a Go panic ends only its worker, which is
+  started again (see below).
 - **Process-wide state.** Several things belong to the process, not to an
   interpreter, so every worker sees what one of them changes:
   - `ENV`;
@@ -143,10 +146,9 @@ states, so the workers share no code; that setup is untested.
   may race. Run a `-race` build of the app under load before relying on
   workers. the Rails test application's pages showed no races (4 parallel boots and 8,000
   requests); other code paths have not been checked.
-- **Boot.** All workers boot at the same time, so boot uses about as much
-  memory as the workers do after warm-up (the Rails test application with 4 workers: about
-  970 MB right after boot). Each worker has its own database pool, so the
-  connection count is workers × pool size, as with processes.
+- **Boot.** The first worker boots alone and serves as soon as it can; the
+  others then boot at the same time. Each worker has its own database pool, so
+  the connection count is workers × pool size, as with processes.
 - **One Go GC.** The heap headroom is shared, and so is the GC's CPU time. A
   worker that allocates heavily makes the collector run sooner for all of
   them.
@@ -160,13 +162,23 @@ states, so the workers share no code; that setup is untested.
 | A Ruby exception in a request | Only that request fails: it gets a 500 and the error is logged. The worker serves the next request. |
 | A Go panic in gem code called from Ruby | The VM recovers it and raises a Ruby `RuntimeError` ("Go panic: …"). Only that request fails. |
 | A request that never ends | `Timeout` interrupts busy code too. Without one, that worker stays busy and the others keep serving. |
-| A Ruby error that ends a worker's boot or its server loop; `exit` in a worker | The whole process ends (the startup above exits when the first worker ends). |
+| A Ruby error or Go panic that ends a worker's server loop | That worker is closed and started again; its request gets a 500 and the others keep serving. |
+| The first worker's boot fails | The program ends with that error, as with one worker. |
+| `exit` outside a request, or a signal, in any worker | The program ends. Requests that run may finish, for up to 8 seconds. |
 | A Go panic in a goroutine a gem starts itself; a Go fatal error (out of memory, concurrent map write, a stack over 1 GB) | The whole process ends. Go cannot recover a panic from another goroutine, and nothing can catch a fatal error. |
 
-With processes, the last two rows end only the process they happen in.
+With processes, the last row ends only the process it happens in.
 
 ### Restarting
 
+- **A failed worker restarts by itself,** after 1 second, then 2, 4 and up to
+  30 when it keeps failing. The address belongs to no worker, so requests wait
+  for the others meanwhile. Closing a worker ends its threads, closes its
+  database connections and frees its memory (Campfire: no growth after 12
+  restarts). A thread stuck in Go code cannot be ended: after 10 seconds it is
+  left behind, with that worker's memory, and a line on stderr says so.
+- **A worker stuck in a request** is not restarted. Use `Timeout` or
+  `Rack::Timeout`.
 - **Restart the process.** Let a supervisor (systemd, a Docker restart
   policy, Kubernetes) start it again. A the Rails test application process boots in a few seconds.
   To keep serving during a restart, run at least two processes behind a load
