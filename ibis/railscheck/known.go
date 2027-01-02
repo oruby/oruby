@@ -1807,4 +1807,456 @@ var known = map[string]map[string]Variant{
 	"rack/utils.rb#unescape": {
 		"bb948c738d6f": 0, // 3.0.0-3.2.9
 	},
+	"active_record/associations.rb#association": {
+		"f085e4b9f798": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/associations.rb#association_cache": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"8c9daa3737d9": 0, // 8.2.0.alpha
+	},
+	"active_record/associations.rb#association_instance_get": {
+		"cc331a672fb3": 0, // 8.1.0-8.1.4.1
+		"df1b7531e61b": 0, // 8.2.0.alpha
+	},
+	"active_record/associations.rb#deprecated_associations_api_guard": {
+		"56d5995e1715": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/associations/association.rb#target": {
+		"86700b913efd": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/associations/association.rb#loaded?": {
+		"fcd4ce910113": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/associations/association.rb#stale_target?": {
+		"d9d31142785c": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/associations/association.rb#stale_state": {
+		"550d924958e4": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/associations/association.rb#ensure_klass_exists!": {
+		"993cdbaa59bf": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/associations/singular_association.rb#reader": {
+		"9bafbc8666c6": 0, // 8.1.0-8.1.4.1
+		"df124773962d": 0, // 8.2.0.alpha
+	},
+	"active_record/associations/singular_association.rb#reset": {
+		"d6896cc58fb5": 0, // 8.1.0-8.1.4.1
+		"c740e22d3a71": 0, // 8.2.0.alpha
+	},
+	"active_record/associations/belongs_to_association.rb#attr": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"ab71ba438dec": 0, // 8.2.0.alpha
+	},
+	"active_record/associations/belongs_to_association.rb#initialize": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"49165999be94": 0, // 8.2.0.alpha
+	},
+	"active_record/associations/belongs_to_association.rb#stale_state": {
+		"cca775547df6": 0, // 8.1.0-8.1.4.1
+		"79006c39e6c5": 0, // 8.2.0.alpha
+	},
+	"active_record/associations/deprecation.rb#guard": {
+		"f89dad34257b": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/reflection.rb#foreign_key": {
+		"89ff5bbd3a7b": 0, // 8.1.0-8.1.4.1
+		"3438cfda883b": 0, // 8.2.0.alpha
+	},
+	"active_record/reflection.rb#deprecated?": {
+		"df1d3db4a230": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/reflection.rb#through_reflection?": {
+		"2ba8398309e7": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/reflection.rb#klass": {
+		"6dda5553c5a2": 0, // 8.1.0-8.1.4.1
+		"2e7e636aaed3": 0, // 8.2.0.alpha
+	},
+	"active_record/key.rb#Single": {
+		"absent": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/key.rb#map_value": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"509b6d49289b": 0, // 8.2.0.alpha
+	},
+	"active_record/key.rb#composite?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"c7d4d652983a": 0, // 8.2.0.alpha
+	},
+	"active_record/attribute_methods.rb#attributes": {
+		"96732dd3fe33": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/attribute_methods/read.rb#_read_attribute": {
+		"1339cccef583": 0, // 8.1.0-8.1.4.1
+		"740a052e6972": 0, // 8.2.0.alpha
+	},
+	"active_record/attribute_methods/read.rb#_read_attribute!": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"e443c0d1b8d4": 0, // 8.2.0.alpha
+	},
+	"active_record/attribute_methods/read.rb#_read_attribute_at!": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"0b7ab46186f0": 0, // 8.2.0.alpha
+	},
+	"active_record/result.rb#IndexedRow": {
+		"absent": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_record/result.rb#fetch": {
+		"21c5ba490727": 0, // 8.1.0-8.1.4.1
+		"absent":       0, // 8.2.0.alpha
+	},
+	"active_record/result.rb#keys": {
+		"68f58c9e326e": 0, // 8.1.0-8.1.4.1
+		"absent":       0, // 8.2.0.alpha
+	},
+	"active_record/result.rb#each_key": {
+		"df3573e24337": 0, // 8.1.0-8.1.4.1
+		"absent":       0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#attr": {
+		"9cb97eec702d": 0, // 8.1.0-8.1.4.1
+		"513f174c8a46": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#initialize": {
+		"3dbf6aa1aa1b": 0, // 8.1.0-8.1.4.1
+		"3a74474911a9": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#UNCAST": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"64b7abafc6e3": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#fetch_value": {
+		"0c33d1fe8821": 0, // 8.1.0-8.1.4.1
+		"c2474092160e": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#fetch_value!": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"35377b75c1c3": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#fetch_value_at": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"8f014ca86f6b": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#fetch_value_at!": {
+		"absent":       0,        // 8.1.0-8.1.4.1
+		"c4157c83d926": SlotRows, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#value_at": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"5b14d30e8617": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#value_at!": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"01cabf2188cf": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#cast_value": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"5017cafd699a": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#index_for_name": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"57bc7e6f79d7": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#lookup": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"975cae9f7b42": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#type_for": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"962dd6840e0f": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#to_hash": {
+		"c08a8fdb474b": 0, // 8.1.0-8.1.4.1
+		"24c3272516a5": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#store": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"a49b8801e08b": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set.rb#cache_value_at": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"891a1ba64862": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set/builder.rb#initialize": {
+		"6924ab89c4e8": 0, // 8.1.0-8.1.4.1
+		"f65a9f0f9a3b": 0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set/builder.rb#fetch_value": {
+		"4adeec787a19": 0, // 8.1.0-8.1.4.1
+		"absent":       0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set/builder.rb#default_attribute": {
+		"5019d9bf2ddb": 0, // 8.1.0-8.1.4.1
+		"absent":       0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set/builder.rb#keys": {
+		"0b4e16a0e1d9": 0, // 8.1.0-8.1.4.1
+		"absent":       0, // 8.2.0.alpha
+	},
+	"active_model/attribute_set/builder.rb#type_at": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"7be81649be74": 0, // 8.2.0.alpha
+	},
+	"active_model/indexed_row.rb#UNSET": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"6025d36b97aa": 0, // 8.2.0.alpha
+	},
+	"active_model/indexed_row.rb#unset_row": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"9295b993c66f": 0, // 8.2.0.alpha
+	},
+	"active_model/indexed_row.rb#key_at?": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"bb9468ee47cc": 0, // 8.2.0.alpha
+	},
+	"active_model/type/integer.rb#deserialize": {
+		"5b556dd50536": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_model/type/string.rb#cast_value": {
+		"96224d69f17b": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_model/type/boolean.rb#cast_value": {
+		"d4c9d9c2f749": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_model/type/boolean.rb#FALSE_VALUES": {
+		"246a854dd3ae": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_tag_helper.rb#image_loading": {
+		"absent": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_tag_helper.rb#preload_links_header": {
+		"absent": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_tag_helper.rb#image_tag": {
+		"a800a61ff75c": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_tag_helper.rb#stylesheet_link_tag": {
+		"9bc4804e17c9": 0, // 8.1.0-8.1.1
+		"b0d57e9abfdf": 0, // 8.1.2-8.1.4.1
+		"b280dae62c69": 0, // 8.2.0.alpha
+	},
+	"action_view/helpers/asset_tag_helper.rb#resolve_asset_source": {
+		"c19d0d1313bd": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_tag_helper.rb#extract_dimensions": {
+		"6e0e555fb5b5": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_tag_helper.rb#check_for_image_tag_errors": {
+		"19ab6dcea382": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_tag_helper.rb#preload_link_href": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"7ce8ea41962f": 0, // 8.2.0.alpha
+	},
+	"action_view/helpers/asset_tag_helper.rb#MAX_HEADER_SIZE": {
+		"05f313d6e9dc": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_tag_helper.rb#send_preload_links_header": {
+		"2702bfc42e9b": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_url_helper.rb#URI_REGEXP": {
+		"56c332a260f2": 0, // 8.1.0-8.1.4.1
+		"8014e3593918": 0, // 8.2.0.alpha
+	},
+	"action_view/helpers/asset_url_helper.rb#asset_path": {
+		"cea2f7b2c76a": 0, // 8.1.0-8.1.4.1
+		"838db901a443": 0, // 8.2.0.alpha
+	},
+	"action_view/helpers/asset_url_helper.rb#path_to_asset": {
+		"absent": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_url_helper.rb#compute_asset_extname": {
+		"350b801628a4": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_url_helper.rb#compute_asset_path": {
+		"e644111d3825": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_url_helper.rb#public_compute_asset_path": {
+		"absent": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_url_helper.rb#compute_asset_host": {
+		"1b8a5a104036": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_url_helper.rb#stylesheet_path": {
+		"29af93a129ff": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/asset_url_helper.rb#image_path": {
+		"4ab058cd3462": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/tag_helper.rb#tag": {
+		"14734b22c1b9": 0, // 8.1.0-8.1.4.1
+		"6d2abda980d8": 0, // 8.2.0.alpha
+	},
+	"action_view/helpers/tag_helper.rb#tag_builder": {
+		"c4b9d19b52fd": 0, // 8.1.0-8.2.0.alpha
+	},
+	"action_view/helpers/tag_helper.rb#tag_options": {
+		"510202501623": 0, // 8.1.0-8.1.2
+		"3fc914f66d75": 0, // 8.1.2.1-8.1.4
+		"7ec7c7b54eb1": 0, // 8.1.4.1-8.1.4.1
+		"e0aab695932b": 0, // 8.2.0.alpha
+	},
+	"action_view/helpers/tag_helper.rb#tag_option": {
+		"c3311b818496": 0, // 8.1.0-8.1.4.1
+		"666d50493028": 0, // 8.2.0.alpha
+	},
+	"action_view/helpers/tag_helper.rb#self_closing_tag_string": {
+		"1705da4e6feb": 0, // 8.1.0-8.1.4.1
+		"2720035af32b": 0, // 8.2.0.alpha
+	},
+	"active_support/ordered_options.rb#_get": {
+		"absent": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/ordered_options.rb#[]": {
+		"e1aa78637c03": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/ordered_options.rb#method_missing": {
+		"da7c75af68c2": 0, // 8.1.0-8.1.4.1
+		"055c4b108896": 0, // 8.2.0.alpha
+	},
+	"active_support/ordered_options.rb#initialize": {
+		"1cdceecf71b1": 0, // 8.1.0-8.2.0.alpha
+	},
+	"active_support/ordered_options.rb#freeze": {
+		"absent":       0, // 8.1.0-8.1.4.1
+		"6554378c414b": 0, // 8.2.0.alpha
+	},
+	"propshaft/helper.rb#compute_asset_path": {
+		"a7006f147a8b": 0, // 1.0.0-1.3.99
+	},
+	"propshaft/helper.rb#stylesheet_link_tag": {
+		"e0e84ab8e64f": 0, // 1.0.0-1.1.0
+		"07f69190dd61": 0, // 1.2.0-1.2.0
+		"8f9ea4627ad5": 0, // 1.2.1-1.3.99
+	},
+	"propshaft/helper.rb#all_stylesheets_paths": {
+		"39bee5c48e78": 0, // 1.0.0-1.3.2
+		"da5f6f930d5c": 0, // 1.3.99-1.3.99
+	},
+	"propshaft/helper.rb#app_stylesheets_paths": {
+		"02e8388b92db": 0, // 1.0.0-1.3.2
+		"6215facf476a": 0, // 1.3.99-1.3.99
+	},
+	"propshaft/helper.rb#_build_asset_tags": {
+		"absent":       0, // 1.0.0-1.1.0
+		"303b6593c9df": 0, // 1.2.0-1.3.2
+		"169e479a9591": 0, // 1.3.99-1.3.99
+	},
+	"propshaft/helper.rb#_compute_integrity?": {
+		"absent":       0, // 1.0.0-1.1.0
+		"10b4e45eeb67": 0, // 1.2.0-1.3.2
+		"972b7ff95579": 0, // 1.3.99-1.3.99
+	},
+	"propshaft/helper.rb#_secure_subresource_integrity_context?": {
+		"absent":       0, // 1.0.0-1.1.0
+		"54475a55eb0e": 0, // 1.2.0-1.3.99
+	},
+	"propshaft/resolver/static.rb#initialize": {
+		"e35463e0a822": 0, // 1.0.0-1.3.2
+		"f9fcab0b706d": 0, // 1.3.99-1.3.99
+	},
+	"propshaft/resolver/static.rb#resolve": {
+		"33cdfa171d50": 0, // 1.0.0-1.1.0
+		"a3a7152d913b": 0, // 1.2.0-1.3.99
+	},
+	"propshaft/resolver/static.rb#asset_paths_by_type": {
+		"absent":       0, // 1.0.0-1.3.2
+		"250fa75f0ef8": 0, // 1.3.99-1.3.99
+	},
+	"propshaft/resolver/static.rb#app_asset_paths_by_type": {
+		"absent":       0, // 1.0.0-1.3.2
+		"e25b0410ff12": 0, // 1.3.99-1.3.99
+	},
+	"propshaft/resolver/static.rb#parsed_manifest": {
+		"7f2ae950e852": 0, // 1.0.0-1.1.0
+		"absent":       0, // 1.2.0-1.3.99
+	},
+	"propshaft/resolver/static.rb#manifest": {
+		"absent":       0, // 1.0.0-1.1.0
+		"561e3162e0d4": 0, // 1.2.0-1.3.2
+	},
+	"propshaft/resolver/static.rb#digested_path": {
+		"absent":       0, // 1.0.0-1.1.0
+		"f9595bed8b82": 0, // 1.2.0-1.3.2
+		"da026ebbc5fb": 0, // 1.3.99-1.3.99
+	},
+	"propshaft/assembly.rb#resolver": {
+		"ec8b148dc19d": 0, // 1.0.0-1.3.99
+	},
+	"propshaft/assembly.rb#load_path": {
+		"6bbe43cd57f5": 0, // 1.0.0-1.1.0
+		"9d88d1a07c8d": 0, // 1.2.0-1.3.2
+		"b6b245560658": 0, // 1.3.99-1.3.99
+	},
+	"propshaft/load_path.rb#asset_paths_by_type": {
+		"19fe26e6e42b": 0, // 1.0.0-1.3.2
+		"7603d9fbe65b": 0, // 1.3.99-1.3.99
+	},
+	"propshaft/load_path.rb#asset_paths_by_glob": {
+		"68fb9d07580f": 0, // 1.0.0-1.3.2
+		"absent":       0, // 1.3.99-1.3.99
+	},
+	"propshaft/load_path.rb#app_asset_paths_by_type": {
+		"absent":       0, // 1.0.0-1.3.2
+		"ea54daa99a60": 0, // 1.3.99-1.3.99
+	},
+	"propshaft/load_path.rb#assets": {
+		"1e555e67f9c0": 0, // 1.0.0-1.3.99
+	},
+	"propshaft/load_path.rb#assets_by_path": {
+		"54169d19a212": 0, // 1.0.0-1.3.99
+	},
+	"propshaft/load_path.rb#clear_cache": {
+		"9057c10f17e3": 0, // 1.0.0-1.3.2
+		"bcde2615786f": 0, // 1.3.99-1.3.99
+	},
+	"../app/helpers/importmap/importmap_tags_helper.rb#javascript_importmap_tags": {
+		"afbf27cdc199": 0, // 2.0.2-2.0.2
+		"dfe8371b1070": 0, // 2.0.3-2.0.3
+	},
+	"../app/helpers/importmap/importmap_tags_helper.rb#javascript_inline_importmap_tag": {
+		"aeeade28d9ab": 0, // 2.0.2-2.2.99
+	},
+	"../app/helpers/importmap/importmap_tags_helper.rb#javascript_import_module_tag": {
+		"45ba4b81a480": 0, // 2.0.2-2.2.99
+	},
+	"../app/helpers/importmap/importmap_tags_helper.rb#javascript_importmap_module_preload_tags": {
+		"68dd0dd66d56": 0, // 2.0.2-2.0.2
+		"9fe19370435d": 0, // 2.0.3-2.0.3
+		"9c4a0f5ed5ee": 0, // 2.2.0-2.2.99
+	},
+	"../app/helpers/importmap/importmap_tags_helper.rb#javascript_module_preload_tag": {
+		"27cfd00cc779": 0, // 2.0.2-2.1.0
+		"ca5f6ae75502": 0, // 2.2.0-2.2.99
+	},
+	"../app/helpers/importmap/importmap_tags_helper.rb#_generate_preload_tags": {
+		"absent":       0, // 2.0.2-2.1.0
+		"6699ef768daf": 0, // 2.2.0-2.2.99
+	},
+	"importmap/map.rb#to_json": {
+		"a8964731f3c7": 0, // 2.0.2-2.1.0
+		"6beb0771efbe": 0, // 2.2.0-2.2.99
+	},
+	"importmap/map.rb#preloaded_module_packages": {
+		"absent":       0, // 2.0.2-2.1.0
+		"1ca2a1b7226c": 0, // 2.2.0-2.2.99
+	},
+	"importmap/map.rb#preloaded_module_paths": {
+		"20928ec68f6a": 0, // 2.0.2-2.0.2
+		"9a6f432c7a15": 0, // 2.0.3-2.0.3
+		"40015e5e8fb0": 0, // 2.2.0-2.2.99
+	},
+	"importmap/map.rb#cache": {
+		"absent":       0, // 2.0.2-2.2.3
+		"c6ae648bf21e": 0, // 2.2.99-2.2.99
+	},
+	"importmap/map.rb#cache_as": {
+		"5635e8746e54": 0, // 2.0.2-2.2.3
+		"1aef17415d6f": 0, // 2.2.99-2.2.99
+	},
+	"importmap/map.rb#clear_cache": {
+		"f33399828583": 0, // 2.0.2-2.2.3
+		"a84595244ae3": 0, // 2.2.99-2.2.99
+	},
 }

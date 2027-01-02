@@ -72,6 +72,9 @@ func TestRailsShortcutsRealGems(t *testing.T) {
 		// a missing key with markup, whose title Rails escapes, in two locales
 		{"routes", "routes.rb", "", []string{"Route helpers: "}, 3000, "0"},
 		{"pluck", "pluck.rb", "", []string{"Repeated plucks: "}, 100, "0"},
+		{"records", "records.rb", "", []string{"Records by Go: "}, 3000, ""},
+		{"assets", "assets.rb", "", []string{"Asset tags: "}, 1000, "0"},
+		{"assets_checked", "assets.rb", "ORUBY_ASSETS_CHECK=1", nil, 0, "0"},
 		{"cookies", "cookies.rb", "", []string{"Cookies by Go: "}, 500, ""},
 		{"i18n", "i18n.rb", "", []string{"Translations: "}, 1000, "2"},
 		{"results", "results.rb", "", []string{"Query results: "}, 50, "0"},

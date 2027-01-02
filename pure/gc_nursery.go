@@ -781,6 +781,7 @@ func (mrb *MrbState) MinorGC() {
 	for s := range mrb.parkedStacks {
 		s.gcMark(markVal, markBasic, markVals, markContext, markID)
 	}
+	markVals(mrb.asset.roots)
 	if aot := mrb.aot; aot != nil {
 		markClass(aot.breakClass)
 		markClass(aot.returnClass)

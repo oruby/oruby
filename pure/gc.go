@@ -782,6 +782,7 @@ func (mrb *MrbState) FullGC() {
 	for h := range mrb.url.helpers {
 		gm.markVal(h)
 	}
+	gm.markVals(mrb.asset.roots)
 	gm.markClass(mrb.threads.stopClass)
 	for _, th := range mrb.threads.live {
 		if th != nil {

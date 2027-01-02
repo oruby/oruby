@@ -212,6 +212,33 @@ and column types again.
   version with `pick` for each message: 12-15% less time on three of four pages.
   A page that repeats no such query gains nothing.
 
+## Records
+
+`pure/record_fast.go` answers chains of small ActiveRecord methods that end in
+one lookup: `association(name)` of an association asked for before, `reader`
+of a `belongs_to` or `has_one` that is loaded and not stale, `_read_attribute`
+and its relatives, and `attributes`. Integer, String and Boolean columns are
+cast in Go; other types cast in Ruby. Values are kept where Rails keeps them,
+and nothing else is remembered. Ruby runs stale, unloaded, polymorphic, through
+and deprecated associations, assigned attributes, composite keys and names the
+row does not have. Rails 8.2 keeps rows by position (`SlotRows`).
+
+## Asset tags, remembered
+
+`pure/asset_fast.go` keeps Ruby's own answer of `image_tag`,
+`stylesheet_link_tag`, `asset_path` and `javascript_importmap_tags`, and gives
+it again while everything it depends on is the same: the arguments, the view's
+`asset_host` and `relative_url_root`, the image and stylesheet settings,
+Propshaft's static resolver, the importmap's cache, and for stylesheets the
+`Link` header before the call (the header after it is part of the answer).
+
+- A call is kept when it is seen the second time, at most 2,048 of them.
+- Ruby runs: development's dynamic resolver, Sprockets, an `asset_host` that is
+  a Proc, has `%d` or no protocol, nonces, integrity, early hints, and helpers
+  the application defines itself.
+- `ORUBY_ASSETS_CHECK=1` has Ruby answer every call and compares.
+- `ORUBY_IDIOM_STATS` lists why calls went to Ruby.
+
 ## Signed and encrypted cookies
 
 `cookies.signed[name]`, `cookies.encrypted[name]` and their `[]=` run in Go

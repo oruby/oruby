@@ -29,6 +29,14 @@ func (mrb *MrbState) AotCallKw(self, recv Value, mid MrbSym, pairs []Value, blk 
 			return res, nil
 		}
 		entry = mrb.aotLookupIC(ic, cls, mid) // Ruby ran: the site may be another's
+	} else if entry.idiom != 0 && c.fnPairs != nil && blk.IsNil() && (fcall || entry.vis == VisPublic) {
+		if res, ok := c.fnPairs(mrb, recv, vals, pairs); ok {
+			if mrb.exc != nil {
+				return nilValue, mrb.AotErr()
+			}
+			return res, nil
+		}
+		entry = mrb.aotLookupIC(ic, cls, mid)
 	}
 	st := mrb.aot
 	mark := len(st.argBuf)

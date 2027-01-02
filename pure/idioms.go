@@ -82,6 +82,9 @@ type idiomCalls struct {
 	// fnKw: kwArgs (0 or 1) arguments and one literal keyword
 	kwArgs uint8
 	fnKw   func(mrb *MrbState, recv, a, key, val Value) (Value, bool)
+	// fnPairs: any arguments and literal keywords (key, value, ...), where
+	// fnKw does not fit
+	fnPairs func(mrb *MrbState, recv Value, args, pairs []Value) (Value, bool)
 }
 
 // callSiteIdioms is the catalog. An entry's index + 1 is its number in
@@ -330,6 +333,53 @@ func init() {
 				fnN:     (*MrbState).pluckCallGo,
 				fnSplat: (*MrbState).pluckCallGo,
 			}},
+		{name: "activerecord: Associations#association (known)", parity: "TestRecordParity", methods: []string{"association"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.recordsRefresh() && s.definedIn(mrb.record.associations)
+			},
+			idiomCalls: idiomCalls{fn1: (*MrbState).recordAssociation}},
+		{name: "activerecord: deprecated_associations_api_guard", parity: "TestRecordParity", methods: []string{"deprecated_associations_api_guard"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.recordsRefresh() && s.definedIn(mrb.record.associations)
+			},
+			idiomCalls: idiomCalls{fn2: (*MrbState).recordGuard}},
+		{name: "activerecord: SingularAssociation#reader (loaded)", parity: "TestRecordParity", methods: []string{"reader"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.recordsRefresh() && (s.cls == mrb.record.belongsTo || s.cls == mrb.record.hasOne) && s.definedIn(mrb.record.singular)
+			},
+			idiomCalls: idiomCalls{fn0: (*MrbState).recordReader}},
+		{name: "activerecord: _read_attribute, _read_attribute!", parity: "TestRecordParity", methods: []string{"_read_attribute", "_read_attribute!"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.recordsRefresh() && s.definedIn(mrb.record.read)
+			},
+			idiomCalls: idiomCalls{fn1: (*MrbState).recordRead}},
+		{name: "activerecord: _read_attribute_at!", parity: "TestRecordParity", methods: []string{"_read_attribute_at!"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.recordsRefresh() && mrb.record.slots && s.definedIn(mrb.record.read)
+			},
+			idiomCalls: idiomCalls{fn1: (*MrbState).recordReadAt}},
+		{name: "activemodel: fetch_value, fetch_value!", parity: "TestRecordParity", methods: []string{"fetch_value", "fetch_value!"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.recordsRefresh() && s.cls == mrb.record.set && s.definedIn(s.cls)
+			},
+			idiomCalls: idiomCalls{fn1: (*MrbState).recordFetch}},
+		{name: "activerecord: record.attributes", parity: "TestRecordParity", methods: []string{"attributes"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.recordsRefresh() && s.definedIn(mrb.record.methods)
+			},
+			idiomCalls: idiomCalls{fn0: (*MrbState).recordAttributes}},
+		{name: "actionview: image_tag (remembered)", parity: "TestAssetParity", methods: []string{"image_tag"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.assetPickable(s, assetImage) },
+			idiomCalls: assetCalls("image_tag", assetImage)},
+		{name: "actionview: stylesheet_link_tag (remembered)", parity: "TestAssetParity", methods: []string{"stylesheet_link_tag"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.assetPickable(s, assetStylesheet) },
+			idiomCalls: assetCalls("stylesheet_link_tag", assetStylesheet)},
+		{name: "actionview: asset_path (remembered)", parity: "TestAssetParity", methods: []string{"asset_path", "path_to_asset"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.assetPickable(s, assetPathOf) },
+			idiomCalls: assetCalls("asset_path", assetPathOf)},
+		{name: "importmap-rails: javascript_importmap_tags (remembered)", parity: "TestAssetParity", methods: []string{"javascript_importmap_tags"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.assetPickable(s, assetImportmap) },
+			idiomCalls: assetCalls("javascript_importmap_tags", assetImportmap)},
 		{name: "actionpack: signed and encrypted cookie jars' []", parity: "TestCookieJarParity", methods: []string{"[]"},
 			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.cookiePickable(s.cls, s.owner) },
 			idiomCalls: idiomCalls{fn1: (*MrbState).cookieRead}},
@@ -434,7 +484,7 @@ func (mrb *MrbState) pickIdiomInvoker(cls *RClass, kind int, mid MrbSym, cc uint
 }
 
 // idiomInvoker holds the invokers of an entry's bodies, made once.
-type idiomInvoker struct{ inv0, inv1, inv2, invN, invKw, invSplat invoker }
+type idiomInvoker struct{ inv0, inv1, inv2, invN, invKw, invPairs, invSplat invoker }
 
 var idiomInvokers []idiomInvoker
 
@@ -451,8 +501,10 @@ func (v *idiomInvoker) forArgs(c *idiomCalls, cc uint16) invoker {
 		return v.invSplat
 	case cc >= uint16(c.min) && cc <= uint16(c.max):
 		return v.invN
-	case cc == uint16(c.kwArgs)|1<<4:
+	case cc == uint16(c.kwArgs)|1<<4 && v.invKw != nil:
 		return v.invKw
+	case cc>>4 != 0 && cc>>4 != callMaxArgs && cc&0xf != callMaxArgs:
+		return v.invPairs
 	}
 	return nil
 }
@@ -517,6 +569,17 @@ func (c idiomCalls) invokers() (v idiomInvoker) {
 				arg = regs[1]
 			}
 			res, ok := fn(mrb, recv, arg, regs[n+1], regs[n+2])
+			if !ok {
+				return fallbackIdiomKw(mrb, cc, a)
+			}
+			return mrb.idiomDone(a, res)
+		}
+	}
+	if fn := c.fnPairs; fn != nil {
+		v.invPairs = func(mrb *MrbState, cc *callCache, a int, recv Value) int {
+			regs := mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a+1:]
+			n := int(cc.argc & 0xf)
+			res, ok := fn(mrb, recv, regs[:n], regs[n:n+2*int(cc.argc>>4)])
 			if !ok {
 				return fallbackIdiomKw(mrb, cc, a)
 			}
@@ -635,6 +698,14 @@ func IdiomStats() string {
 	}
 	fmt.Fprintf(&b, "Repeated plucks: %d by Go, %d shapes learned, %d not in the query cache; %d shapes differed\n",
 		pluckCounts.hits.Load(), pluckCounts.learned.Load(), pluckCounts.missed.Load(), pluckCounts.differ.Load())
+	fmt.Fprintf(&b, "Records by Go: %d associations, %d readers, %d attribute reads, %d casts, %d attribute hashes\n",
+		recordCounts.associations.Load(), recordCounts.readers.Load(), recordCounts.reads.Load(), recordCounts.casts.Load(), recordCounts.hashes.Load())
+	fmt.Fprintf(&b, "Asset tags: %d remembered, %d learned, %d by Ruby; %d differed\n",
+		assetCounts.hits.Load(), assetCounts.learned.Load(), assetCounts.ruby.Load(), assetCounts.differ.Load())
+	assetStops.Range(func(k, n any) bool {
+		fmt.Fprintf(&b, "  to Ruby, %s: %d\n", k, n.(*atomic.Uint64).Load())
+		return true
+	})
 	fmt.Fprintf(&b, "Cookies by Go: %d, %d read and %d written; %d by Ruby\n",
 		cookieCounts.reads.Load()+cookieCounts.writes.Load(), cookieCounts.reads.Load(), cookieCounts.writes.Load(), cookieCounts.ruby.Load())
 	fmt.Fprintf(&b, "Query results: %d with known columns, %d with new ones\n", resCounts.hits.Load(), resCounts.made.Load())

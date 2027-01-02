@@ -20,6 +20,8 @@ const (
 	// TypesAtOnce: cast_result asks for all unknown types in one query
 	// (Rails 8.2).
 	TypesAtOnce
+	// SlotRows: a record keeps its row by position, not by name (Rails 8.2).
+	SlotRows
 )
 
 // The parts.
@@ -29,6 +31,10 @@ const (
 	Relations    = "relations"     // merge, where, association loads (relation_fast.go)
 	Results      = "results"       // cast_result of PostgreSQL (result_fast.go)
 	Repeats      = "repeats"       // pluck answered by the query cache (pluck_fast.go)
+	Records      = "records"       // loaded associations and attributes (record_fast.go)
+	Assets       = "assets"        // asset tags and paths, remembered (asset_fast.go)
+	Propshaft    = "propshaft"     // with Propshaft's paths
+	Importmap    = "importmap"     // importmap tags, remembered
 	Cookies      = "cookies"       // signed and encrypted cookies (cookie_fast.go)
 	CookieHeader = "cookie_header" // Rack::Utils.parse_cookies_header
 	I18n         = "i18n"          // I18n.t (i18n_fast.go)
